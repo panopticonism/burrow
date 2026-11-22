@@ -1,0 +1,24 @@
+services:
+  burrow:
+    build: .
+    image: burrow:latest
+    container_name: burrow
+    restart: unless-stopped
+    ports:
+      - "${BURROW_PORT:-8080}:8080"
+    environment:
+      # Leave empty to have one generated on first start (printed in the logs,
+      # saved to notes/.burrow/password).
+      BURROW_PASSWORD: ${BURROW_PASSWORD:-}
+      # Set to "true" when serving over HTTPS (behind a reverse proxy).
+      BURROW_SECURE_COOKIES: ${BURROW_SECURE_COOKIES:-false}
+    volumes:
+      # Your notes as plain markdown files. Create the folder first
+      # (`mkdir notes`) so it's owned by you, not root.
+      - ./notes:/notes
+    # Must be able to write ./notes; match your own uid/gid if it isn't 1000.
+    user: "${UID:-1000}:${GID:-1000}"
+    deploy:
+      resources:
+        limits:
+          memory: 64m

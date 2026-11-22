@@ -1,0 +1,86 @@
+//! Embedded frontend assets.
+
+use std::sync::LazyLock;
+
+use axum::extract::Path;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+
+use crate::notes::fnv1a64;
+
+static INDEX: &str = include_str!("../web/index.html");
+
+struct Asset {
+    name: &'static str,
+    body: &'static [u8],
+    ctype: &'static str,
+    gzip: bool,
+    etag: HeaderValue,
+}
+
+fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: bool) -> Asset {
+    let etag = HeaderValue::from_str(&format!("\"{:016x}\"", fnv1a64(body))).unwrap();
+    Asset { name, body, ctype, gzip, etag }
+}
+
+static ASSETS: LazyLock<[Asset; 6]> = LazyLock::new(|| {
+    const JS: &str = "text/javascript; charset=utf-8";
+    const CSS: &str = "text/css; charset=utf-8";
+    [
+        asset("app.js", include_bytes!("../web/app.js"), JS, false),
+        asset("app.css", include_bytes!("../web/app.css"), CSS, false),
+        asset("md.js", include_bytes!("../web/md.js"), JS, false),
+        asset("editor.js", include_bytes!("../web/editor.js"), JS, false),
+        asset("editor.css", include_bytes!("../web/editor.css"), CSS, false),
+        asset("mermaid.min.js", include_bytes!("../web/vendor/mermaid.min.js.gz"), "text/javascript", true),
+    ]
+});
+
+pub async fn index() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")],
+        INDEX,
+    )
+        .into_response()
+}
+
+fn etag_matches(inm: &str, etag: &str) -> bool {
+    inm.split(',').map(|t| t.trim()).any(|t| t == "*" || t == etag || t.strip_prefix("W/") == Some(etag))
+}
+
+pub async fn serve(Path(name): Path<String>, headers: HeaderMap) -> Response {
+    let Some(a) = ASSETS.iter().find(|a| a.name == name) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| etag_matches(v, a.etag.to_str().unwrap_or("")));
+    let mut res = if not_modified {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut r = a.body.into_response();
+        r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(a.ctype));
+        if a.gzip {
+            r.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        r
+    };
+    let h = res.headers_mut();
+    h.insert(header::ETAG, a.etag.clone());
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if a.gzip {
+        h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn etag_match() {
+        assert!(super::etag_matches("\"abc\"", "\"abc\""));
+        assert!(super::etag_matches("W/\"abc\", \"x\"", "\"abc\""));
+        assert!(!super::etag_matches("\"abd\"", "\"abc\""));
+    }
+}

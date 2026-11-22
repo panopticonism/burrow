@@ -1,0 +1,454 @@
+//! JSON API handlers.
+
+use std::fs;
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, header::SET_COOKIE};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::auth::{self, SESSION_COOKIE, SESSION_SECS, SessionKind};
+use crate::error::{ApiError, ApiResult, J, Q};
+use crate::notes::{self, basename, clean, parent, resolve, version};
+use crate::shares::{self, Perm, Scope, Share};
+
+type St = State<Arc<AppState>>;
+
+fn ok() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|_| ApiError::internal())?
+}
+
+fn client_path(scope: &Scope, real: &str) -> String {
+    scope.to_client(real).unwrap_or_default()
+}
+
+/// Apply a change to the share list and persist it; memory is updated only on success.
+fn update_shares(st: &AppState, f: impl FnOnce(&mut Vec<Share>) -> bool) -> ApiResult<bool> {
+    let mut guard = st.shares.lock().unwrap();
+    let mut next = guard.clone();
+    if !f(&mut next) {
+        return Ok(false);
+    }
+    shares::save(&st.shares_file, &next)?;
+    *guard = next;
+    Ok(true)
+}
+
+// ---------- owner auth ----------
+
+#[derive(Deserialize)]
+pub struct PasswordBody {
+    password: String,
+}
+
+pub async fn login(State(st): St, J(b): J<PasswordBody>) -> ApiResult<Response> {
+    let _g = st.auth_lock.lock().await;
+    if auth::ct_eq(&auth::digest(&b.password), &st.pw_digest) {
+        let token = st.new_session(SessionKind::Owner);
+        let cookie = auth::make_cookie(SESSION_COOKIE, &token, st.secure, SESSION_SECS);
+        Ok(([(SET_COOKIE, cookie)], ok()).into_response())
+    } else {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Err(ApiError::unauthorized("wrong password"))
+    }
+}
+
+pub async fn logout(State(st): St, headers: HeaderMap) -> Response {
+    if let Some(t) = auth::cookie_get(&headers, SESSION_COOKIE) {
+        st.end_session(t);
+    }
+    let cookie = auth::make_cookie(SESSION_COOKIE, "", st.secure, 0);
+    ([(SET_COOKIE, cookie)], ok()).into_response()
+}
+
+pub async fn me(State(st): St, headers: HeaderMap) -> Json<Value> {
+    Json(json!({ "owner": st.is_owner(&headers) }))
+}
+
+// ---------- share management (owner) ----------
+
+pub async fn list_shares(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let t = auth::now();
+    let out: Vec<_> = st.shares.lock().unwrap().iter().filter(|s| !s.expired(t)).map(Share::out).collect();
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+pub struct NewShare {
+    path: String,
+    perm: Perm,
+    #[serde(default)]
+    expires_at: Option<u64>,
+    #[serde(default)]
+    password: Option<String>,
+}
+
+pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let path = clean(&b.path)?;
+    let created_at = auth::now();
+    if b.expires_at.is_some_and(|e| e <= created_at) {
+        return Err(ApiError::bad("expiry is in the past"));
+    }
+    let st2 = st.clone();
+    let share = blocking(move || {
+        let abs = resolve(&st2.root, &path)?;
+        let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
+        let is_dir = meta.is_dir();
+        if !is_dir && !(meta.is_file() && path.ends_with(".md")) {
+            return Err(ApiError::bad("only folders and notes can be shared"));
+        }
+        let password = b.password.filter(|p| !p.is_empty()).map(|p| auth::new_share_password(&p));
+        let share = Share {
+            token: auth::new_token(),
+            path,
+            is_dir,
+            perm: b.perm,
+            expires_at: b.expires_at,
+            password,
+            created_at,
+        };
+        let s = share.clone();
+        update_shares(&st2, move |v| {
+            v.retain(|x| !x.expired(created_at));
+            v.push(s);
+            true
+        })?;
+        Ok(share)
+    })
+    .await?;
+    Ok(Json(json!(share.out())))
+}
+
+#[derive(Deserialize)]
+pub struct TokenBody {
+    token: String,
+}
+
+pub async fn delete_share(State(st): St, headers: HeaderMap, J(b): J<TokenBody>) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let st2 = st.clone();
+    let removed = blocking(move || {
+        update_shares(&st2, |v| {
+            let n = v.len();
+            v.retain(|s| s.token != b.token);
+            v.len() != n
+        })
+    })
+    .await?;
+    if removed { Ok(ok()) } else { Err(ApiError::not_found("share not found")) }
+}
+
+// ---------- share visitors ----------
+
+fn require_header_share(st: &AppState, h: &HeaderMap) -> ApiResult<Share> {
+    st.header_share(h).unwrap_or_else(|| Err(ApiError::not_found("share not found")))
+}
+
+pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let s = require_header_share(&st, &headers)?;
+    Ok(Json(json!({
+        "name": s.name(),
+        "kind": if s.is_dir { "dir" } else { "file" },
+        "perm": s.perm,
+        "locked": !st.share_unlocked(&headers, &s),
+    })))
+}
+
+pub async fn share_unlock(State(st): St, headers: HeaderMap, J(b): J<PasswordBody>) -> ApiResult<Response> {
+    let s = require_header_share(&st, &headers)?;
+    let Some(pw) = s.password.clone() else {
+        return Ok(ok().into_response());
+    };
+    let _g = st.auth_lock.lock().await;
+    let good = tokio::task::spawn_blocking(move || auth::verify_share_password(&pw, &b.password))
+        .await
+        .unwrap_or(false);
+    if good {
+        let token = st.new_session(SessionKind::Share(s.token.clone()));
+        let cookie = auth::make_cookie(&auth::share_cookie_name(&s.token), &token, st.secure, SESSION_SECS);
+        Ok(([(SET_COOKIE, cookie)], ok()).into_response())
+    } else {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Err(ApiError::unauthorized("wrong password"))
+    }
+}
+
+// ---------- notes ----------
+
+pub async fn tree(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    let nodes = blocking(move || {
+        let abs = resolve(&st.root, &scope.base)?;
+        if scope.file {
+            if abs.is_file() {
+                let name = basename(&scope.base).to_string();
+                return Ok(vec![notes::Node { path: name.clone(), name, dir: false, children: None }]);
+            }
+            return Ok(Vec::new());
+        }
+        if !abs.is_dir() {
+            return Err(ApiError::not_found("not found"));
+        }
+        Ok(notes::tree(&abs, "")?)
+    })
+    .await?;
+    Ok(Json(json!(nodes)))
+}
+
+#[derive(Deserialize)]
+pub struct PathQuery {
+    path: String,
+}
+
+fn note_real(scope: &Scope, client: &str) -> ApiResult<String> {
+    let real = scope.to_real(client)?;
+    if !real.ends_with(".md") {
+        return Err(ApiError::bad("not a note"));
+    }
+    Ok(real)
+}
+
+fn read_note(st: &AppState, real: &str) -> ApiResult<Vec<u8>> {
+    let abs = resolve(&st.root, real)?;
+    if !abs.is_file() {
+        return Err(ApiError::not_found("not found"));
+    }
+    Ok(fs::read(abs)?)
+}
+
+pub async fn get_note(State(st): St, headers: HeaderMap, Q(q): Q<PathQuery>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    let real = note_real(&scope, &q.path)?;
+    let path = client_path(&scope, &real);
+    let bytes = blocking(move || read_note(&st, &real)).await?;
+    let v = version(&bytes);
+    let content = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Ok(Json(json!({ "path": path, "content": content, "version": v })))
+}
+
+pub async fn note_version(State(st): St, headers: HeaderMap, Q(q): Q<PathQuery>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    let real = note_real(&scope, &q.path)?;
+    let bytes = blocking(move || read_note(&st, &real)).await?;
+    Ok(Json(json!({ "version": version(&bytes) })))
+}
+
+#[derive(Deserialize)]
+pub struct PutNote {
+    path: String,
+    content: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+pub async fn put_note(State(st): St, headers: HeaderMap, J(b): J<PutNote>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    if !scope.can_edit {
+        return Err(ApiError::forbidden("read only"));
+    }
+    let real = note_real(&scope, &b.path)?;
+    let v = blocking(move || {
+        let _w = st.write_lock.lock().unwrap();
+        let abs = resolve(&st.root, &real)?;
+        if abs.is_dir() {
+            return Err(ApiError::bad("not a note"));
+        }
+        match &b.version {
+            Some(expected) => match fs::read(&abs) {
+                Ok(cur) if version(&cur) != *expected => return Err(ApiError::conflict("changed")),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ApiError::conflict("deleted")),
+                Err(e) => return Err(e.into()),
+            },
+            None => {
+                if !abs.parent().is_some_and(|p| p.is_dir()) {
+                    return Err(ApiError::not_found("folder not found"));
+                }
+            }
+        }
+        notes::atomic_write(&abs, b.content.as_bytes())?;
+        Ok(version(b.content.as_bytes()))
+    })
+    .await?;
+    Ok(Json(json!({ "version": v })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateBody {
+    path: String,
+    #[serde(default)]
+    unique: bool,
+}
+
+async fn create_item(st: Arc<AppState>, headers: HeaderMap, b: CreateBody, md: bool) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    if !scope.can_manage {
+        return Err(ApiError::forbidden("not allowed"));
+    }
+    if clean(&b.path)?.is_empty() {
+        return Err(ApiError::bad("invalid path"));
+    }
+    let real = scope.to_real(&b.path)?;
+    if md && !real.ends_with(".md") {
+        return Err(ApiError::bad("notes must end in .md"));
+    }
+    let created = blocking(move || {
+        let _w = st.write_lock.lock().unwrap();
+        let parent_abs = resolve(&st.root, parent(&real))?;
+        if !parent_abs.is_dir() {
+            return Err(ApiError::not_found("folder not found"));
+        }
+        let max = if b.unique { 1000 } else { 1 };
+        for n in 1..=max {
+            let cand = notes::numbered(&real, n, md);
+            if clean(&cand).is_err() {
+                break;
+            }
+            let abs = parent_abs.join(basename(&cand));
+            let res = if md {
+                fs::OpenOptions::new().write(true).create_new(true).open(&abs).map(drop)
+            } else {
+                fs::create_dir(&abs)
+            };
+            match res {
+                Ok(()) => return Ok(cand),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(ApiError::conflict("exists"))
+    })
+    .await?;
+    Ok(Json(json!({ "path": client_path(&scope, &created) })))
+}
+
+pub async fn create_note(State(st): St, headers: HeaderMap, J(b): J<CreateBody>) -> ApiResult<Json<Value>> {
+    create_item(st, headers, b, true).await
+}
+
+pub async fn create_folder(State(st): St, headers: HeaderMap, J(b): J<CreateBody>) -> ApiResult<Json<Value>> {
+    create_item(st, headers, b, false).await
+}
+
+#[derive(Deserialize)]
+pub struct MoveBody {
+    from: String,
+    to: String,
+}
+
+pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    if !scope.can_manage {
+        return Err(ApiError::forbidden("not allowed"));
+    }
+    if clean(&b.from)?.is_empty() {
+        return Err(ApiError::forbidden("cannot move the root"));
+    }
+    if clean(&b.to)?.is_empty() {
+        return Err(ApiError::bad("invalid destination"));
+    }
+    let from = scope.to_real(&b.from)?;
+    let to = scope.to_real(&b.to)?;
+    blocking(move || {
+        let _w = st.write_lock.lock().unwrap();
+        let af = resolve(&st.root, &from)?;
+        let at = resolve(&st.root, &to)?;
+        let meta = fs::symlink_metadata(&af).map_err(|_| ApiError::not_found("not found"))?;
+        let (fl, tl) = (from.to_lowercase(), to.to_lowercase());
+        if meta.is_dir() {
+            if tl.starts_with(&format!("{fl}/")) {
+                return Err(ApiError::bad("cannot move a folder into itself"));
+            }
+        } else if !to.ends_with(".md") {
+            return Err(ApiError::bad("notes must end in .md"));
+        }
+        if from == to {
+            return Ok(());
+        }
+        if fs::symlink_metadata(&at).is_ok() && fl != tl {
+            return Err(ApiError::conflict("exists"));
+        }
+        if !at.parent().is_some_and(|p| p.is_dir()) {
+            return Err(ApiError::not_found("folder not found"));
+        }
+        fs::rename(&af, &at)?;
+        update_shares(&st, |v| shares::rewrite_moved(v, &from, &to))?;
+        Ok(())
+    })
+    .await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+pub struct PathBody {
+    path: String,
+}
+
+pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    if !scope.can_manage {
+        return Err(ApiError::forbidden("not allowed"));
+    }
+    if clean(&b.path)?.is_empty() {
+        return Err(ApiError::forbidden("cannot delete the root"));
+    }
+    let real = scope.to_real(&b.path)?;
+    blocking(move || {
+        let _w = st.write_lock.lock().unwrap();
+        let abs = resolve(&st.root, &real)?;
+        fs::symlink_metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
+        fs::create_dir_all(&st.trash)?;
+        let stamp = auth::now();
+        let name = basename(&real);
+        let mut dest = st.trash.join(format!("{stamp}-{name}"));
+        let mut n = 2;
+        while fs::symlink_metadata(&dest).is_ok() {
+            dest = st.trash.join(format!("{stamp}-{n}-{name}"));
+            n += 1;
+        }
+        fs::rename(&abs, &dest)?;
+        update_shares(&st, |v| shares::drop_under(v, &real))?;
+        Ok(())
+    })
+    .await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    #[serde(default)]
+    q: String,
+}
+
+pub async fn search(State(st): St, headers: HeaderMap, Q(q): Q<SearchQuery>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    if q.q.len() > 512 {
+        return Err(ApiError::bad("query too long"));
+    }
+    let hits = blocking(move || {
+        let abs = resolve(&st.root, &scope.base)?;
+        let mut files = Vec::new();
+        if scope.file {
+            if abs.is_file() {
+                files.push((basename(&scope.base).to_string(), abs));
+            }
+        } else if abs.is_dir() {
+            notes::md_files(&abs, "", &mut files);
+        }
+        Ok(notes::search(&files, &q.q, 50))
+    })
+    .await?;
+    Ok(Json(json!(hits)))
+}

@@ -1,0 +1,225 @@
+//! burrow: a lightweight self-hosted markdown notes server.
+
+mod api;
+mod assets;
+mod auth;
+mod error;
+mod notes;
+mod shares;
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use std::{env, fs, process};
+
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+
+use crate::auth::Session;
+use crate::shares::Share;
+
+const BODY_LIMIT: usize = 8 * 1024 * 1024;
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+pub struct AppState {
+    /// Canonical notes directory.
+    pub root: PathBuf,
+    pub trash: PathBuf,
+    pub shares_file: PathBuf,
+    pub pw_digest: [u8; 32],
+    pub secure: bool,
+    pub sessions: Mutex<HashMap<String, Session>>,
+    pub shares: Mutex<Vec<Share>>,
+    /// Serializes logins and share unlocks.
+    pub auth_lock: tokio::sync::Mutex<()>,
+    /// Serializes filesystem mutations.
+    pub write_lock: Mutex<()>,
+}
+
+fn addr_from_env() -> String {
+    env::var("BURROW_ADDR").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "127.0.0.1:8080".into())
+}
+
+fn fail(msg: impl std::fmt::Display) -> ! {
+    eprintln!("burrow: {msg}");
+    process::exit(1)
+}
+
+fn load_password(state_dir: &Path) -> String {
+    if let Ok(p) = env::var("BURROW_PASSWORD") {
+        if !p.is_empty() {
+            return p;
+        }
+    }
+    let file = state_dir.join("password");
+    match fs::read_to_string(&file) {
+        Ok(p) if !p.trim().is_empty() => return p.trim().to_string(),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => fail(format!("reading {}: {e}", file.display())),
+    }
+    let pw = auth::random_password(20);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let res = opts.open(&file).and_then(|mut f| f.write_all(pw.as_bytes()));
+    if let Err(e) = res {
+        fail(format!("writing {}: {e}", file.display()));
+    }
+    println!("burrow: generated owner password: {pw}");
+    println!("burrow: (saved to {}; set BURROW_PASSWORD to override)", file.display());
+    pw
+}
+
+fn build_state() -> AppState {
+    let dir = env::var("BURROW_NOTES_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "./notes".into());
+    fs::create_dir_all(&dir).unwrap_or_else(|e| fail(format!("creating {dir}: {e}")));
+    let root = fs::canonicalize(&dir).unwrap_or_else(|e| fail(format!("resolving {dir}: {e}")));
+    let state_dir = root.join(".burrow");
+    let trash = state_dir.join("trash");
+    fs::create_dir_all(&trash).unwrap_or_else(|e| fail(format!("creating {}: {e}", trash.display())));
+    let password = load_password(&state_dir);
+    let shares_file = state_dir.join("shares.json");
+    let shares = shares::load(&shares_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", shares_file.display())));
+    let secure = env::var("BURROW_SECURE_COOKIES").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes"));
+    AppState {
+        root,
+        trash,
+        shares_file,
+        pw_digest: auth::digest(&password),
+        secure,
+        sessions: Mutex::new(HashMap::new()),
+        shares: Mutex::new(shares),
+        auth_lock: tokio::sync::Mutex::new(()),
+        write_lock: Mutex::new(()),
+    }
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let api = req.uri().path().starts_with("/api/");
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    if api {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    res
+}
+
+async fn fallback(req: Request) -> Response {
+    if req.uri().path().starts_with("/api/") {
+        error::ApiError::not_found("not found").into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "not found").into_response()
+    }
+}
+
+fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(assets::index))
+        .route("/s/{token}", get(assets::index))
+        .route("/assets/{name}", get(assets::serve))
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/api/login", post(api::login))
+        .route("/api/logout", post(api::logout))
+        .route("/api/me", get(api::me))
+        .route("/api/shares", get(api::list_shares).post(api::create_share))
+        .route("/api/shares/delete", post(api::delete_share))
+        .route("/api/share-info", get(api::share_info))
+        .route("/api/share-unlock", post(api::share_unlock))
+        .route("/api/tree", get(api::tree))
+        .route("/api/note", get(api::get_note).put(api::put_note).post(api::create_note))
+        .route("/api/note/version", get(api::note_version))
+        .route("/api/folder", post(api::create_folder))
+        .route("/api/move", post(api::move_item))
+        .route("/api/delete", post(api::delete_item))
+        .route("/api/search", get(api::search))
+        .fallback(fallback)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(middleware::from_fn(security_headers))
+        .with_state(state)
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
+    println!("burrow: shutting down");
+}
+
+/// `burrow healthcheck`: GET /healthz over a raw TCP connection.
+fn healthcheck() -> i32 {
+    let addr = addr_from_env();
+    let addr = addr.replacen("0.0.0.0", "127.0.0.1", 1).replacen("[::]", "[::1]", 1);
+    let Some(sock): Option<SocketAddr> = addr.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+        return 1;
+    };
+    let run = || -> std::io::Result<bool> {
+        let mut s = TcpStream::connect_timeout(&sock, Duration::from_secs(3))?;
+        s.set_read_timeout(Some(Duration::from_secs(3)))?;
+        s.set_write_timeout(Some(Duration::from_secs(3)))?;
+        s.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+        let mut buf = [0u8; 64];
+        let mut n = 0;
+        while n < 12 {
+            let r = s.read(&mut buf[n..])?;
+            if r == 0 {
+                break;
+            }
+            n += r;
+        }
+        Ok(buf[..n].starts_with(b"HTTP/1.1 200") || buf[..n].starts_with(b"HTTP/1.0 200"))
+    };
+    if run().unwrap_or(false) { 0 } else { 1 }
+}
+
+fn main() {
+    if env::args().nth(1).as_deref() == Some("healthcheck") {
+        process::exit(healthcheck());
+    }
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(4);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
+        .max_blocking_threads(32)
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| fail(format!("runtime: {e}")));
+    rt.block_on(async {
+        let state = Arc::new(build_state());
+        let addr = addr_from_env();
+        let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| fail(format!("binding {addr}: {e}")));
+        println!("burrow: serving {} on http://{addr}", state.root.display());
+        if let Err(e) = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal()).await {
+            fail(format!("server: {e}"));
+        }
+    });
+}
