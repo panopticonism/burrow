@@ -613,7 +613,7 @@ export function compute(text, today = new Date()) {
 
         rows.push([bold(s.from), fmt(s.gross),
           prev ? delta(s.gross - prev.gross) : '–',
-          prev ? delta(s.gross - prev.gross, pct(div(s.gross - prev.gross, prev.gross))) : '–',
+          prev && prev.gross !== 0 ? delta(s.gross - prev.gross, pct(div(s.gross - prev.gross, prev.gross))) : '–', // burrow: '–' instead of the plugin's ZeroDivisionError
           pc(s.emp, prev ? prev.emp : null), pc(s.own, prev ? prev.own : null),
           fmt(s.gross * s.pct)])
       })
@@ -652,7 +652,7 @@ export function compute(text, today = new Date()) {
 
     out.push(['t', ['Expense', 'Amount', 'Frequency', 'Per month', '% of net'], [
       ...B.spend.map(row),
-      [bold('Total expenses'), '', '', fmt(B.spendTotal), pct(div(B.spendTotal, B.net))],
+      [bold('Total expenses'), '', '', fmt(B.spendTotal), B.net !== 0 ? pct(div(B.spendTotal, B.net)) : '–'], // burrow: '–' instead of ZeroDivisionError
       ...B.save.map(row)]])
     const into_ops = accounts.find(a => /budget/iu.test(a.depRaw)) ?? null
     out.push(['t', ['Per month', 'Amount'], [

@@ -286,18 +286,44 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 }
 @media (prefers-reduced-motion: reduce) { .bw-props-head svg, .bw-prop-del, .bw-props-none .bw-prop-add { transition: none; } }
 
-/* ```dashboard <name>: computed, read-only tables (source shows while editing, like diagrams) */
-.bw-dashw .bw-dashboard { display: block; padding: 14px 16px 6px; cursor: pointer; background: var(--bg); }
+/* ```dashboard <name>: computed, read-only tables (source shows while editing, like diagrams).
+   Styled after the original finance.css snippet; breaks out of the text column to use the
+   main area's width (min(1700px, 96%)), centred on the column. */
+.bw-dashw {
+  --dash-w: max(100%, min(1700px, 96cqw));
+  width: var(--dash-w); margin-left: calc((100% - var(--dash-w)) / 2);
+}
+.bw-dashw .bw-dashboard { display: block; padding: 4px 0; border: 0; cursor: pointer; background: none; }
 .bw-ro .bw-dashw .bw-dashboard { cursor: auto; }
 .bw-dash-cap { font-size: .78em; color: var(--muted); margin-bottom: 10px; letter-spacing: .01em; }
-.bw-dash-headline { font-size: 1.05em; margin-bottom: 12px; }
+.bw-dash-headline { font-size: 1.05em; margin-bottom: 14px; }
 .bw-dash-sub { color: var(--muted); font-size: .9em; margin-top: 2px; }
-.bw-dashboard h4 { font-size: .95em; margin: 18px 0 6px; }
+.bw-dashboard h4 { font-size: 1.02em; margin: 22px 0 8px; border-left: 4px solid var(--accent); padding-left: 10px; }
 .bw-dashboard p { margin: 6px 0; font-size: .92em; }
-.bw-dash-scroll { overflow-x: auto; margin: 4px 0 10px; }
-.bw-dashboard table { border-collapse: collapse; font-size: .88em; min-width: 100%; }
-.bw-dashboard th, .bw-dashboard td { border-bottom: 1px solid var(--border); padding: 5px 10px 5px 0; text-align: left; white-space: nowrap; }
-.bw-dashboard th { color: var(--muted); font-weight: 600; }
-.bw-dashboard .num { text-align: right; font-variant-numeric: tabular-nums; padding-left: 14px; }
+.bw-dash-scroll { overflow-x: auto; margin: 4px 0 12px; }
+.bw-dashboard table {
+  width: 100%; border-collapse: separate; border-spacing: 0; font-size: .88em;
+  border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-variant-numeric: tabular-nums;
+}
+.bw-dashboard th, .bw-dashboard td { border: 0; border-bottom: 1px solid var(--border); padding: 6px 10px; white-space: nowrap; text-align: right; }
+.bw-dashboard th:first-child, .bw-dashboard td:first-child { text-align: left; }
+.bw-dashboard thead th {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg)); color: var(--fg); font-weight: 600;
+  border-bottom: 2px solid var(--accent);
+}
+.bw-dashboard tbody tr:nth-child(even) td { background: var(--side-bg); }
+.bw-dashboard tbody tr:hover td { background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.bw-dashboard tbody tr:last-child td { border-bottom: 0; }
+/* Data tables on a page with a dashboard get the same colours (the original finance.css styled every
+   table on the finance page). Header row is the first <tr>; zebra counts from the first data row. */
+.bw-has-dash .bw-table table { border-collapse: separate; border-spacing: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-variant-numeric: tabular-nums; }
+.bw-has-dash .bw-table .bw-cell { border: 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+/* Wide data tables may grow rightwards to the dashboard's width; they stay aligned with the text on the left. */
+.bw-has-dash .bw-table { --dash-w: max(100%, min(1700px, 96cqw)); width: calc(50% + var(--dash-w) / 2); max-width: none; }
+.bw-has-dash .bw-table-wrap { max-width: 100%; }
+.bw-has-dash .bw-table th.bw-cell { background: color-mix(in srgb, var(--accent) 18%, var(--bg)); border-bottom: 2px solid var(--accent); }
+.bw-has-dash .bw-table tr:nth-child(odd):not(:first-child) td.bw-cell { background: var(--side-bg); }
+.bw-has-dash .bw-table tr:not(:first-child):hover td.bw-cell { background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.bw-has-dash .bw-table tr:last-child td.bw-cell { border-bottom: 0; }
 .bw-dash-msg { color: var(--muted); }
 .bw-dash-err { color: var(--danger, #b3261e); }

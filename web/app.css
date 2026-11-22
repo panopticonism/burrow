@@ -209,7 +209,7 @@ input::placeholder { color: var(--faint); }
 .banner.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-border); }
 .banner.info { background: var(--info-bg); border-color: var(--info-border); }
 .banner .btn:not(.primary) { background: transparent; border-color: currentColor; color: inherit; }
-.scroll { flex: 1; overflow: auto; min-height: 0; }
+.scroll { flex: 1; overflow: auto; min-height: 0; container-type: inline-size; } /* cqw: wide blocks size to the main area */
 .page { max-width: 760px; margin: 0 auto; padding: 56px 64px 30vh; }
 .title {
   display: block; width: 100%; height: auto !important; padding: 0 !important; margin: 0 0 12px;

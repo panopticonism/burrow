@@ -287,12 +287,8 @@ function renderMermaid(src, theme) {
 }
 
 // Render a dashboard calculator's blocks: ['headline', line, sub] | ['h', text] | ['p', text] | ['t', headers, rows].
-const NUMERIC = /^[-+−]?[\d\s.,\u00a0]+(%|kr\.?|x)?$/i
 function dashboardHtml(blocks) {
-  const cell = (tag, c) => {
-    const t = String(c ?? ''), plain = t.replace(/\*\*/g, '').trim()
-    return `<${tag}${NUMERIC.test(plain) ? ' class="num"' : ''}>${inlineToHtml(t)}</${tag}>`
-  }
+  const cell = (tag, c) => `<${tag}>${inlineToHtml(String(c ?? ''))}</${tag}>`
   return blocks.map(([k, a, b]) =>
     k === 'headline' ? `<div class="bw-dash-headline"><div>${inlineToHtml(String(a))}</div><div class="bw-dash-sub">${inlineToHtml(String(b ?? ''))}</div></div>`
     : k === 'h' ? `<h4>${inlineToHtml(String(a))}</h4>`
@@ -1073,7 +1069,13 @@ export class Editor {
   }
 
   // ------------------------------------------------------------- helpers
-  changed() { this.commit(); this.onChange(); if (this.blocks.some(b => b.type === 'code' && b.lang === 'dashboard')) this.redrawDashboards() }
+  changed() { this.commit(); this.onChange(); if (this.syncDashClass()) this.redrawDashboards() }
+  // Pages with a ```dashboard block style their data tables like the dashboard's (grouping by colour).
+  syncDashClass() {
+    const has = this.blocks.some(b => b.type === 'code' && b.lang === 'dashboard')
+    this.root.classList.toggle('bw-has-dash', has)
+    return has
+  }
   exec(cmd, val = null) { this.cmd = true; try { document.execCommand(cmd, false, val) } finally { this.cmd = false } }
   get(id) { return this.blocks.find(b => b.id === id) }
   idx(b) { return this.blocks.indexOf(b) }
@@ -1416,6 +1418,7 @@ export class Editor {
   // ----------------------------------------------------------- rendering
   render(focus) {
     const { root, ro } = this
+    this.syncDashClass()
     this.kmenu?.()
     root.textContent = ''
     this.els.clear()
