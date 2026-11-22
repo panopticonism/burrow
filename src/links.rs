@@ -1,0 +1,858 @@
+//! Link rewriting after a move/rename, the way Obsidian does it.
+//!
+//! After `from` → `to` has been renamed on disk, every visible note in the
+//! vault is scanned for relative markdown links (`[t](href)`, `![a](href)`,
+//! `[id]: href`) and `[[wikilinks]]` / `![[embeds]]`. Links whose target moved
+//! (or whose own note moved, for relative links) are rewritten in place; all
+//! other bytes stay identical. Text in fenced code blocks and inline code spans
+//! is never touched. Resolution mirrors `relHref` / `resolveHref` /
+//! `resolveWikilink` in `web/app.js`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use crate::notes::{self, Node, basename, is_md};
+
+// ---------- move mapping ----------
+
+/// `p` mapped through a move of `from` → `to`, or None if it isn't at/under `from`.
+pub fn remap(p: &str, from: &str, to: &str) -> Option<String> {
+    if p == from {
+        Some(to.to_string())
+    } else if p.len() > from.len() && p.starts_with(from) && p.as_bytes()[from.len()] == b'/' {
+        Some(format!("{to}{}", &p[from.len()..]))
+    } else {
+        None
+    }
+}
+
+struct Move<'a> {
+    from: &'a str,
+    to: &'a str,
+}
+
+impl Move<'_> {
+    fn map(&self, p: &str) -> String {
+        remap(p, self.from, self.to).unwrap_or_else(|| p.to_string())
+    }
+}
+
+// ---------- href helpers (ports of app.js) ----------
+
+/// JS `encodeURIComponent`.
+fn enc_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// JS `decodeURIComponent`; None where JS would throw.
+fn dec_component(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok().filter(|_| hex.bytes().all(|c| c.is_ascii_hexdigit()))?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Port of `relHref`: relative href from the page at `from` to the path `to`.
+pub fn rel_href(from: &str, to: &str) -> String {
+    let a: Vec<&str> = from.split('/').collect();
+    let a = &a[..a.len() - 1];
+    let b: Vec<&str> = to.split('/').collect();
+    let mut i = 0;
+    while i < a.len() && i + 1 < b.len() && a[i] == b[i] {
+        i += 1;
+    }
+    let mut parts: Vec<String> = a[i..].iter().map(|_| "..".to_string()).collect();
+    parts.extend(b[i..].iter().map(|s| enc_component(s)));
+    parts.join("/")
+}
+
+fn has_scheme(h: &str) -> bool {
+    let b = h.as_bytes();
+    if h.starts_with("//") {
+        return true;
+    }
+    if !b.first().is_some_and(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    for &c in &b[1..] {
+        if c == b':' {
+            return true;
+        }
+        if !(c.is_ascii_alphanumeric() || matches!(c, b'+' | b'.' | b'-')) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Port of `resolveHref`: tree path an href in the page at `from` points to.
+pub fn resolve_href(from: &str, href: &str) -> Option<String> {
+    if has_scheme(href) {
+        return None;
+    }
+    let h = &href[..href.find(['?', '#']).unwrap_or(href.len())];
+    if h.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !h.starts_with('/') {
+        let f: Vec<&str> = from.split('/').collect();
+        parts.extend(f[..f.len() - 1].iter().map(|s| s.to_string()));
+    }
+    for seg in h.split('/') {
+        let d = dec_component(seg).unwrap_or_else(|| seg.to_string());
+        if d.is_empty() || d == "." {
+            continue;
+        }
+        if d == ".." {
+            parts.pop()?;
+        } else {
+            parts.push(d);
+        }
+    }
+    let p = parts.join("/");
+    (!p.is_empty()).then_some(p)
+}
+
+/// Markdown backslash escapes (`\(` → `(`), like md.js `unesc`.
+fn unesc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\\' && it.peek().is_some_and(|n| n.is_ascii_punctuation()) {
+            out.push(it.next().unwrap());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+// ---------- file set + wikilink resolution ----------
+
+/// Paths of one kind (notes or other files) indexed for wikilink lookups.
+#[derive(Default)]
+struct Index {
+    paths: Vec<String>,
+    exact: HashMap<String, usize>,
+    lower: HashMap<String, usize>,
+    by_base: HashMap<String, Vec<usize>>,
+}
+
+impl Index {
+    fn push(&mut self, p: String) {
+        let i = self.paths.len();
+        let lp = p.to_lowercase();
+        self.exact.entry(p.clone()).or_insert(i);
+        self.by_base.entry(basename(&lp).to_string()).or_default().push(i);
+        self.lower.entry(lp).or_insert(i);
+        self.paths.push(p);
+    }
+
+    /// Exact path, then case-insensitive path, then the best `/suffix` match
+    /// (fewest segments, then shortest, then alphabetical), like `resolveWikilink`.
+    fn find(&self, t: &str) -> Option<&str> {
+        if let Some(&i) = self.exact.get(t) {
+            return Some(&self.paths[i]);
+        }
+        let lt = t.to_lowercase();
+        if let Some(&i) = self.lower.get(&lt) {
+            return Some(&self.paths[i]);
+        }
+        let suf = format!("/{lt}");
+        let mut hits: Vec<&str> = self
+            .by_base
+            .get(basename(&lt))?
+            .iter()
+            .map(|&i| self.paths[i].as_str())
+            .filter(|p| p.to_lowercase().ends_with(&suf))
+            .collect();
+        let key = |p: &str| (p.split('/').count(), p.encode_utf16().count());
+        hits.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())).then_with(|| a.cmp(b)));
+        hits.first().copied()
+    }
+}
+
+/// Visible files and folders of the vault.
+#[derive(Default)]
+pub struct Files {
+    notes: Index,
+    other: Index,
+    all: std::collections::HashSet<String>,
+}
+
+impl Files {
+    fn add(&mut self, p: String, dir: bool) {
+        if !dir {
+            if is_md(&p) { self.notes.push(p.clone()) } else { self.other.push(p.clone()) }
+        }
+        self.all.insert(p);
+    }
+
+    fn from_paths<'a>(items: impl IntoIterator<Item = (&'a str, bool)>) -> Self {
+        let mut f = Files::default();
+        for (p, d) in items {
+            f.add(p.to_string(), d);
+        }
+        f
+    }
+
+    fn has(&self, p: &str) -> bool {
+        self.all.contains(p)
+    }
+
+    /// Wikilink target (path part only) → vault path. Notes first (`.md` implied),
+    /// then attachments named with their extension (`pic.png`, `X.base`).
+    fn wiki(&self, target: &str) -> Option<&str> {
+        let t = target.trim().trim_start_matches('/');
+        if t.is_empty() {
+            return None;
+        }
+        let nt = if t.to_lowercase().ends_with(".md") { t.to_string() } else { format!("{t}.md") };
+        self.notes.find(&nt).or_else(|| if basename(t).contains('.') { self.other.find(t) } else { None })
+    }
+}
+
+fn flatten(nodes: &[Node], out: &mut Vec<(String, bool)>) {
+    for n in nodes {
+        out.push((n.path.clone(), n.dir));
+        if let Some(c) = &n.children {
+            flatten(c, out);
+        }
+    }
+}
+
+// ---------- scanning ----------
+
+fn line_end(s: &str, pos: usize) -> usize {
+    s[pos..].find('\n').map_or(s.len(), |i| pos + i)
+}
+
+fn strip_prefix_marks(line: &str) -> &str {
+    line.trim_start_matches([' ', '\t', '>'])
+}
+
+fn fence_open(line: &str) -> Option<(u8, usize)> {
+    let l = strip_prefix_marks(line);
+    let c = *l.as_bytes().first()?;
+    if c != b'`' && c != b'~' {
+        return None;
+    }
+    let n = l.bytes().take_while(|&b| b == c).count();
+    if n < 3 || (c == b'`' && l[n..].contains('`')) {
+        return None;
+    }
+    Some((c, n))
+}
+
+fn fence_close(line: &str, c: u8, n: usize) -> bool {
+    let l = strip_prefix_marks(line);
+    let m = l.bytes().take_while(|&b| b == c).count();
+    m >= n && l[m..].trim().is_empty()
+}
+
+fn escaped(b: &[u8], i: usize) -> bool {
+    b[..i].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
+}
+
+/// Byte ranges of `s` outside fenced code blocks and inline code spans.
+fn prose_ranges(s: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut start: Option<usize> = None;
+    let mut pos = 0;
+    while pos < s.len() {
+        let e = line_end(s, pos);
+        let line = &s[pos..e];
+        match fence {
+            Some((c, n)) => {
+                if fence_close(line, c, n) {
+                    fence = None;
+                }
+            }
+            None => {
+                if let Some(f) = fence_open(line) {
+                    if let Some(st) = start.take() {
+                        split_code_spans(s, st, pos, &mut out);
+                    }
+                    fence = Some(f);
+                } else if start.is_none() {
+                    start = Some(pos);
+                }
+            }
+        }
+        pos = e + 1;
+    }
+    if let Some(st) = start {
+        split_code_spans(s, st, s.len(), &mut out);
+    }
+    out
+}
+
+/// Push the parts of `s[st..en]` that aren't inline code spans. A span closes
+/// at the next backtick run of the same length within the same paragraph.
+fn split_code_spans(s: &str, st: usize, en: usize, out: &mut Vec<(usize, usize)>) {
+    let b = s.as_bytes();
+    let mut seg = st;
+    let mut i = st;
+    while i < en {
+        match b[i] {
+            b'\\' => i += 2,
+            b'`' => {
+                let open = i;
+                while i < en && b[i] == b'`' {
+                    i += 1;
+                }
+                let n = i - open;
+                let mut j = i;
+                let mut close = None;
+                while j < en {
+                    if b[j] == b'`' {
+                        let k = j;
+                        while j < en && b[j] == b'`' {
+                            j += 1;
+                        }
+                        if j - k == n {
+                            close = Some(j);
+                            break;
+                        }
+                        continue;
+                    }
+                    if b[j] == b'\n' && s[j + 1..line_end(s, (j + 1).min(s.len()))].trim().is_empty() {
+                        break;
+                    }
+                    j += 1;
+                }
+                if let Some(c) = close {
+                    out.push((seg, open));
+                    seg = c;
+                    i = c;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out.push((seg, en.max(seg)));
+}
+
+/// Parse a link destination at `s[k..]` (md.js rules). Returns
+/// (dest start, dest end, wrapped in <>, index just past the destination).
+fn parse_dest(s: &str, mut k: usize) -> Option<(usize, usize, bool, usize)> {
+    let b = s.as_bytes();
+    if b.get(k) == Some(&b'<') {
+        let e = k + 1 + s[k + 1..].find(['>', '\n'])?;
+        if b[e] != b'>' {
+            return None;
+        }
+        return Some((k + 1, e, true, e + 1));
+    }
+    let st = k;
+    let mut d = 0;
+    while k < b.len() {
+        match b[k] {
+            b'\\' => {
+                k += 2;
+                continue;
+            }
+            b'(' => d += 1,
+            b')' => {
+                if d == 0 {
+                    break;
+                }
+                d -= 1;
+            }
+            c if c.is_ascii_whitespace() => break,
+            _ => {}
+        }
+        k += 1;
+    }
+    let k = k.min(b.len());
+    (k > st).then_some((st, k, false, k))
+}
+
+fn skip_ws(b: &[u8], mut k: usize) -> usize {
+    while k < b.len() && matches!(b[k], b' ' | b'\t') {
+        k += 1;
+    }
+    k
+}
+
+/// After the destination of an inline link: optional title, then `)`.
+fn closes_inline(s: &str, k: usize) -> bool {
+    let b = s.as_bytes();
+    let mut k = skip_ws(b, k);
+    if let Some(&q @ (b'"' | b'\'')) = b.get(k) {
+        match s[k + 1..].find(q as char) {
+            Some(e) => k = skip_ws(b, k + 2 + e),
+            None => return false,
+        }
+    }
+    b.get(k) == Some(&b')')
+}
+
+struct Ctx<'a> {
+    old_note: &'a str,
+    new_note: &'a str,
+    mv: &'a Move<'a>,
+    old: &'a Files,
+    new: &'a Files,
+}
+
+impl Ctx<'_> {
+    /// New destination for a relative markdown href, or None to leave it.
+    fn href(&self, raw: &str, wrapped: bool) -> Option<String> {
+        if raw.starts_with(['#', '/']) || has_scheme(raw) {
+            return None;
+        }
+        let q = raw.find(['?', '#']).unwrap_or(raw.len());
+        let (path, suffix) = raw.split_at(q);
+        let h = unesc(path);
+        let p = resolve_href(self.old_note, &h)?;
+        let (t_old, added_md) = if self.old.has(&p) {
+            (p, false)
+        } else if self.old.has(&format!("{p}.md")) {
+            (format!("{p}.md"), true)
+        } else {
+            return None;
+        };
+        let t_new = self.mv.map(&t_old);
+        let still = resolve_href(self.new_note, &h).map(|p2| if added_md { format!("{p2}.md") } else { p2 });
+        if still.as_deref() == Some(t_new.as_str()) {
+            return None;
+        }
+        let mut rel = rel_href(self.new_note, &t_new);
+        if added_md {
+            rel.truncate(rel.len() - 3);
+        }
+        rel.push_str(suffix);
+        if !wrapped && !balanced(&rel) {
+            rel = rel.replace('(', "%28").replace(')', "%29");
+        }
+        (rel != raw).then_some(rel)
+    }
+
+    /// New path part for a wikilink target `core` (trimmed), or None to leave it.
+    fn wiki(&self, core: &str) -> Option<String> {
+        let r_old = self.old.wiki(core)?;
+        let n = self.mv.map(r_old);
+        let c = core.trim_start_matches('/');
+        let author: Vec<&str> = c.split('/').collect();
+        let k_auth = author.len();
+        let segs: Vec<&str> = n.split('/').collect();
+        let tail = |p: &str, k: usize| {
+            let v: Vec<&str> = p.split('/').collect();
+            v[v.len().saturating_sub(k)..].join("/")
+        };
+        // Still resolves to the same file and the part the author wrote didn't change.
+        if self.new.wiki(core) == Some(n.as_str()) && tail(r_old, k_auth) == tail(&n, k_auth) {
+            return None;
+        }
+        let note = is_md(&n);
+        let disp = |p: String| if note { p[..p.len() - 3].to_string() } else { p };
+        let lc = c.to_lowercase();
+        let lr = r_old.to_lowercase();
+        let full = k_auth > 1 && (lc == lr || format!("{lc}.md") == lr);
+        let mut out = None;
+        if !full {
+            for k in k_auth.min(segs.len()).max(1)..=segs.len() {
+                let cand = disp(segs[segs.len() - k..].join("/"));
+                if self.new.wiki(&cand) == Some(n.as_str()) {
+                    out = Some(cand);
+                    break;
+                }
+            }
+        }
+        let mut out = out.unwrap_or_else(|| disp(n.clone()));
+        if core.starts_with('/') {
+            out.insert(0, '/');
+        }
+        (out != core).then_some(out)
+    }
+}
+
+fn balanced(s: &str) -> bool {
+    let mut d: i32 = 0;
+    for c in s.chars() {
+        match c {
+            '(' => d += 1,
+            ')' => {
+                d -= 1;
+                if d < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    d == 0
+}
+
+type Edit = (usize, usize, String);
+
+fn scan_segment(s: &str, st: usize, en: usize, cx: &Ctx, edits: &mut Vec<Edit>) {
+    let seg = &s[st..en];
+    let b = s.as_bytes();
+    // Wikilinks first; their ranges are excluded from markdown-link scanning.
+    let mut wiki_ranges = Vec::new();
+    let mut i = 0;
+    while let Some(k) = seg[i..].find("[[") {
+        let a = st + i + k;
+        if escaped(b, a) {
+            i += k + 2;
+            continue;
+        }
+        let inner_st = a + 2;
+        let Some(c) = s[inner_st..en].find("]]") else { break };
+        let inner_en = inner_st + c;
+        let inner = &s[inner_st..inner_en];
+        i = inner_en + 2 - st;
+        if inner.contains('\n') {
+            continue;
+        }
+        wiki_ranges.push((a, inner_en + 2));
+        let mut t_end = inner.find('|').unwrap_or(inner.len());
+        if t_end > 0 && inner.as_bytes()[t_end - 1] == b'\\' {
+            t_end -= 1;
+        }
+        let tpart = &inner[..t_end];
+        let path = &tpart[..tpart.find('#').unwrap_or(tpart.len())];
+        let core = path.trim();
+        if core.is_empty() {
+            continue;
+        }
+        let lead = path.len() - path.trim_start().len();
+        if let Some(rep) = cx.wiki(core) {
+            let ps = inner_st + lead;
+            edits.push((ps, ps + core.len(), rep));
+        }
+    }
+    let in_wiki = |p: usize| wiki_ranges.iter().any(|&(a, z)| p >= a && p < z);
+    // Inline links and images: `](dest "title")`.
+    let mut i = 0;
+    while let Some(k) = seg[i..].find("](") {
+        let p = st + i + k;
+        i += k + 2;
+        if in_wiki(p) || escaped(b, p) {
+            continue;
+        }
+        let k0 = skip_ws(&b[..en], p + 2);
+        let Some((ds, de, wrapped, after)) = parse_dest(&s[..en], k0) else { continue };
+        if !closes_inline(&s[..en], after) {
+            continue;
+        }
+        if let Some(rep) = cx.href(&s[ds..de], wrapped) {
+            edits.push((ds, de, rep));
+        }
+    }
+    // Reference definitions: `[id]: dest "title"` on their own line.
+    let mut pos = st;
+    while pos < en {
+        let e = line_end(s, pos).min(en);
+        ref_def(s, pos, e, cx, edits);
+        pos = e + 1;
+    }
+}
+
+fn ref_def(s: &str, ls: usize, le: usize, cx: &Ctx, edits: &mut Vec<Edit>) {
+    let line = &s[ls..le];
+    let ind = line.len() - line.trim_start_matches(' ').len();
+    if ind > 3 || !line[ind..].starts_with('[') || line[ind..].starts_with("[^") {
+        return;
+    }
+    let lb = &line.as_bytes()[ind + 1..];
+    let mut j = 0;
+    while j < lb.len() {
+        match lb[j] {
+            b'\\' => j += 1,
+            b'[' => return,
+            b']' => break,
+            _ => {}
+        }
+        j += 1;
+    }
+    if j == 0 || j >= lb.len() || lb.get(j + 1) != Some(&b':') {
+        return;
+    }
+    let b = &s.as_bytes()[..le];
+    let k = skip_ws(b, ls + ind + 1 + j + 2);
+    if k >= le {
+        return;
+    }
+    let Some((ds, de, wrapped, after)) = parse_dest(&s[..le], k) else { return };
+    if after < le && !matches!(b[after], b' ' | b'\t') {
+        return;
+    }
+    if let Some(rep) = cx.href(&s[ds..de], wrapped) {
+        edits.push((ds, de, rep));
+    }
+}
+
+/// Rewrite the links in one note. `old_note`/`new_note` are its path before and
+/// after the move. Returns None when nothing changed.
+fn rewrite_note(text: &str, old_note: &str, new_note: &str, mv: &Move, old: &Files, new: &Files) -> Option<String> {
+    if !(text.contains("[[") || text.contains("](") || text.contains("]:")) {
+        return None;
+    }
+    let cx = Ctx { old_note, new_note, mv, old, new };
+    let mut edits = Vec::new();
+    for (st, en) in prose_ranges(text) {
+        if st < en {
+            scan_segment(text, st, en, &cx, &mut edits);
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|e| e.0);
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut last = 0;
+    for (a, z, rep) in edits {
+        if a < last {
+            continue;
+        }
+        out.push_str(&text[last..a]);
+        out.push_str(&rep);
+        last = z;
+    }
+    out.push_str(&text[last..]);
+    (out != text).then_some(out)
+}
+
+/// Rewrite links across the whole vault after `from` → `to` was renamed on disk.
+/// Must be called with the write lock held. Returns the real paths (after the
+/// move) of the notes that were rewritten. Failures on single notes are logged
+/// and skipped: the move itself already succeeded.
+pub fn after_move(root: &Path, from: &str, to: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    match notes::tree(root, "", true) {
+        Ok(t) => flatten(&t, &mut items),
+        Err(e) => {
+            eprintln!("link rewrite: listing notes: {e}");
+            return Vec::new();
+        }
+    }
+    let new = Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d)));
+    let olds: Vec<(String, bool)> = items.iter().map(|(p, d)| (remap(p, to, from).unwrap_or_else(|| p.clone()), *d)).collect();
+    let old = Files::from_paths(olds.iter().map(|(p, d)| (p.as_str(), *d)));
+    let mv = Move { from, to };
+    let mut updated = Vec::new();
+    for (p, dir) in &items {
+        if *dir || !is_md(p) {
+            continue;
+        }
+        let abs = root.join(p);
+        let Ok(bytes) = fs::read(&abs) else { continue };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
+        let old_note = remap(p, to, from).unwrap_or_else(|| p.clone());
+        if let Some(out) = rewrite_note(&text, &old_note, p, &mv, &old, &new) {
+            match notes::atomic_write(&abs, out.as_bytes()) {
+                Ok(()) => updated.push(p.clone()),
+                Err(e) => eprintln!("link rewrite: writing {p}: {e}"),
+            }
+        }
+    }
+    updated
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Vault with `files` (dirs inferred from paths); returns (old, new) sets for the move.
+    fn sets(files: &[&str], from: &str, to: &str) -> (Files, Files) {
+        let mut all: Vec<(String, bool)> = Vec::new();
+        for f in files {
+            let mut acc = String::new();
+            for seg in f.split('/').collect::<Vec<_>>().split_last().unwrap().1 {
+                acc = notes::join(&acc, seg);
+                if !all.iter().any(|(p, _)| *p == acc) {
+                    all.push((acc.clone(), true));
+                }
+            }
+            all.push((f.to_string(), false));
+        }
+        let old = Files::from_paths(all.iter().map(|(p, d)| (p.as_str(), *d)));
+        let moved: Vec<(String, bool)> = all.iter().map(|(p, d)| (remap(p, from, to).unwrap_or_else(|| p.clone()), *d)).collect();
+        let new = Files::from_paths(moved.iter().map(|(p, d)| (p.as_str(), *d)));
+        (old, new)
+    }
+
+    /// Rewrite `text` (note at `note` before the move) for a move in a vault of `files`.
+    fn rw(files: &[&str], from: &str, to: &str, note: &str, text: &str) -> String {
+        let (old, new) = sets(files, from, to);
+        let mv = Move { from, to };
+        let new_note = mv.map(note);
+        rewrite_note(text, note, &new_note, &mv, &old, &new).unwrap_or_else(|| text.to_string())
+    }
+
+    #[test]
+    fn js_ports() {
+        assert_eq!(rel_href("a/b.md", "a/c.md"), "c.md");
+        assert_eq!(rel_href("a/b.md", "x/My note.md"), "../x/My%20note.md");
+        assert_eq!(rel_href("b.md", "a/é (1).md"), "a/%C3%A9%20(1).md");
+        assert_eq!(rel_href("a/b/c.md", "a/d.md"), "../d.md");
+        assert_eq!(rel_href("a/b.md", "a"), "../a");
+        assert_eq!(resolve_href("a/b.md", "../x/My%20note.md#h"), Some("x/My note.md".into()));
+        assert_eq!(resolve_href("a/b.md", "../../x.md"), None);
+        assert_eq!(resolve_href("a/b.md", "https://x"), None);
+        assert_eq!(resolve_href("a/b.md", "%E0%A4%A.md"), Some("a/%E0%A4%A.md".into()));
+        assert_eq!(dec_component("%zz"), None);
+    }
+
+    #[test]
+    fn moved_note_rerelativises_its_links() {
+        let files = ["A/n.md", "A/sib.md", "top.md", "A/img/p.png"];
+        let t = "[s](sib.md) [t](../top.md \"T\") ![i](img/p.png) [w](https://x.y) [h](#x)\n";
+        let out = rw(&files, "A/n.md", "B/C/n.md", "A/n.md", t);
+        assert_eq!(out, "[s](../../A/sib.md) [t](../../top.md \"T\") ![i](../../A/img/p.png) [w](https://x.y) [h](#x)\n");
+        // A rename within the same folder changes nothing.
+        assert_eq!(rw(&files, "A/n.md", "A/m.md", "A/n.md", t), t);
+    }
+
+    #[test]
+    fn renamed_target_with_space_and_fragment() {
+        let files = ["A/My note.md", "B/x.md"];
+        let t = "see [it](../A/My%20note.md#Some%20head) and <../A/My%20note.md> and [b](<../A/My note.md?q=1>)";
+        let out = rw(&files, "A/My note.md", "A/Your note.md", "B/x.md", t);
+        assert_eq!(out, "see [it](../A/Your%20note.md#Some%20head) and <../A/My%20note.md> and [b](<../A/Your%20note.md?q=1>)");
+    }
+
+    #[test]
+    fn folder_move_inside_and_outside() {
+        let files = ["P/a.md", "P/b.md", "P/sub/c.md", "out.md", "Q/keep.md"];
+        let mv = ("P", "Z/P2");
+        let a = "[b](b.md) [c](sub/c.md) [o](../out.md) [[P/b]] [[b]]";
+        assert_eq!(rw(&files, mv.0, mv.1, "P/a.md", a), "[b](b.md) [c](sub/c.md) [o](../../out.md) [[Z/P2/b]] [[b]]");
+        let o = "[a](P/a.md) [c](P/sub/c.md) [k](Q/keep.md) [[sub/c]]";
+        assert_eq!(rw(&files, mv.0, mv.1, "out.md", o), "[a](Z/P2/a.md) [c](Z/P2/sub/c.md) [k](Q/keep.md) [[sub/c]]");
+    }
+
+    #[test]
+    fn wikilink_bare_unique_and_ambiguous() {
+        let files = ["A/Topic.md", "B/Other.md", "C/Topic2.md", "n.md"];
+        let t = "[[Topic]] [[Topic|alias]] [[Topic#Head|al]] ![[Topic]] [[Missing]] [[#local]]";
+        // Rename to a unique name.
+        assert_eq!(
+            rw(&files, "A/Topic.md", "A/Subject.md", "n.md", t),
+            "[[Subject]] [[Subject|alias]] [[Subject#Head|al]] ![[Subject]] [[Missing]] [[#local]]"
+        );
+        // Rename to a name that already exists elsewhere (deeper path wins otherwise).
+        let files = ["X/Y/Topic.md", "Other.md", "n.md"];
+        let out = rw(&files, "X/Y/Topic.md", "X/Y/Other.md", "n.md", "[[Topic]] [[Other]]");
+        assert_eq!(out, "[[Y/Other]] [[Other]]");
+        // Moving a note to another folder keeps bare links bare.
+        let files = ["A/Topic.md", "n.md"];
+        assert_eq!(rw(&files, "A/Topic.md", "B/Topic.md", "n.md", "[[Topic]]"), "[[Topic]]");
+    }
+
+    #[test]
+    fn collateral_ambiguity_is_fixed() {
+        // A move that would steal a bare link from an unmoved note re-points it.
+        let files = ["deep/er/Name.md", "elsewhere/x.md", "n.md"];
+        let out = rw(&files, "elsewhere/x.md", "Name.md", "n.md", "[[Name]] [[x]]");
+        assert_eq!(out, "[[er/Name]] [[Name]]");
+    }
+
+    #[test]
+    fn wikilink_path_form_alias_heading_embed() {
+        let files = ["Notes/Deep/Page.md", "att/pic.png", "Second brain.base", "n.md"];
+        let t = "[[Notes/Deep/Page#H|Al]] [[Deep/Page]] ![[pic.png]] ![[att/pic.png|300]] [[Second brain.base]]";
+        let out = rw(&files, "Notes/Deep/Page.md", "Archive/Page2.md", "n.md", t);
+        assert_eq!(out, "[[Archive/Page2#H|Al]] [[Archive/Page2]] ![[pic.png]] ![[att/pic.png|300]] [[Second brain.base]]");
+        let out = rw(&files, "att/pic.png", "media/photo.png", "n.md", t);
+        assert_eq!(out, "[[Notes/Deep/Page#H|Al]] [[Deep/Page]] ![[photo.png]] ![[media/photo.png|300]] [[Second brain.base]]");
+        // Table-escaped alias pipe.
+        let out = rw(&files, "att/pic.png", "media/photo.png", "n.md", "| ![[pic.png\\|200]] |");
+        assert_eq!(out, "| ![[photo.png\\|200]] |");
+    }
+
+    #[test]
+    fn front_matter_wikilinks() {
+        let files = ["Second brain.base", "n.md"];
+        let t = "---\nbase: \"[[Second brain.base]]\"\nrel: \"[x](Second%20brain.base)\"\n---\n\nbody\n";
+        let out = rw(&files, "Second brain.base", "bases/Brain.base", "n.md", t);
+        assert_eq!(out, "---\nbase: \"[[Brain.base]]\"\nrel: \"[x](bases/Brain.base)\"\n---\n\nbody\n");
+    }
+
+    #[test]
+    fn code_is_untouched() {
+        let files = ["a.md", "n.md"];
+        let t = "```\n[[a]] [x](a.md)\n```\n\n~~~~md\n[[a]]\n~~~~\n  ```js\n  [[a]]\n  ```\n> ```\n> [[a]]\n> ```\nuse `[[a]]` or ``[x](a.md)`` but [[a]] and [x](a.md)\n";
+        let out = rw(&files, "a.md", "b.md", "n.md", t);
+        let want = t.replacen("but [[a]] and [x](a.md)", "but [[b]] and [x](b.md)", 1);
+        assert_eq!(out, want);
+        // A lone backtick doesn't swallow the rest.
+        assert_eq!(rw(&files, "a.md", "b.md", "n.md", "a ` b [[a]]"), "a ` b [[b]]");
+    }
+
+    #[test]
+    fn reference_definitions() {
+        let files = ["docs/a b.md", "n.md"];
+        let t = "See [the doc][d].\n\n[d]: docs/a%20b.md \"Title\"\n  [e]: <docs/a b.md#x>\n[^1]: docs/a%20b.md is a footnote\n";
+        let out = rw(&files, "docs", "guides", "n.md", t);
+        assert_eq!(out, "See [the doc][d].\n\n[d]: guides/a%20b.md \"Title\"\n  [e]: <guides/a%20b.md#x>\n[^1]: docs/a%20b.md is a footnote\n");
+    }
+
+    #[test]
+    fn case_only_rename() {
+        let files = ["Note.md", "n.md"];
+        let t = "[[Note]] [x](Note.md) [[Note|k]]";
+        assert_eq!(rw(&files, "Note.md", "note.md", "n.md", t), "[[note]] [x](note.md) [[note|k]]");
+    }
+
+    #[test]
+    fn extensionless_and_escaped_hrefs() {
+        let files = ["a(1).md", "n.md"];
+        assert_eq!(rw(&files, "a(1).md", "b(.md", "n.md", "[x](a(1)) [y](a\\(1\\).md)"), "[x](b%28) [y](b%28.md)");
+    }
+
+    #[test]
+    fn idempotent() {
+        let files = ["A/x.md", "A/y.md", "B/z.md", "pic.png"];
+        let t = "[[x]] [[A/y]] [l](../A/x.md) ![[pic.png]]";
+        let once = rw(&files, "A", "C/D", "B/z.md", t);
+        assert_eq!(once, "[[x]] [[C/D/y]] [l](../C/D/x.md) ![[pic.png]]");
+        // Rewriting the result for the same move again changes nothing.
+        assert_eq!(rw(&files, "A", "C/D", "B/z.md", &once), once);
+        // A path form that still resolves to the moved file is left as written.
+        assert_eq!(rw(&files, "A", "C/A", "B/z.md", t), "[[x]] [[A/y]] [l](../C/A/x.md) ![[pic.png]]");
+    }
+
+    #[test]
+    fn vault_end_to_end() {
+        let d = std::env::temp_dir().join(format!("burrow-links-{}", crate::auth::random_hex(6)));
+        fs::create_dir_all(d.join("A")).unwrap();
+        fs::create_dir_all(d.join(".obsidian")).unwrap();
+        let d = d.canonicalize().unwrap();
+        fs::write(d.join("A/t.md"), "x").unwrap();
+        fs::write(d.join("n.md"), "[[t]] [a](A/t.md)\n").unwrap();
+        fs::write(d.join("plain.md"), "nothing").unwrap();
+        fs::write(d.join(".obsidian/hidden.md"), "[a](../A/t.md)").unwrap();
+        fs::rename(d.join("A/t.md"), d.join("A/u.md")).unwrap();
+        let up = after_move(&d, "A/t.md", "A/u.md");
+        assert_eq!(up, ["n.md"]);
+        assert_eq!(fs::read_to_string(d.join("n.md")).unwrap(), "[[u]] [a](A/u.md)\n");
+        assert_eq!(fs::read_to_string(d.join(".obsidian/hidden.md")).unwrap(), "[a](../A/t.md)");
+        assert!(after_move(&d, "A/t.md", "A/u.md").is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+}

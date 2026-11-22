@@ -5,7 +5,8 @@
 }
 .bw-editor a:hover, .bw-editor a:focus-visible { text-decoration-color: currentColor; }
 .bw-editor a:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; border-radius: 2px; }
-.bw-editor.bw-ro a, .bw-editor.lk-mod a { cursor: pointer; }
+.bw-editor a { cursor: pointer; }
+.bw-editor.lk-alt a { cursor: text; }
 /* internal page links: relative href (no scheme, not //, not #) */
 .bw-editor a[href]:not([href*=":"]):not([href^="//"]):not([href^="#"])::before, .bw-editor a[data-wikilink]::before, .bw-editor a[href^="wikilink:"]::before {
   content: ''; display: inline-block; width: .8em; height: .8em; margin: 0 .2em 0 .05em; vertical-align: -.06em;

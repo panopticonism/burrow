@@ -3,15 +3,17 @@
 // islands. Native editing is only allowed inside one block's text; anything
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
-import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT } from './md.js'
+import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd } from './md.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachLinks } from './links.js'
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
+  h4: 'Heading 4', h5: 'Heading 5', h6: 'Heading 6',
   ul: 'List', ol: 'List', todo: 'To-do', quote: 'Quote', toggle: 'Toggle', callout: 'Callout text',
 }
-const SHORT = { '#': 'h1', '##': 'h2', '###': 'h3', '-': 'ul', '*': 'ul', '1.': 'ol', '[]': 'todo', '[ ]': 'todo', '[x]': 'todo', '>': 'toggle', '"': 'quote', '“': 'quote' }
+const SHORT = { '#': 'h1', '##': 'h2', '###': 'h3', '####': 'h4', '#####': 'h5', '######': 'h6', '-': 'ul', '*': 'ul', '1.': 'ol', '[]': 'todo', '[ ]': 'todo', '[x]': 'todo', '>': 'toggle', '"': 'quote', '“': 'quote' }
 const HIST_MAX = 200
 
 const h = (tag, cls, text) => {
@@ -97,6 +99,25 @@ function restyle(raw, k) {
   return k.toUpperCase()
 }
 const toPara = b => { b.type = 'p'; for (const k of ['kind', 'kindRaw', 'title', 'fold']) delete b[k] }
+// property icons (16px, 1.5 stroke)
+const pi = d => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const PICON = {
+  text: pi('<path d="M3 4h10M3 8h10M3 12h6"/>'),
+  list: pi('<path d="M6 4h7M6 8h7M6 12h7"/><circle cx="3" cy="4" r=".6"/><circle cx="3" cy="8" r=".6"/><circle cx="3" cy="12" r=".6"/>'),
+  link: pi('<path d="M4 1.75h5.25l3 3v9.5H4zM9 1.75V5h3.25"/>'),
+  check: pi('<rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 8.2l1.8 1.8 3.3-3.6"/>'),
+  date: pi('<rect x="2.5" y="3.5" width="11" height="10" rx="2"/><path d="M2.5 6.75h11M5.5 2v3M10.5 2v3"/>'),
+  num: pi('<path d="M6 2.5l-1.5 11M11.5 2.5L10 13.5M3 5.75h10M2.5 10.25h10"/>'),
+  plus: pi('<path d="M8 3.5v9M3.5 8h9"/>'),
+  x: pi('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
+}
+const TYPE_ICON = { text: 'text', empty: 'text', number: 'num', link: 'link', bool: 'check', date: 'date', datetime: 'date', list: 'list' }
+const TYPE_NAME = { text: 'Text', empty: 'Text', number: 'Number', link: 'Page link', bool: 'Checkbox', date: 'Date', datetime: 'Date and time', list: 'List' }
+function fmtDate(v) {
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + 'T00:00' : v.replace(' ', 'T'))
+  if (isNaN(d)) return v
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', ...(v.length > 10 ? { hour: '2-digit', minute: '2-digit' } : {}) })
+}
 const CHEV = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>'
 const WIDE_ICON = {
   on: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4v12M17.5 4v12M5.5 10h9M8 7.5L5.5 10 8 12.5M12 7.5l2.5 2.5-2.5 2.5"/></svg>',
@@ -110,9 +131,18 @@ function edgeOut(node, off, el) {
   }
   return [node, off]
 }
+// a wikilink turned into an ordinary <a> with the same text
+function plainLink(a) {
+  const n = document.createElement('a')
+  n.textContent = a.textContent
+  a.replaceWith(n)
+  return n
+}
 const collapsed = () => { const s = sel(); return !s.rangeCount || s.getRangeAt(0).collapsed }
 const fillText = (t, md) => { t.innerHTML = inlineToHtml(md) || '<br>'; markEmpty(t) }
 const markEmpty = t => t.classList.toggle('bw-empty', !plainLen(t) && !t.querySelector('img'))
+// history snapshots compare blocks without their (unchanging) source
+const noSrc = (k, v) => k === 'src' ? undefined : v
 const cloneBlocks = bs => bs.map(b => {
   const c = { ...b }
   if (b.rows) c.rows = b.rows.map(r => [...r])
@@ -196,6 +226,9 @@ export class Editor {
     this.ro = !!readOnly
     this.onChange = onChange
     this.blocks = [mk('p')]
+    this.doc = { frontmatter: null }
+    this.propsOpen = true
+    try { this.propsOpen = localStorage.getItem('burrow.props') !== 'closed' } catch {}
     this.els = new Map()
     this.mcache = new Map()
     this.mtok = new Map()
@@ -221,15 +254,24 @@ export class Editor {
 
   // ---------------------------------------------------------- public API
   load(markdown) {
-    this.blocks = parse(markdown)
+    const bs = parse(markdown)
+    // document properties: front matter (verbatim) and how the file is written
+    this.doc = { frontmatter: bs.frontmatter ?? null, crlf: bs.crlf, eol: bs.eol, bom: bs.bom, indent: bs.indent }
+    this.blocks = [...bs]
     if (!this.blocks.length) this.blocks.push(mk('p'))
+    this.propDraft = null
     this.coOpen.clear()
     this.kmenu?.()
     this.clearHistory()
     this.render()
   }
-  markdown() { return serialize(this.blocks) }
-  setReadOnly(v) { this.ro = !!v; this.pending = this.group = null; this.slash?.close(); this.render() }
+  markdown() {
+    // the placeholder paragraph of an empty body writes nothing after front matter
+    const B = this.blocks, blank = this.doc.frontmatter && B.length === 1 && !B[0].src && B[0].type === 'p' && !B[0].text
+    return serialize(blank ? [] : B, { ...this.doc, frontmatter: this.doc.frontmatter || '' })
+  }
+  get frontmatter() { return this.doc.frontmatter }
+  setReadOnly(v) { this.ro = !!v; this.pending = this.group = null; this.propDraft = null; this.coOpen.clear(); this.slash?.close(); this.render() }
   get readOnly() { return this.ro }
   focusStart() {
     const i = this.visible().find(() => true)
@@ -342,18 +384,35 @@ export class Editor {
   }
   calloutOpen(b) {
     if (b.fold !== '+' && b.fold !== '-') return true
-    return this.ro ? this.coOpen.get(b.id) ?? b.fold === '+' : b.fold === '+'
+    return this.coOpen.get(b.id) ?? b.fold === '+'
   }
   // fold or unfold a foldable callout: recorded in edit mode, local in read-only mode
   toggleCallout(b) {
-    if (this.ro) { this.coOpen.set(b.id, !this.calloutOpen(b)); return this.render() }
-    const st = this.selState()
-    this.record()
-    b.fold = b.fold === '-' ? '+' : '-'
+    const open = this.calloutOpen(b)
+    if (this.ro) { this.coOpen.set(b.id, !open); return this.render() }
+    const st = this.selState(), want = open ? '-' : '+', edit = b.fold !== want
+    this.coOpen.delete(b.id)
+    if (edit) { this.record(); b.fold = want }
     this.render()
     const inBody = st?.k === 'text' && (st.a.id === b.id || st.f.id === b.id)
-    if (inBody && b.fold === '-') this.focusTitle(b.id); else this.restoreSel(st)
+    if (inBody && want === '-') this.focusTitle(b.id); else this.restoreSel(st)
+    if (edit) this.changed()
+  }
+  // "Foldable" in the kind menu: fold '' <-> '+'
+  setFoldable(id, on) {
+    const b = this.get(id)
+    if (!b || b.type !== 'callout' || this.ro) return
+    const want = on ? (b.fold === '-' || b.fold === '+' ? b.fold : '+') : ''
+    if (want === b.fold) return
+    const st = this.selState()
+    this.record()
+    b.fold = want
+    this.coOpen.delete(id)
+    this.render()
+    this.restoreSel(st)
     this.changed()
+    const ic = this.els.get(id)?.querySelector('.bw-co-icon')
+    if (ic) this.openKinds(b, ic, 'fold')
   }
   focusTitle(id, at = 'end') {
     const t = this.els.get(id)?.querySelector('.bw-co-title')
@@ -361,11 +420,13 @@ export class Editor {
     t.focus({ preventScroll: true })
     setCaret(t, at === 'end' ? plainLen(t) : 0)
   }
-  openKinds(b, anchor) {
+  openKinds(b, anchor, active) {
     this.kmenu?.()
     this.slash?.close()
     anchor.setAttribute('aria-expanded', 'true')
-    const close = openKindMenu(anchor, b.kind, k => this.setCalloutKind(b.id, k))
+    const close = openKindMenu(anchor, b.kind, k => this.setCalloutKind(b.id, k), {
+      foldable: b.fold === '+' || b.fold === '-', onFold: on => this.setFoldable(b.id, on), active,
+    })
     this.kmenu = () => { this.kmenu = null; anchor.setAttribute('aria-expanded', 'false'); close() }
   }
 
@@ -405,7 +466,7 @@ export class Editor {
   }
   // the <a> a plain range [s, e] of el is in or on (collapsed: touching it counts)
   findLink(el, s, e) {
-    const L = [...el.querySelectorAll('a[href]')].map(a => ({ a, s: offsetIn(el, a, 0), e: offsetIn(el, a, a.childNodes.length) }))
+    const L = [...el.querySelectorAll('a[href], a[data-wikilink]')].map(a => ({ a, s: offsetIn(el, a, 0), e: offsetIn(el, a, a.childNodes.length) }))
     if (s === e) return (L.find(x => x.s < s && s <= x.e) || L.find(x => x.s <= s && s <= x.e))?.a || null
     return L.find(x => x.s < e && s < x.e)?.a || null
   }
@@ -413,7 +474,8 @@ export class Editor {
     const el = this.linkHost(tok)
     if (!el) return null
     const len = plainLen(el), s = Math.min(tok.s, len), a = this.findLink(el, s, Math.min(Math.max(s, tok.e), len))
-    return a ? { href: a.getAttribute('href'), text: a.textContent } : null
+    if (!a) return null
+    return a.dataset.wikilink != null ? { href: '', text: a.textContent, wikilink: a.dataset.wikilink } : { href: a.getAttribute('href'), text: a.textContent }
   }
   applyLink(tok, href, text) {
     const el = !this.ro && this.linkHost(tok)
@@ -422,6 +484,7 @@ export class Editor {
     this.record()
     const len = plainLen(el), s = Math.min(tok.s, len), e = Math.min(Math.max(s, tok.e), len)
     let a = s === e ? this.findLink(el, s, s) : null
+    if (a?.dataset.wikilink != null) a = plainLink(a)
     if (a) {
       a.setAttribute('href', href)
       if (text) a.textContent = text
@@ -438,6 +501,26 @@ export class Editor {
       }
       r.insertNode(a)
     }
+    const end = offsetIn(el, a.parentNode, [...a.parentNode.childNodes].indexOf(a) + 1)
+    this.commitHost(el, end)
+    return true
+  }
+  // insert [[target|alias]] at a token (replacing its text, or the link the caret is in)
+  insertWikilink(tok, target, alias) {
+    const el = !this.ro && this.linkHost(tok)
+    target = String(target ?? '').trim()
+    if (!el || !target) return false
+    this.record()
+    const len = plainLen(el), s = Math.min(tok.s, len), e = Math.min(Math.max(s, tok.e), len)
+    const r = document.createRange(), cur = s === e ? this.findLink(el, s, s) : null
+    if (cur) { r.selectNode(cur); alias ??= cur.textContent } else {
+      r.setStart(...edgeOut(...posAt(el, s), el))
+      r.setEnd(...(s === e ? [r.startContainer, r.startOffset] : posAt(el, e)))
+      if (s !== e) alias ??= r.toString()
+    }
+    r.deleteContents()
+    const a = tmpDiv(inlineToHtml(wikilinkMd(target, alias))).firstChild
+    r.insertNode(a)
     const end = offsetIn(el, a.parentNode, [...a.parentNode.childNodes].indexOf(a) + 1)
     this.commitHost(el, end)
     return true
@@ -475,6 +558,7 @@ export class Editor {
     href = String(href ?? '').trim()
     if (!host || !sanitizeHref(href)) return false
     this.record()
+    if (aEl.dataset.wikilink != null) aEl = plainLink(aEl)
     aEl.setAttribute('href', href)
     this.sync(host)
     return true
@@ -482,11 +566,11 @@ export class Editor {
 
   // ------------------------------------------------------------- history
   clearHistory() { this.undoStack = []; this.redoStack = []; this.pending = null; this.group = null }
-  snap(st = this.selState()) { return { blocks: cloneBlocks(this.blocks), sel: st } }
+  snap(st = this.selState()) { return { blocks: cloneBlocks(this.blocks), fm: this.doc.frontmatter, sel: st } }
   commit() {
     const p = this.pending
     this.pending = null
-    if (!p || JSON.stringify(p.blocks) === JSON.stringify(this.blocks)) return
+    if (!p || (p.fm === this.doc.frontmatter && JSON.stringify(p.blocks, noSrc) === JSON.stringify(this.blocks, noSrc))) return
     this.undoStack.push(p)
     if (this.undoStack.length > HIST_MAX) this.undoStack.shift()
     this.redoStack.length = 0
@@ -528,6 +612,9 @@ export class Editor {
     if (!st) return
     to.push(this.snap())
     this.blocks = cloneBlocks(st.blocks)
+    this.doc.frontmatter = st.fm
+    this.propDraft = null
+    this.propEditing = null
     this.slash?.close()
     this.kmenu?.()
     this.render()
@@ -596,6 +683,8 @@ export class Editor {
   selState() {
     const a = document.activeElement, root = this.root
     if (a && a !== root && root.contains(a)) {
+      const pr = a.closest('.bw-props')
+      if (pr) return { k: 'prop', key: a.closest('.bw-prop')?.dataset.key ?? null, part: a.dataset.part || null }
       const id = a.closest('.bw-b')?.dataset.id
       if (!id) return null
       if (a.matches('textarea, input')) return { id, k: a.classList.contains('bw-lang') ? 'lang' : 'ta', s: a.selectionStart, e: a.selectionEnd }
@@ -645,7 +734,7 @@ export class Editor {
         sel().setBaseAndExtent(n, p, n2, p2)
         return
       }
-    } else if (st?.k === 'el' && el) return el.focus()
+    } else if (st?.k === 'prop') { if (this.focusProp(st.key, st.part)) return } else if (st?.k === 'el' && el) return el.focus()
     else if (st?.k === 'text') {
       const A = this.domPoint(st.a), F = this.domPoint(st.f)
       if (A && F) {
@@ -721,6 +810,304 @@ export class Editor {
     return at
   }
 
+  // ---------------------------------------------------------- properties
+  // The front matter, shown above the first block: one row per property, or the
+  // YAML as text when it uses more than the editor can show as fields.
+  setFm(fm) {
+    const P = fm ? fmParse(fm) : null
+    // a front matter emptied of its last property goes away again
+    this.doc.frontmatter = P && P.ok && !P.props.length && !P.inner.trim() ? null : fm || null
+  }
+  propEdit(t, fm) {
+    if (this.propEditing !== t) { this.record(); this.propEditing = t }
+    this.setFm(fm)
+    this.onChange()
+  }
+  propDone() { if (this.propEditing) { this.propEditing = null; this.commit() } }
+  propStep(fm, focus) {
+    this.propDone()
+    this.record()
+    this.setFm(fm)
+    this.renderProps(focus)
+    this.changed()
+  }
+  renderProps(focus) {
+    // replacing the panel blurs its focused field: that blur must not commit again
+    this.propBusy = true
+    try {
+      const old = this.root.querySelector(':scope > .bw-props'), n = this.buildProps()
+      if (old) { if (n) old.replaceWith(n); else old.remove() } else if (n) this.root.prepend(n)
+    } finally { this.propBusy = false }
+    if (focus) this.focusProp(...focus)
+  }
+  focusProp(key, part) {
+    const pr = this.root.querySelector(':scope > .bw-props')
+    if (!pr) return false
+    const row = key == null ? pr : [...pr.querySelectorAll('.bw-prop')].find(r => r.dataset.key === key)
+    const el = row && (row.querySelector(`[data-part="${part}"]`) || row.querySelector('[data-part]'))
+    if (!el) return false
+    el.focus({ preventScroll: true })
+    if (el.matches('textarea, input[type="text"]')) { const n = el.value.length; el.setSelectionRange(n, n) }
+    return true
+  }
+  addProperty() {
+    if (this.ro) return
+    this.propsOpen = true
+    this.propDraft = { type: 'text' }
+    this.renderProps([null, 'draft'])
+  }
+
+  buildProps() {
+    const fm = this.doc.frontmatter, ro = this.ro
+    if (fm == null && !this.propDraft) {
+      if (ro) return null
+      const w = h('div', 'bw-props bw-props-none'), add = h('button', 'bw-prop-add')
+      w.contentEditable = 'false'
+      add.type = 'button'
+      add.innerHTML = PICON.plus + '<span>Add property</span>'
+      add.onclick = () => this.addProperty()
+      w.append(add)
+      return w
+    }
+    const P = fm != null ? fmParse(fm) : { ok: true, props: [], inner: '' }
+    const w = h('div', 'bw-props'), head = h('button', 'bw-props-head'), body = h('div', 'bw-props-body')
+    w.contentEditable = 'false'
+    w.setAttribute('role', 'group')
+    w.setAttribute('aria-label', 'Properties')
+    body.id = 'bw-props-' + (this.pid ||= Math.random().toString(36).slice(2, 8))
+    head.type = 'button'
+    head.setAttribute('aria-expanded', String(this.propsOpen))
+    head.setAttribute('aria-controls', body.id)
+    head.innerHTML = CHEV + '<span>Properties</span>'
+    if (P.ok) head.append(h('span', 'bw-props-count', String(P.props.length)))
+    head.onclick = () => {
+      this.propsOpen = !this.propsOpen
+      try { localStorage.setItem('burrow.props', this.propsOpen ? 'open' : 'closed') } catch {}
+      head.setAttribute('aria-expanded', String(this.propsOpen))
+      body.hidden = !this.propsOpen
+    }
+    body.hidden = !this.propsOpen
+    w.append(head, body)
+    if (!P.ok) {
+      const note = h('p', 'bw-props-note', ro ? 'Shown as text: this front matter uses YAML the editor can’t show as fields.'
+        : 'Edit as text: this front matter uses YAML the editor can’t show as fields.')
+      const ta = h('textarea', 'bw-props-raw')
+      ta.value = P.inner
+      ta.readOnly = ro
+      ta.spellcheck = false
+      ta.rows = 1
+      ta.dataset.part = 'raw'
+      ta.setAttribute('aria-label', 'Front matter (YAML)')
+      if (!ro) {
+        ta.oninput = () => { this.propEdit(ta, fmWithInner(this.doc.frontmatter, ta.value)); autosize(ta) }
+        ta.onblur = () => { if (this.propBusy) return; this.propDone(); if (fmParse(this.doc.frontmatter).ok) this.renderProps() }
+      }
+      body.append(note, ta)
+      requestAnimationFrame(() => autosize(ta))
+      return w
+    }
+    for (const p of P.props) body.append(this.propRow(p, P.props))
+    if (this.propDraft && !ro) body.append(this.draftRow(P.props))
+    if (!ro && !this.propDraft) {
+      const add = h('button', 'bw-prop-add')
+      add.type = 'button'
+      add.dataset.part = 'add'
+      add.innerHTML = PICON.plus + '<span>Add property</span>'
+      add.onclick = () => this.addProperty()
+      body.append(add)
+    }
+    return w
+  }
+
+  propRow(p, all) {
+    const ro = this.ro, r = h('div', 'bw-prop'), k = h('div', 'bw-prop-k'), v = h('div', 'bw-prop-v')
+    r.dataset.key = p.key
+    r.dataset.type = p.type
+    const ic = h('span', 'bw-prop-ic')
+    ic.innerHTML = PICON[TYPE_ICON[p.type] || 'text']
+    ic.title = TYPE_NAME[p.type] || 'Text'
+    k.append(ic)
+    if (ro) k.append(h('span', 'bw-prop-name', p.key))
+    else {
+      const ki = h('input', 'bw-prop-key')
+      Object.assign(ki, { type: 'text', value: p.key, spellcheck: false, autocomplete: 'off' })
+      ki.dataset.part = 'key'
+      ki.setAttribute('aria-label', 'Property name')
+      const commit = () => {
+        const nk = ki.value.trim()
+        if (nk === p.key) { ki.value = p.key; return true }
+        const msg = !nk ? 'Name the property.' : all.some(x => x.key === nk) ? 'A property with this name already exists.' : !fmKeyOk(nk) ? 'This name can’t be used as a property name.' : ''
+        if (msg) { ki.setCustomValidity(msg); ki.reportValidity(); return false }
+        this.propStep(fmRename(this.doc.frontmatter, p.key, nk), [nk, 'key'])
+        return true
+      }
+      ki.oninput = () => { ki.setCustomValidity(''); ki.removeAttribute('aria-invalid') }
+      ki.onkeydown = e => {
+        if (e.key === 'Enter') { e.preventDefault(); if (commit()) this.focusProp(ki.value.trim(), 'value') }
+        else if (e.key === 'Escape') { e.preventDefault(); ki.value = p.key; ki.setCustomValidity(''); this.focusProp(p.key, 'value') }
+      }
+      ki.onblur = () => { if (!this.propBusy && !commit()) { ki.value = p.key; ki.setCustomValidity('') } }
+      k.append(ki)
+    }
+    this.propValue(v, p)
+    r.append(k, v)
+    if (!ro) {
+      const del = h('button', 'bw-prop-del')
+      del.type = 'button'
+      del.innerHTML = PICON.x
+      del.title = 'Remove property'
+      del.setAttribute('aria-label', 'Remove property ' + p.key)
+      del.onclick = () => {
+        const i = all.indexOf(p), next = all[i + 1] || all[i - 1]
+        this.propStep(fmRemove(this.doc.frontmatter, p.key), next ? [next.key, 'key'] : [null, 'add'])
+      }
+      r.append(del)
+    }
+    return r
+  }
+
+  propValue(v, p) {
+    const ro = this.ro, key = p.key, set = (val, focus) => this.propStep(fmSet(this.doc.frontmatter, key, val), focus && [key, focus])
+    const chip = (val, onX, label) => {
+      const c = h('span', 'bw-chip'), t = wikiTarget(val)
+      if (t != null) {
+        const a = h('a', 'bw-chip-link md-wl', t.split('|')[1]?.trim() || t.split('|')[0])
+        a.dataset.wikilink = t.split('|')[0].split('#')[0].trim()
+        c.append(a)
+      } else c.append(h('span', 'bw-chip-t', val))
+      if (onX && !ro) {
+        const x = h('button', 'bw-chip-x')
+        x.type = 'button'
+        x.innerHTML = PICON.x
+        x.setAttribute('aria-label', label)
+        x.onclick = onX
+        c.append(x)
+      }
+      return c
+    }
+    if (p.type === 'list') {
+      const box = h('div', 'bw-chips')
+      p.value.forEach((it, i) => box.append(chip(it, () => set(p.value.filter((_, j) => j !== i), 'item'), 'Remove ' + it)))
+      if (!ro) {
+        const inp = h('input', 'bw-chip-in')
+        Object.assign(inp, { type: 'text', placeholder: p.value.length ? 'Add…' : 'Empty', spellcheck: false, autocomplete: 'off' })
+        inp.dataset.part = 'item'
+        inp.setAttribute('aria-label', 'Add to ' + key)
+        const add = () => { const x = inp.value.trim(); if (x) set([...p.value, x], 'item') }
+        inp.onkeydown = e => {
+          if (e.key === 'Enter' || (e.key === ',' && inp.value.trim())) { e.preventDefault(); add() }
+          else if (e.key === 'Backspace' && !inp.value && p.value.length) { e.preventDefault(); set(p.value.slice(0, -1), 'item') }
+        }
+        inp.onblur = e => { if (!this.propBusy && inp.value.trim() && !v.contains(e.relatedTarget)) add() }
+        box.append(inp)
+      } else if (!p.value.length) box.append(h('span', 'bw-prop-empty', 'Empty'))
+      v.append(box)
+    } else if (p.type === 'link') {
+      const box = h('div', 'bw-chips')
+      box.append(chip(p.value, () => set('', 'value'), 'Clear ' + key))
+      v.append(box)
+    } else if (p.type === 'bool') {
+      const c = h('input', 'bw-prop-check')
+      c.type = 'checkbox'
+      c.checked = p.value
+      c.disabled = ro
+      c.dataset.part = 'value'
+      c.setAttribute('aria-label', key)
+      c.onchange = () => set(c.checked, 'value')
+      v.append(c)
+    } else if ((p.type === 'date' || p.type === 'datetime') && !ro) {
+      const d = h('input', 'bw-prop-date'), dt = p.type === 'datetime'
+      d.type = dt ? 'datetime-local' : 'date'
+      const val = dt ? p.value.replace(' ', 'T').replace(/(Z|[+-]\d{2}:?\d{2})$/, '') : p.value
+      if (dt && /:\d{2}:\d{2}/.test(val)) d.step = '1'
+      d.value = val.replace(/\.\d+$/, '')
+      d.dataset.part = 'value'
+      d.setAttribute('aria-label', key)
+      d.onchange = () => {
+        if (!d.value) return set('', 'value')
+        let out = d.value
+        if (dt) { if (p.value[10] === ' ') out = out.replace('T', ' '); if (/:\d{2}:\d{2}/.test(p.value) && out.length === 16) out += ':00' }
+        set(out + (dt ? (/(Z|[+-]\d{2}:?\d{2})$/.exec(p.value)?.[0] || '') : ''), 'value')
+      }
+      v.append(d)
+    } else if (ro) {
+      const val = String(p.value ?? '')
+      if (!val) v.append(h('span', 'bw-prop-empty', 'Empty'))
+      else if (/^https?:\/\/\S+$/i.test(val) && sanitizeHref(val)) {
+        const a = h('a', 'bw-prop-url', val)
+        a.href = val
+        a.target = '_blank'
+        a.rel = 'noopener noreferrer'
+        v.append(a)
+      } else v.append(h('span', 'bw-prop-val', p.type === 'date' || p.type === 'datetime' ? fmtDate(val) : val))
+    } else {
+      const ta = h('textarea', 'bw-prop-text')
+      ta.value = p.value
+      ta.rows = 1
+      ta.placeholder = 'Empty'
+      ta.dataset.part = 'value'
+      ta.setAttribute('aria-label', key)
+      ta.oninput = () => {
+        if (/\n/.test(ta.value)) ta.value = ta.value.replace(/\n/g, ' ')
+        this.propEdit(ta, fmSet(this.doc.frontmatter, key, ta.value))
+        autosize(ta)
+      }
+      // Enter ends the undo step and stays; Escape goes back to the text
+      ta.onkeydown = e => {
+        if (e.key === 'Enter') { e.preventDefault(); this.propDone() } else if (e.key === 'Escape') { e.preventDefault(); this.propDone(); this.focusStart() }
+      }
+      ta.onblur = () => {
+        if (this.propBusy) return
+        const was = this.propEditing === ta
+        this.propDone()
+        // its type may have changed (e.g. a [[link]] was typed)
+        if (was && fmParse(this.doc.frontmatter).props.find(x => x.key === key)?.type !== p.type) this.renderProps()
+      }
+      v.append(ta)
+      requestAnimationFrame(() => autosize(ta))
+    }
+  }
+
+  draftRow(all) {
+    const r = h('div', 'bw-prop bw-prop-draft'), k = h('div', 'bw-prop-k'), v = h('div', 'bw-prop-v'), d = this.propDraft
+    const ic = h('span', 'bw-prop-ic')
+    ic.innerHTML = PICON[TYPE_ICON[d.type]]
+    const ki = h('input', 'bw-prop-key')
+    Object.assign(ki, { type: 'text', placeholder: 'Name', spellcheck: false, autocomplete: 'off' })
+    ki.dataset.part = 'draft'
+    ki.setAttribute('aria-label', 'New property name')
+    const ty = h('select', 'bw-prop-type')
+    ty.dataset.part = 'type'
+    ty.setAttribute('aria-label', 'New property type')
+    for (const [val, label] of [['text', 'Text'], ['list', 'List'], ['bool', 'Checkbox'], ['date', 'Date']]) {
+      const o = h('option', null, label)
+      o.value = val
+      o.selected = val === d.type
+      ty.append(o)
+    }
+    ty.onchange = () => { d.type = ty.value; ic.innerHTML = PICON[TYPE_ICON[d.type]] }
+    k.append(ic, ki)
+    v.append(ty)
+    const cancel = () => { this.propDraft = null; this.renderProps([null, 'add']) }
+    const commit = () => {
+      const nk = ki.value.trim()
+      if (!nk) { cancel(); return true }
+      const msg = all.some(x => x.key === nk) ? 'A property with this name already exists.' : !fmKeyOk(nk) ? 'This name can’t be used as a property name.' : ''
+      if (msg) { ki.setCustomValidity(msg); ki.reportValidity(); return false }
+      const val = { text: null, list: [], bool: false, date: new Date().toISOString().slice(0, 10) }[d.type]
+      this.propDraft = null
+      this.propStep(fmAdd(this.doc.frontmatter, nk, val, this.doc.crlf ? '\r\n' : '\n'), [nk, d.type === 'list' ? 'item' : 'value'])
+      return true
+    }
+    ki.oninput = () => ki.setCustomValidity('')
+    ki.onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); commit() } else if (e.key === 'Escape') { e.preventDefault(); cancel() }
+    }
+    r.addEventListener('focusout', e => { if (!this.propBusy && !r.contains(e.relatedTarget) && this.propDraft === d) setTimeout(() => this.propDraft === d && r.isConnected && commit(), 0) })
+    r.append(k, v)
+    return r
+  }
+
   // ----------------------------------------------------------- rendering
   render(focus) {
     const { root, ro } = this
@@ -728,6 +1115,8 @@ export class Editor {
     root.textContent = ''
     this.els.clear()
     this.curW = null
+    const props = this.buildProps()
+    if (props) root.append(props)
     const nums = olNumbers(this.blocks), hidden = this.hiddenFlags()
     this.blocks.forEach((b, i) => {
       const el = this.renderBlock(b, nums[i])
@@ -1025,7 +1414,7 @@ export class Editor {
       b.text = htmlToInline(t)
       markEmpty(t)
       this.afterInput()
-      if (b.type === 'p' && this.shortcut(b, t)) return
+      if ((b.type === 'p' || b.type === 'toggle') && this.shortcut(b, t)) return
       this.root.classList.remove('bw-blank')
       return this.changed()
     }
@@ -1058,7 +1447,11 @@ export class Editor {
 
   shortcut(b, t) {
     const plain = t.textContent.replace(/ /g, ' ')
-    const m = /^(#{1,3}|[-*]|1\.|\[ ?\]|\[x\]|>|"|“|---|```) /i.exec(plain)
+    // [!kind] / [!kind]- / [!kind]+ and a space: a callout (also from a toggle, so "> [!TIP]- " works)
+    const co = /^\[!([A-Za-z][\w-]*)\]([+-]?) /.exec(plain)
+    if (co && caretOffset(t) === co[0].length) return this.calloutShortcut(b, t, co)
+    if (b.type !== 'p') return false
+    const m = /^(#{1,6}|[-*]|1\.|\[ ?\]|\[x\]|>|"|“|---|```) /i.exec(plain)
     if (!m || caretOffset(t) !== m[0].length) return false
     this.record()
     removeLeading(t, m[0].length)
@@ -1079,6 +1472,20 @@ export class Editor {
       if (b.type === 'toggle') b.open = true
       this.render({ id: b.id, at: 0 })
     }
+    this.changed()
+    return true
+  }
+
+  calloutShortcut(b, t, co) {
+    this.record()
+    removeLeading(t, co[0].length)
+    const title = htmlToInline(t).replace(/\s*\n\s*/g, ' ').trim()
+    for (const k of ['open', 'checked']) delete b[k]
+    Object.assign(b, { type: 'callout', text: '', kind: calloutKind(co[1]), kindRaw: co[1], fold: co[2], title })
+    // a collapsed callout stays open while it is being written; the file keeps "-"
+    if (co[2] === '-') this.coOpen.set(b.id, true)
+    this.render()
+    this.focusTitle(b.id, 'start')
     this.changed()
     return true
   }
@@ -1131,7 +1538,7 @@ export class Editor {
     if (k === 'Backspace' || k === 'Delete') { e.preventDefault(); return this.replaceSel(R, 'delete') }
     if (mod && !e.altKey) {
       const kk = k.toLowerCase()
-      const cmd = kk === 'b' && !e.shiftKey ? 'bold' : kk === 'i' && !e.shiftKey ? 'italic' : kk === 's' && e.shiftKey ? 'strikeThrough' : null
+      const cmd = kk === 'b' && !e.shiftKey ? 'bold' : kk === 'i' && !e.shiftKey ? 'italic' : kk === 'u' && !e.shiftKey ? 'underline' : kk === 's' && e.shiftKey ? 'strikeThrough' : null
       if (cmd) { e.preventDefault(); return this.formatMulti(cmd, R) }
       if (kk === 'e' || kk === 'k' || k === 'Enter') e.preventDefault()
     }
@@ -1213,7 +1620,7 @@ export class Editor {
   keyFormat(e, t) {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return false
     const k = e.key.toLowerCase()
-    const cmd = k === 'b' && !e.shiftKey ? 'bold' : k === 'i' && !e.shiftKey ? 'italic' : k === 's' && e.shiftKey ? 'strikeThrough' : null
+    const cmd = k === 'b' && !e.shiftKey ? 'bold' : k === 'i' && !e.shiftKey ? 'italic' : k === 'u' && !e.shiftKey ? 'underline' : k === 's' && e.shiftKey ? 'strikeThrough' : null
     if (cmd) { e.preventDefault(); this.record(); this.exec(cmd); this.sync(t); return true }
     if (k === 'e') { e.preventDefault(); this.inlineCode(t); return true }
     if (k === 'k') {
@@ -1650,7 +2057,7 @@ export class Editor {
   onclick(e) {
     const tgt = e.target
     // links: clicks and hover belong to the links module
-    if (tgt.closest?.('a[href]')) return
+    if (tgt.closest?.('a[href], a[data-wikilink], .md-embed')) return
     const hint = tgt.closest?.('.bw-hint')
     if (hint && !this.ro) {
       this.record()

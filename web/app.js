@@ -300,7 +300,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki } });
+  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink } });
   U.title.readOnly = !S.canManage;
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
@@ -507,12 +507,20 @@ async function move(from, to) {
   if (from === to) return true;
   await flush();
   S.moving = true;
-  try { await api('POST', '/api/move', { from, to }); }
+  let r;
+  try { r = await api('POST', '/api/move', { from, to }); }
   catch (e) { toastErr(e, e.status === 409 ? 'Something with that name already exists there.' : null); return false; }
   finally { S.moving = false; }
   if (cur && inside(cur.path, from)) {
     cur.path = remap(cur.path, from, to);
     setHash(cur.path, true); lsSet('last', cur.path); updateHeader();
+  }
+  // The server rewrote links to the moved item across the vault.
+  const n = (r && r.updated_count) || 0;
+  if (n) toast(`Updated links in ${n} page${n === 1 ? '' : 's'}`);
+  if (cur && r && Array.isArray(r.updated) && r.updated.includes(cur.path)) {
+    if (cur.dirty || saveP) { clearTimeout(saveTimer); cur.conflict = true; setStatus('Not saved', 'err'); banner('conflict'); }
+    else await reloadNote();
   }
   const s = openSet(), ns = new Set([...s].map(p => remap(p, from, to)));
   saveOpen(ns);
@@ -719,6 +727,15 @@ function linkSearch(q) {
   }
   out.sort((a, b) => a.sc - b.sc || a.title.localeCompare(b.title));
   return out.slice(0, 8).map(({ title, path }) => ({ title, path, href: relHref(from, path) }));
+}
+// Page links are written as Obsidian-style [[wikilinks]]: the bare page name
+// when it's unique among notes, otherwise its path (both without .md).
+function makePageLink(page, selected) {
+  const name = stem(base(page.path)), lower = name.toLowerCase();
+  let dupes = 0;
+  for (const n of S.nodes.values()) if (!n.dir && /\.md$/i.test(n.path) && stem(base(n.path)).toLowerCase() === lower) dupes++;
+  const wikilink = dupes > 1 ? page.path.replace(/\.md$/i, '') : name;
+  return { wikilink, alias: selected && selected !== name ? selected : undefined };
 }
 // Open a relative link to another page; false lets the caller open it as a URL.
 function followLink(href) {

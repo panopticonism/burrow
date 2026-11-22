@@ -1,10 +1,18 @@
 // burrow markdown <-> block model. Pure functions, no DOM required
 // (htmlToInline only reads nodeType/nodeName/nodeValue/childNodes/getAttribute).
+//
+// Editing is lossless. parse() keeps each block's source on `b.src` (its raw
+// lines, the blank lines before it, the block that preceded it and a signature
+// of its fields), and the document's front matter, line endings, final newline
+// and list indentation style on the returned array. serialize() writes every
+// unchanged block back byte for byte and regenerates only blocks whose fields
+// changed, in the style they were written in.
 
 let seq = 0
 export const uid = () => 'b' + (++seq).toString(36)
 export const LIST = new Set(['ul', 'ol', 'todo'])
-export const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
+export const HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6']
+export const TEXT = new Set(['p', ...HEADINGS, 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
 
 // Callouts: GitHub alerts (> [!NOTE]) and Obsidian callouts (> [!tip]- Title).
 // kind is one of the five visual styles; kindRaw is the kind exactly as written.
@@ -21,7 +29,7 @@ export const calloutKind = raw => {
   return KINDS.includes(k) ? k : KIND_ALIAS[k] || 'note'
 }
 // first line of a quote that makes it a callout: [!kind], optional fold marker, optional title
-const CALLOUT = /^[ \t]*\[!([A-Za-z][\w-]*)\]([+-]?)(?:[ \t]+(.*?))?[ \t]*$/
+export const CALLOUT = /^[ \t]*\[!([A-Za-z][\w-]*)\]([+-]?)(?:[ \t]+(.*?))?[ \t]*$/
 export const WIDE = '<!-- burrow:wide -->'
 
 export function mk(type = 'p', text = '', indent = 0, extra) {
@@ -37,6 +45,9 @@ export function mk(type = 'p', text = '', indent = 0, extra) {
 }
 
 const isEmpty = b => b.type === 'p' && !String(b.text ?? '').trim()
+const kindOf = b => isEmpty(b) ? 'empty' : b.type
+// the block's fields, independent of key order (id and src excluded)
+const sigOf = b => JSON.stringify(Object.keys(b).filter(k => k !== 'id' && k !== 'src' && b[k] !== undefined).sort().map(k => [k, b[k]]))
 
 // ---------------------------------------------------------------- parse
 
@@ -44,11 +55,11 @@ const RX = {
   fence: /^(`{3,}|~{3,})[ \t]*(.*)$/,
   details: /^<details(\s[^>]*)?>(.*)$/i,
   summary: /^<summary>(.*)<\/summary>(.*)$/i,
-  heading: /^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/,
+  heading: /^(#{1,6})(?:[ \t]+(.*?))?([ \t]+#+)?[ \t]*$/,
   hr: /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/,
-  todo: /^[-*+][ \t]+\[([ xX])\](?:[ \t]+(.*))?$/,
-  ul: /^[-*+](?:[ \t]+(.*))?$/,
-  ol: /^\d{1,9}[.)](?:[ \t]+(.*))?$/,
+  todo: /^([-*+])[ \t]+\[([ xX])\](?:[ \t]+(.*))?$/,
+  ul: /^([-*+])(?:[ \t]+(.*))?$/,
+  ol: /^(\d{1,9})([.)])(?:[ \t]+(.*))?$/,
   quote: /^>[ \t]?(.*)$/,
   delim: /^\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?$/,
 }
@@ -94,50 +105,99 @@ function isStart(line, next) {
 const tableStart = (line, next) => isTable(line, next) && !(fenceOf(line) || RX.details.test(line) || RX.heading.test(line) ||
   RX.hr.test(line) || RX.todo.test(line) || RX.ul.test(line) || RX.ol.test(line) || line[0] === '>')
 
+/**
+ * markdown -> blocks. The array also carries the document's properties:
+ * frontmatter (verbatim, or undefined), crlf, eol (false: no final newline),
+ * bom and indent ({tab, width}: how nested lists are indented).
+ */
 export function parse(md) {
-  md = String(md ?? '').replace(/^﻿/, '').replace(/\r\n?/g, '\n')
-  if (!md) return []
-  if (md.endsWith('\n')) md = md.slice(0, -1)
+  let s = String(md ?? '')
+  const doc = {}
+  if (s[0] === '﻿') { doc.bom = true; s = s.slice(1) }
+  const fm = splitFrontmatter(s)
+  if (fm != null) { doc.frontmatter = fm; s = s.slice(fm.length) }
+  const nls = s.match(/\r\n|\r|\n/g)
+  doc.crlf = nls ? nls.every(x => x === '\r\n') : /\r\n/.test(fm || '')
+  s = s.replace(/\r\n?/g, '\n')
   const out = []
-  region(md.split('\n'), 0, out)
+  if (s) {
+    doc.eol = s.endsWith('\n')
+    if (doc.eol) s = s.slice(0, -1)
+    const lines = s.split('\n')
+    region(lines, lines, 0, out)
+  }
   for (const b of out) {
     let m
     if (b.type !== 'quote' || !(m = CALLOUT.exec(b.text.split('\n')[0]))) continue
     const nl = b.text.indexOf('\n')
     Object.assign(b, { type: 'callout', kind: calloutKind(m[1]), kindRaw: m[1], fold: m[2], title: m[3] || '', text: nl < 0 ? '' : b.text.slice(nl + 1) })
   }
-  return out
+  for (const b of out) seal(b)
+  doc.indent = indentStyle(out)
+  return Object.assign(out, doc)
 }
 
-function region(lines, base, out) {
+// freeze what serialize needs to tell whether (and how) a block changed
+function seal(b) {
+  const s = b.src
+  if (!s) return
+  if (s.e != null) s.lines = s.raws.slice(s.s, s.e)
+  s.lines ??= s.head
+  delete s.raws; delete s.s; delete s.e
+  s.kind = kindOf(b)
+  s.type = b.type
+  s.indent = b.indent
+  s.pad = /^[ \t]*/.exec(s.lines[0] ?? '')[0]
+  s.sig = sigOf(b)
+  if (TEXT.has(b.type)) s.tl = String(b.text).split('\n')
+  if (b.type === 'callout') s.hsig = JSON.stringify([b.kindRaw, b.fold, b.title])
+  if (b.type === 'code') s.lang = b.lang
+  if (b.type === 'todo') s.checked = b.checked
+}
+
+function region(lines, raws, base, out) {
   const stack = []
-  let blanks = 0, prev = null, i = 0, wide = null
-  const empties = n => { for (let k = 0; k < n; k++) out.push(mk('p', '', base)) }
+  let blank = [], prev = null, i = 0, wide = null
+  const empties = n => {
+    for (let k = 0; k < n; k++) {
+      const e = mk('p', '', base)
+      e.src = { lines: [blank[k]], before: [], prev: out.at(-1)?.id ?? null }
+      out.push(e)
+    }
+    blank = blank.slice(n)
+  }
+  const open = (b, s, e, style) => {
+    b.src = { raws, s, e, before: blank, prev: out.at(-1)?.id ?? null, ...style }
+    blank = []
+  }
   while (i < lines.length) {
     const raw = lines[i]
-    if (!raw.trim()) { blanks++; i++; continue }
+    if (!raw.trim()) { blank.push(raws[i]); i++; continue }
+    const blanks = blank.length
     const col = lead(raw), line = dedent(raw, col).trimEnd()
     const next = i + 1 < lines.length ? lines[i + 1].trim() : undefined
     // <!-- burrow:wide --> right before a table (one blank line allowed) marks it full width
     if (line === WIDE) {
       const j = lines[i + 1]?.trim() ? i + 1 : i + 2
-      if (j < lines.length && lines[j].trim() && tableStart(lines[j].trim(), lines[j + 1]?.trim())) { wide = { sep: j > i + 1 }; i = j; continue }
+      if (j < lines.length && lines[j].trim() && tableStart(lines[j].trim(), lines[j + 1]?.trim())) { wide = { sep: j > i + 1, s: i }; i = j; continue }
     }
     if (prev && !blanks && prev.type === 'p' && !prev.text.includes('\n') && /^(=+|-+)$/.test(line)) {
       prev.type = line[0] === '=' ? 'h1' : 'h2'
+      prev.src.e = i + 1
       i++
       continue
     }
     if (prev && !blanks && CONT.has(prev.type) && !(isStart(line, next) && !(prev.type === 'quote' && line[0] === '>'))) {
       prev.text += '\n' + (prev.type === 'quote' ? line.replace(/^>[ \t]?/, '') : line)
+      prev.src.e = i + 1
       i++
       continue
     }
     empties(prev ? Math.max(0, blanks - 1) : blanks)
-    blanks = 0
     while (stack.length && stack.at(-1).col >= col) stack.pop()
     const indent = stack.length ? stack.at(-1).indent + 1 : base
-    let b, m
+    const start = wide ? wide.s : i
+    let b, m, style
     if ((m = fenceOf(line))) {
       const f = m[1], body = []
       i++
@@ -148,8 +208,9 @@ function region(lines, base, out) {
         i++
       }
       b = mk('code', body.join('\n'), indent, { lang: m[2].trim().split(/\s+/)[0] || '' })
+      style = { fence: f, info: m[2] }
     } else if ((m = RX.details.exec(line))) {
-      const open = /(^|\s)open(\s|=|$)/i.test(m[1] || '')
+      const isOpen = /(^|\s)open(\s|=|$)/i.test(m[1] || '')
       let rest = m[2].trim(), title = '', j = i + 1, s = RX.summary.exec(rest)
       if (s) { title = s[1]; rest = s[2].trim() } else {
         let k = j
@@ -168,26 +229,33 @@ function region(lines, base, out) {
           else if (/^<\/details>/i.test(t) && --depth === 0) break
         }
       } else k = j - 1
-      const inner = lines.slice(j, Math.max(j, k)).map(l => dedent(l, col))
-      if (inner.length && !inner[0].trim()) inner.shift()
-      if (inner.length && !inner.at(-1).trim()) inner.pop()
-      b = mk('toggle', title.trim(), indent, { open })
+      // one blank line at each end of the body belongs to the toggle's markup
+      let a = j, z = Math.max(j, k)
+      if (a < z && !lines[a].trim()) a++
+      if (z > a && !lines[z - 1].trim()) z--
+      b = mk('toggle', title.trim(), indent, { open: isOpen })
+      open(b, start, null, { head: raws.slice(start, a), foot: raws.slice(z, k + 1) })
       out.push(b)
-      region(inner, indent + 1, out)
+      region(lines.slice(a, z).map(l => dedent(l, col)), raws.slice(a, z), indent + 1, out)
       stack.push({ col, indent })
       prev = b
+      wide = null
       i = k + 1
       continue
     } else if ((m = RX.heading.exec(line))) {
-      b = mk('h' + Math.min(3, m[1].length), m[2] || '', indent); i++
+      b = mk('h' + m[1].length, m[2] || '', indent); i++
+      style = { close: m[3] || '' }
     } else if (RX.hr.test(line)) {
       b = mk('hr', '', indent); i++
     } else if ((m = RX.todo.exec(line))) {
-      b = mk('todo', m[2] || '', indent, { checked: m[1] !== ' ' }); i++
+      b = mk('todo', m[3] || '', indent, { checked: m[2] !== ' ' }); i++
+      style = { marker: m[1], box: m[2] }
     } else if ((m = RX.ul.exec(line))) {
-      b = mk('ul', m[1] || '', indent); i++
+      b = mk('ul', m[2] || '', indent); i++
+      style = { marker: m[1] }
     } else if ((m = RX.ol.exec(line))) {
-      b = mk('ol', m[1] || '', indent); i++
+      b = mk('ol', m[3] || '', indent); i++
+      style = { num: +m[1], numRaw: m[1], delim: m[2] }
     } else if ((m = RX.quote.exec(line))) {
       b = mk('quote', m[1], indent); i++
     } else if (isTable(line, next)) {
@@ -195,25 +263,51 @@ function region(lines, base, out) {
         const l = c[0] === ':', r = c.at(-1) === ':'
         return l && r ? 'center' : r ? 'right' : l ? 'left' : null
       })
-      const rows = [cells(line)]
+      const h = i, rows = [cells(line)], rowRaw = [raws[h]]
       i += 2
-      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) rows.push(cells(lines[i++]))
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) { rowRaw.push(raws[i]); rows.push(cells(lines[i++])) }
       for (const r of rows) { r.length = align.length; for (let c = 0; c < r.length; c++) r[c] ??= '' }
       b = mk('table', '', indent, { rows, align })
       if (wide) { b.wide = true; if (wide.sep) b.wideSep = true }
+      style = { rowRaw, rowSig: rows.map(r => JSON.stringify(r)), delimRaw: raws[h + 1], alignSig: JSON.stringify(align), wideLines: wide ? raws.slice(wide.s, h) : null }
     } else {
       b = mk('p', line, indent); i++
     }
+    open(b, start, i, style)
     out.push(b)
     stack.push({ col, indent })
     prev = b
     wide = null
   }
-  empties(blanks)
+  empties(blank.length)
+}
+
+// how this file indents nested list items: tabs, or spaces (and how many)
+function indentStyle(bs) {
+  let tab = 0, sp = 0
+  const w = {}, last = []
+  for (const b of bs) {
+    if (isEmpty(b) || !b.src) continue
+    const par = b.indent > 0 ? last[b.indent - 1] : null
+    if (par?.src && LIST.has(b.type)) {
+      const p = b.src.pad
+      if (p[0] === '\t') tab++
+      else if (p) {
+        sp++
+        const d = lead(p) - lead(par.src.pad)
+        if (d > 0 && par.type !== 'ol') w[d] = (w[d] || 0) + 1
+      }
+    }
+    last.length = b.indent
+    last[b.indent] = b
+  }
+  const width = +Object.entries(w).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0] || 2
+  return { tab: tab > sp, width }
 }
 
 // ------------------------------------------------------------ serialize
 
+/** display numbers of ordered list items (sequential per run) */
 export function olNumbers(blocks) {
   const res = [], cnt = []
   blocks.forEach((b, i) => {
@@ -221,6 +315,19 @@ export function olNumbers(blocks) {
     cnt.length = b.indent + 1
     cnt[b.indent] = b.type === 'ol' ? (cnt[b.indent] || 0) + 1 : 0
     if (b.type === 'ol') res[i] = cnt[b.indent]
+  })
+  return res
+}
+
+// numbers as written: kept items keep theirs, new ones follow the previous sibling
+function olWritten(blocks) {
+  const res = [], cnt = []
+  blocks.forEach((b, i) => {
+    if (isEmpty(b)) return
+    cnt.length = b.indent + 1
+    if (b.type !== 'ol') { cnt[b.indent] = null; return }
+    const p = cnt[b.indent], own = b.src?.type === 'ol'
+    res[i] = cnt[b.indent] = { n: own ? b.src.num : p ? p.n + 1 : 1, raw: own ? b.src.numRaw : null, delim: own ? b.src.delim : p?.delim || '.' }
   })
   return res
 }
@@ -235,48 +342,68 @@ function normalize(blocks) {
   })
 }
 
-export function serialize(blocks) {
+/** blocks -> markdown. doc carries the document properties parse() put on its result. */
+export function serialize(blocks, doc = blocks) {
+  doc ||= {}
   const bs = normalize(blocks || []), L = []
-  ser(bs, 0, bs.length, 0, L, olNumbers(bs))
-  return L.length ? L.join('\n') + '\n' : ''
+  ser(bs, 0, bs.length, 0, L, { nums: olWritten(bs), ind: doc.indent || {} }, '')
+  const nl = doc.crlf ? '\r\n' : '\n'
+  const body = L.length ? L.join(nl) + (doc.eol === false ? '' : nl) : ''
+  return (doc.bom ? '﻿' : '') + (doc.frontmatter || '') + body
 }
 
 // Content column width of a block's marker: children nest under it (3 for "1. ", 4 for "10. ").
-const markWidth = (b, num) => b.type === 'ol' ? String(num || 1).length + 2 : 2
+const markWidth = (b, num) => b.type === 'ol' ? String(num?.n ?? num ?? 1).length + 2 : 2
+const unit = (b, num, ind) => ind.tab ? '\t' : ' '.repeat(b.type === 'ol' ? Math.max(markWidth(b, num), ind.width || 0) : Math.max(2, ind.width || 2))
 
-function ser(bs, i, end, shift, L, nums, base = '') {
+function ser(bs, i, end, shift, L, ctx, base) {
   let prev = null, empties = 0
-  const kids = [] // kids[r] = pad for children of the last block at relative level r
+  const stk = [] // stk[r]: {col, pad, kid} of the last block at relative level r
   while (i < end) {
-    const b = bs[i]
-    if (isEmpty(b)) { empties++; i++; continue }
-    const n = prev ? (LIST.has(prev.type) && LIST.has(b.type) && !empties ? 0 : empties + 1) : empties
-    for (let k = 0; k < n; k++) L.push('')
+    const b = bs[i], src = b.src, pred = i > 0 ? bs[i - 1] : null
+    if (isEmpty(b)) { L.push(src?.kind === 'empty' ? src.lines[0] : ''); empties++; i++; continue }
+    // the blank lines before a block are kept while its neighbour and both kinds are unchanged
+    const adj = src && src.prev === (pred ? pred.id : null) && src.kind === b.type && (!pred || (pred.src && pred.src.kind === kindOf(pred)))
+    if (adj) L.push(...src.before)
+    else if (prev && !(LIST.has(prev.type) && LIST.has(b.type) && !empties)) L.push('')
     empties = 0
-    const r = Math.max(0, b.indent - shift)
-    const pad = r === 0 ? base : (kids[r - 1] ?? kids.at(-1) ?? base) + '  '.repeat(Math.max(0, r - kids.length))
-    kids.length = r
-    kids[r] = pad + ' '.repeat(markWidth(b, nums[i]))
+    const r = Math.max(0, b.indent - shift), parent = r > 0 ? stk[r - 1] : null, sib = stk[r]
+    // a pad must re-parse at this level: deeper than the parent, not deeper than the previous sibling
+    const fits = p => p != null && (!parent || lead(p) > parent.col) && (!sib || lead(p) <= sib.col)
+    let pad = src && src.indent === b.indent && fits(src.pad) ? src.pad : sib ? sib.pad : null
+    for (let j = i + 1; pad == null && j < end; j++) {
+      const n = bs[j]
+      if (isEmpty(n)) continue
+      if (n.indent < b.indent) break
+      if (n.indent === b.indent) { if (n.src && n.src.indent === n.indent && fits(n.src.pad)) pad = n.src.pad; break }
+    }
+    if (pad == null) pad = parent ? parent.kid : base
+    const num = ctx.nums[i], same = !!src && pad === src.pad && sigOf(b) === src.sig
+    stk.length = r
+    stk[r] = { col: lead(pad), pad, kid: pad + unit(b, num, ctx.ind) }
     if (b.type === 'toggle') {
       let j = i + 1
       while (j < end && bs[j].indent > b.indent) j++
-      const title = oneLine(b.text).replace(/<(?=\/?(summary|details))/gi, '\\<')
-      L.push(pad + (b.open ? '<details open>' : '<details>'), pad + '<summary>' + title + '</summary>', '')
       const sub = []
-      ser(bs, i + 1, j, b.indent + 1, sub, nums, pad)
-      if (sub.length) L.push(...sub, '')
-      L.push(pad + '</details>')
+      ser(bs, i + 1, j, b.indent + 1, sub, ctx, pad)
+      if (same && src.head) L.push(...src.head, ...sub, ...src.foot)
+      else {
+        const title = oneLine(b.text).replace(/<(?=\/?(summary|details))/gi, '\\<')
+        L.push(pad + (b.open ? '<details open>' : '<details>'), pad + '<summary>' + title + '</summary>', '')
+        if (sub.length) L.push(...sub, '')
+        L.push(pad + '</details>')
+      }
       prev = b
       i = j
       continue
     }
-    L.push(...blockLines(b, pad, nums[i]))
+    if (same) L.push(...src.lines)
+    else L.push(...blockLines(b, pad, num, src && src.type === b.type && src.pad === pad ? src : null))
     // a paragraph that reads as the wide marker must not turn the next table wide
     if (b.type === 'p' && i + 1 < end && bs[i + 1].type === 'table' && L.at(-1) === pad + WIDE) L[L.length - 1] = pad + '\\' + WIDE
     prev = b
     i++
   }
-  for (let k = 0; k < empties; k++) L.push('')
 }
 
 const oneLine = t => String(t ?? '').replace(/\s*\n\s*/g, ' ').trim()
@@ -287,28 +414,36 @@ export function escapeLine(l) {
   return l
 }
 
-function blockLines(b, pad, num) {
-  const text = String(b.text ?? '')
+// lines of a changed block. st: its source (same type and pad), used to keep its style
+function blockLines(b, pad, num, st) {
+  const text = String(b.text ?? ''), tl = text.split('\n')
+  // a text line that is unchanged keeps its source line (off: source lines before the text)
+  const kept = (k, off = 0) => st?.tl && st.tl[k] === tl[k] && st.lines[k + off] != null ? st.lines[k + off] : null
   switch (b.type) {
-    case 'h1': case 'h2': case 'h3': {
-      const t = oneLine(text)
-      return [pad + '#'.repeat(+b.type[1]) + (t ? ' ' + t : '')]
+    case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': {
+      const t = oneLine(text), lv = +b.type[1]
+      if (st && st.lines.length === 2 && lv <= 2 && t) return [pad + escapeLine(t), st.lines[1]] // setext
+      return [pad + '#'.repeat(lv) + (t ? ' ' + t : '') + (t && st?.close ? st.close : '')]
     }
-    case 'hr': return [pad + '---']
+    case 'hr': return [pad + (st ? st.lines[0].trim() : '---')]
     case 'quote': case 'callout': {
-      const out = text.split('\n').map(l => l.trim()).map(l => pad + (l ? '> ' + l : '>'))
-      if (b.type === 'quote') {
+      const co = b.type === 'callout'
+      const out = tl.map((l, k) => kept(k, co ? 1 : 0) ?? pad + (l.trim() ? '> ' + l.trim() : '>'))
+      if (!co) {
         // a quote whose first line looks like a callout header is escaped so it stays a quote
-        if (CALLOUT.test(text.split('\n')[0])) out[0] = pad + '> \\' + text.split('\n')[0].trim()
+        if (CALLOUT.test(tl[0])) out[0] = pad + '> \\' + tl[0].trim()
         return out
       }
       const title = oneLine(b.title)
-      const head = pad + '> [!' + (b.kindRaw || calloutKind(b.kind).toUpperCase()) + ']' + (b.fold === '+' || b.fold === '-' ? b.fold : '') + (title ? ' ' + title : '')
+      const head = st && st.hsig === JSON.stringify([b.kindRaw, b.fold, b.title]) ? st.lines[0]
+        : pad + '> [!' + (b.kindRaw || calloutKind(b.kind).toUpperCase()) + ']' + (b.fold === '+' || b.fold === '-' ? b.fold : '') + (title ? ' ' + title : '')
       return text === '' ? [head] : [head, ...out]
     }
     case 'code': {
-      const longest = Math.max(2, ...(text.match(/`{3,}/g) || []).map(r => r.length))
-      const f = '`'.repeat(longest + 1), out = [pad + f + String(b.lang || '').replace(/[\s`]/g, '')]
+      const ch = st?.fence?.[0] || '`', runs = (text.match(ch === '`' ? /`{3,}/g : /~{3,}/g) || []).map(r => r.length)
+      const f = ch.repeat(Math.max(st?.fence?.length || 3, ...runs.map(n => n + 1)))
+      const info = st && b.lang === st.lang && !(ch === '`' && st.info.includes('`')) ? st.info : String(b.lang || '').replace(/[\s`]/g, '')
+      const out = [pad + f + info]
       if (text !== '') for (const l of text.split('\n')) out.push(l ? pad + l : '')
       out.push(pad + f)
       return out
@@ -317,23 +452,261 @@ function blockLines(b, pad, num) {
       const rows = b.rows?.length ? b.rows : [['']]
       const n = Math.max(1, b.align?.length || 0, ...rows.map(r => r.length))
       const cols = Array.from({ length: n }, (_, c) => c)
-      const row = r => pad + '| ' + cols.map(c => oneLine(r[c]).replace(/\|/g, '\\|')).join(' | ') + ' |'
-      const a = cols.map(c => ({ left: ':---', center: ':---:', right: '---:' })[b.align?.[c]] || '---')
-      return [...(b.wide ? [pad + WIDE, ...(b.wideSep ? [''] : [])] : []), row(rows[0]), pad + '| ' + a.join(' | ') + ' |', ...rows.slice(1).map(row)]
+      let p = 0
+      const row = r => {
+        const sig = JSON.stringify(cols.map(c => r[c] ?? ''))
+        // an unchanged row keeps its source line (rows are matched in order)
+        const k = st ? st.rowSig.indexOf(sig, p) : -1
+        if (k >= 0) { p = k + 1; return st.rowRaw[k] }
+        return pad + '| ' + cols.map(c => oneLine(r[c]).replace(/\|/g, '\\|')).join(' | ') + ' |'
+      }
+      const align = cols.map(c => b.align?.[c] || null)
+      const a = st && st.alignSig === JSON.stringify(align) ? st.delimRaw : pad + '| ' + align.map(x => ({ left: ':---', center: ':---:', right: '---:' })[x] || '---').join(' | ') + ' |'
+      const wide = !b.wide ? [] : st?.wideLines && !!st.wideLines.length && (st.wideLines.length > 1) === !!b.wideSep ? st.wideLines : [pad + WIDE, ...(b.wideSep ? [''] : [])]
+      const head = row(rows[0])
+      return [...wide, head, a, ...rows.slice(1).map(row)]
     }
   }
   // p and list items: one line per text line, blank lines dropped
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean)
-  if (!lines.length) lines.push('')
+  const lines = []
+  tl.forEach((l, k) => { if (l.trim()) lines.push([k, l.trim()]) })
+  if (!lines.length) lines.push([0, ''])
   let mark = ''
-  if (b.type === 'ul') mark = '- '
-  else if (b.type === 'ol') mark = (num || 1) + '. '
-  else if (b.type === 'todo') mark = b.checked ? '- [x] ' : '- [ ] '
-  const first = mark && b.type !== 'todo' && /^\[[ xX]\](\s|$)/.test(lines[0]) ? '\\' + lines[0] : escapeLine(lines[0])
-  const out = [(pad + mark + first).trimEnd()]
-  for (const l of lines.slice(1)) out.push(pad + ' '.repeat(mark ? markWidth(b, num) : 0) + escapeLine(l))
+  if (b.type === 'ul') mark = (st?.marker || '-') + ' '
+  else if (b.type === 'ol') mark = (num?.raw && num.n === st?.num ? num.raw : num?.n ?? 1) + (num?.delim || '.') + ' '
+  else if (b.type === 'todo') mark = (st?.marker || '-') + ' [' + (b.checked ? (st && st.box !== ' ' ? st.box : 'x') : ' ') + '] '
+  const [k0, l0] = lines[0]
+  const first = mark && b.type !== 'todo' && /^\[[ xX]\](\s|$)/.test(l0) ? '\\' + l0 : escapeLine(l0)
+  const out = [(!mark && k0 === 0 && kept(0)) || (pad + mark + first).trimEnd()]
+  const w = mark ? (b.type === 'ol' ? mark.length : markWidth(b, num)) : 0
+  for (const [k, l] of lines.slice(1)) out.push(kept(k) ?? pad + ' '.repeat(w) + escapeLine(l))
   return out
 }
+
+// ------------------------------------------------------- front matter
+// A leading "---" ... "---" YAML block. The text is kept verbatim; the
+// properties panel edits it line by line through the helpers below, which
+// understand the subset notes use (scalars, quoted strings, "- item" lists,
+// [] / [a, b] flow lists, empty values). Anything else is reported as
+// unsupported and shown as raw text.
+
+/** The front matter at the start of s (verbatim, including its closing line), or null. */
+export function splitFrontmatter(s) {
+  s = String(s ?? '')
+  const m = /^---[ \t]*\r?\n/.exec(s)
+  if (!m) return null
+  let i = m[0].length
+  for (;;) {
+    const nl = s.indexOf('\n', i), end = nl < 0 ? s.length : nl + 1
+    if (/^(---|\.\.\.)[ \t]*\r?$/.test(s.slice(i, nl < 0 ? s.length : nl))) return s.slice(0, end)
+    if (nl < 0) return null
+    i = end
+  }
+}
+
+const YKEY = /^([^\s#'"?\-[\]{},&*!|>%@`](?:[^:\r\n]|:(?![ \t]|$))*?)[ \t]*:(?:([ \t]+)(.*?))?[ \t]*$/
+const WIKI_ONLY = /^\[\[([^[\]\n]+)\]\]$/
+const DATE = /^\d{4}-\d{2}-\d{2}$/
+const DATETIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/
+
+function yScalar(v) {
+  if (v === '') return { v: '', q: 'plain' }
+  if (v[0] === '"') {
+    let o = '', i = 1
+    const map = { '\\': '\\', '"': '"', '/': '/', n: '\n', t: '\t', r: '\r', 0: '\0', ' ': ' ' }
+    for (; i < v.length; i++) {
+      const c = v[i]
+      if (c === '"') break
+      if (c !== '\\') { o += c; continue }
+      const e = v[++i]
+      if (e in map) o += map[e]
+      else if (e === 'u' && /^[0-9a-fA-F]{4}$/.test(v.slice(i + 1, i + 5))) { o += String.fromCharCode(parseInt(v.slice(i + 1, i + 5), 16)); i += 4 } else return null
+    }
+    return i === v.length - 1 ? { v: o, q: 'dq' } : null
+  }
+  if (v[0] === "'") return /^'(?:[^']|'')*'$/.test(v) ? { v: v.slice(1, -1).replace(/''/g, "'"), q: 'sq' } : null
+  if (/^[[\]{}&*!|>%@`]/.test(v) || /^[-?:]([ \t]|$)/.test(v) || /[ \t]#|:[ \t]|:$/.test(v)) return null
+  return { v, q: 'plain' }
+}
+function yFlow(v) {
+  const m = /^\[(.*)\]$/.exec(v)
+  if (!m) return null
+  const body = m[1].trim(), out = []
+  if (!body) return out
+  let cur = '', q = null
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]
+    if (q) { cur += c; if (q === '"' && c === '\\') cur += body[++i] ?? ''; else if (c === q) q = null; continue }
+    if (c === '"' || c === "'") { q = c; cur += c } else if (c === ',') { out.push(cur.trim()); cur = '' } else cur += c
+  }
+  if (q) return null
+  out.push(cur.trim())
+  const items = out.map(yScalar)
+  return items.every(x => x && x.v !== '') ? items : null
+}
+const plainOk = v => v !== '' && !/^[\s[\]{}&*!|>%@`'"#,]/.test(v) && !/^[-?:]([ \t]|$)/.test(v) && !/[ \t]#|:[ \t]|:$|\s$|[\n\r\t]/.test(v) && !/^(null|~)$/i.test(v)
+function yQuote(v, q) {
+  v = String(v)
+  if (q === 'sq' && !/[\n\r]/.test(v)) return "'" + v.replace(/'/g, "''") + "'"
+  if (q === 'dq' || !plainOk(v)) return '"' + v.replace(/[\\"]/g, c => '\\' + c).replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"'
+  return v
+}
+
+// line model: {ok, open, close, eol, ents: [{gap, lines} | {key, kind, v, q, items, style, ind, lines}]}
+function fmModel(fm) {
+  const lines = String(fm ?? '').match(/[^\n]*\n|[^\n]+$/g) || []
+  const eol = /\r\n$/.test(lines[0] || '') ? '\r\n' : '\n'
+  const P = { ok: false, open: lines[0] ?? '---' + eol, close: lines.length > 1 ? lines.at(-1) : '---' + eol, eol, ents: [] }
+  if (lines.length < 2) return P
+  let cur = null
+  for (const raw of lines.slice(1, -1)) {
+    const l = raw.replace(/\r?\n$/, '')
+    let m
+    if (!l.trim() || /^[ \t]*#/.test(l)) { P.ents.push({ gap: true, lines: [raw] }); cur = null; continue }
+    if ((m = /^([ \t]*)-(?:[ \t]+(.*?))?[ \t]*$/.exec(l)) && cur && (cur.kind === 'empty' || (cur.kind === 'list' && cur.style === 'block'))) {
+      if (m[1].includes('\t') || (cur.kind === 'list' && cur.ind !== m[1])) return P
+      const v = yScalar(m[2] ?? '')
+      if (!v) return P
+      cur.kind = 'list'; cur.style = 'block'; cur.ind = m[1]
+      cur.items.push({ ...v, raw })
+      cur.lines.push(raw)
+      continue
+    }
+    if (!(m = YKEY.exec(l)) || P.ents.some(e => e.key === m[1])) return P
+    const v = m[3] ?? ''
+    cur = { key: m[1], sep: m[2] || ' ', lines: [raw], items: [] }
+    if (v === '') cur.kind = 'empty'
+    else if (v[0] === '[') { const f = yFlow(v); if (!f) return P; Object.assign(cur, { kind: 'list', style: 'flow', items: f }) } else {
+      const s = yScalar(v)
+      if (!s) return P
+      Object.assign(cur, { kind: 'scalar', v: s.v, q: s.q })
+    }
+    P.ents.push(cur)
+  }
+  P.ok = true
+  return P
+}
+function fmText(P) {
+  const body = P.ents.flatMap(e => e.dirty ? entLines(e, P) : e.lines)
+  return P.open + body.join('') + P.close
+}
+function entLines(e, P) {
+  const nl = P.eol, head = e.key + ':'
+  if (e.kind === 'empty') return [head + nl]
+  if (e.kind === 'scalar') return [head + e.sep + yQuote(e.v, e.q) + nl]
+  if (e.style === 'flow' || !e.items.length) return [head + ' [' + e.items.map(it => yQuote(it.v, it.q)).join(', ') + ']' + nl]
+  const keepHead = e.lines[0] && e.headKey === e.key && /:[ \t]*\r?\n?$/.test(e.lines[0]) && e.wasBlock
+  return [keepHead ? e.lines[0] : head + nl, ...e.items.map(it => it.raw ?? (e.ind + '- ' + yQuote(it.v, it.q) + nl))]
+}
+// listInd: the item indent this file's lists use
+const listInd = P => P.ents.find(e => e.kind === 'list' && e.style === 'block')?.ind ?? '  '
+function setEnt(e, value, P) {
+  const was = e.kind === 'list' ? e.items : []
+  e.headKey ??= e.key
+  e.wasBlock ??= e.kind === 'list' && e.style === 'block' || e.kind === 'empty'
+  e.dirty = true
+  if (Array.isArray(value)) {
+    const quoted = was.length && was.every(x => x.q === 'dq') ? 'dq' : 'plain'
+    let p = 0
+    const items = value.map(v => {
+      v = String(v)
+      const k = was.findIndex((o, j) => j >= p && o.v === v)
+      if (k >= 0) { p = k + 1; return was[k] }
+      return { v, q: quoted }
+    })
+    if (e.kind !== 'list' || (e.style === 'flow' && !was.length && items.length)) { e.style = 'block'; e.ind = listInd(P) }
+    if (e.style === 'flow') for (const it of items) delete it.raw
+    e.kind = 'list'
+    e.items = items
+  } else if (value == null || (value === '' && e.q !== 'dq' && e.q !== 'sq')) {
+    e.kind = 'empty'
+  } else {
+    if (e.kind !== 'scalar') e.q = 'plain'
+    e.kind = 'scalar'
+    e.v = String(value)
+    if (typeof value === 'boolean') e.q = 'plain'
+  }
+}
+
+const propType = e => {
+  if (e.kind === 'list') return 'list'
+  if (e.kind === 'empty') return 'empty'
+  const v = e.v
+  if (WIKI_ONLY.test(v)) return 'link'
+  if (e.q === 'plain') {
+    if (/^(true|false)$/i.test(v)) return 'bool'
+    if (DATE.test(v)) return 'date'
+    if (DATETIME.test(v)) return 'datetime'
+    if (/^[-+]?\d+(\.\d+)?$/.test(v)) return 'number'
+  }
+  return 'text'
+}
+
+/**
+ * Front matter -> {ok, props: [{key, type, value}], inner, eol}. type is one of
+ * text number link bool date datetime empty list; value is a string, a boolean
+ * (bool) or an array of strings (list). ok false: YAML outside the supported
+ * subset (edit `inner` as text instead).
+ */
+export function fmParse(fm) {
+  const P = fmModel(fm)
+  return {
+    ok: P.ok, eol: P.eol, inner: fmInner(fm),
+    props: P.ok ? P.ents.filter(e => !e.gap).map(e => {
+      const type = propType(e)
+      return { key: e.key, type, value: type === 'list' ? e.items.map(x => x.v) : type === 'bool' ? /^true$/i.test(e.v) : type === 'empty' ? '' : e.v }
+    }) : [],
+  }
+}
+/** a property name the subset can write */
+export const fmKeyOk = k => typeof k === 'string' && k === k.trim() && !!k && !/[\n\r]/.test(k) && YKEY.test(k + ':') && YKEY.exec(k + ':')[1] === k
+/** set key to value (string, boolean, string[] or null for empty); only that key's lines change */
+export function fmSet(fm, key, value) {
+  const P = fmModel(fm)
+  if (!P.ok) return fm
+  const e = P.ents.find(x => x.key === key)
+  if (!e) return fmAdd(fm, key, value)
+  setEnt(e, value, P)
+  return fmText(P)
+}
+/** add a property at the end (creates the front matter when fm is empty) */
+export function fmAdd(fm, key, value = null, eol = '\n') {
+  if (!fmKeyOk(key)) return fm
+  if (!fm) fm = '---' + eol + '---' + eol
+  const P = fmModel(fm)
+  if (!P.ok || P.ents.some(e => e.key === key)) return fm
+  const e = { key, sep: ' ', kind: 'empty', items: [], lines: [] }
+  setEnt(e, value, P)
+  P.ents.push(e)
+  return fmText(P)
+}
+export function fmRemove(fm, key) {
+  const P = fmModel(fm)
+  if (!P.ok) return fm
+  P.ents = P.ents.filter(e => e.key !== key)
+  return fmText(P)
+}
+export function fmRename(fm, key, to) {
+  const P = fmModel(fm)
+  if (!P.ok || !fmKeyOk(to) || P.ents.some(e => e.key === to)) return fm
+  const e = P.ents.find(x => x.key === key)
+  if (!e) return fm
+  e.headKey ??= e.key
+  e.wasBlock ??= e.kind === 'list' && e.style === 'block'
+  e.key = to
+  e.dirty = true
+  return fmText(P)
+}
+/** the YAML between the fences, and the front matter with it replaced */
+export function fmInner(fm) {
+  const lines = String(fm ?? '').match(/[^\n]*\n|[^\n]+$/g) || []
+  return lines.slice(1, -1).join('').replace(/\r?\n$/, '')
+}
+export function fmWithInner(fm, inner) {
+  const P = fmModel(fm), t = String(inner ?? '').replace(/\r\n?/g, '\n')
+  return P.open + (t ? t.replace(/\n/g, P.eol) + P.eol : '') + P.close
+}
+export const wikiTarget = v => WIKI_ONLY.exec(String(v ?? ''))?.[1] ?? null
 
 // --------------------------------------------------------------- inline
 
@@ -342,6 +715,7 @@ const ALNUM = /[\p{L}\p{N}]/u
 const WS = /\s/
 const ENT = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 export const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ENT[c])
+const unHtml = s => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e])
 
 export function sanitizeHref(href, img = false) {
   const h = String(href ?? '').trim()
@@ -366,6 +740,14 @@ function codeEnd(s, i) {
     j = k + L2
   }
   return null
+}
+// the text a code span shows
+function codeText(raw) {
+  const cs = codeEnd(raw, 0)
+  if (!cs) return null
+  let t = raw.slice(cs[0], cs[1]).replace(/\n/g, ' ')
+  if (t.length > 1 && t[0] === ' ' && t.at(-1) === ' ' && t.trim()) t = t.slice(1, -1)
+  return t
 }
 
 // len 0: return the run length of the first possible closer
@@ -399,13 +781,14 @@ function emph(s, i) {
     const start = i + len, c = findCloser(s, start, ch, len)
     if (c > start) {
       const tag = ch === '~' ? 's' : len === 2 ? 'strong' : 'em'
-      return { html: `<${tag}>${inl(s.slice(start, c))}</${tag}>`, end: c + len }
+      const hint = ch === '_' ? ` data-md="${'_'.repeat(len)}"` : ''
+      return { html: `<${tag}${hint}>${inl(s.slice(start, c))}</${tag}>`, end: c + len }
     }
   }
   return null
 }
 
-const aTag = (href, inner) => `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
+const aTag = (href, inner, extra = '') => `<a href="${escapeHtml(href)}"${extra} target="_blank" rel="noopener noreferrer">${inner}</a>`
 const unesc = t => t.replace(/\\([!-/:-@[-`{-~])/g, '$1')
 
 function link(s, i, img) {
@@ -443,13 +826,41 @@ function link(s, i, img) {
   }
   if (s[k] !== ')') return null
   href = unesc(href)
-  const text = s.slice(i + 1, j), end = k + 1
+  const text = s.slice(i + 1, j), end = k + 1, dest = s.slice(j + 2, k)
+  // an unsafe link is shown as the text it is written as
+  const literal = { html: escapeHtml((img ? '!' : '') + s.slice(i, end)), end }
   if (img) {
-    const src = sanitizeHref(href, true)
-    return { html: src ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(unesc(text))}">` : escapeHtml(unesc(text)), end }
+    const src = sanitizeHref(href, true), alt = unesc(text)
+    return src ? { html: `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" data-md="${escapeHtml('!' + s.slice(i, end))}" data-md-src="${escapeHtml(src)}" data-md-alt="${escapeHtml(alt)}">`, end } : literal
   }
   const h = sanitizeHref(href)
-  return { html: h ? aTag(h, inl(text)) : inl(text), end }
+  if (!h) return literal
+  inLink++
+  try { return { html: aTag(h, inl(text), ` data-md-dest="${escapeHtml(dest)}" data-md-href="${escapeHtml(h)}"`), end } } finally { inLink-- }
+}
+let inLink = 0
+
+// [[target#heading|alias]] -> parts; the display is the alias, else the target
+function wikiParts(inner) {
+  const p = inner.indexOf('|'), tgt = (p < 0 ? inner : inner.slice(0, p)).replace(/\\$/, ''), alias = p < 0 ? '' : inner.slice(p + 1)
+  const h = tgt.indexOf('#'), page = (h < 0 ? tgt : tgt.slice(0, h)).trim(), heading = h < 0 ? null : tgt.slice(h + 1).trim()
+  return { tgt, page, heading, alias, display: alias.trim() || (heading != null ? (page ? page + ' › ' + heading : heading) : page) }
+}
+function wiki(s, i, embed) {
+  const e = s.indexOf(']]', i + 2), inner = e < 0 ? '' : s.slice(i + 2, e)
+  if (!inner.trim() || /[[\]\n]/.test(inner)) return null
+  const raw = (embed ? '!' : '') + s.slice(i, e + 2), w = wikiParts(inner)
+  if (embed) {
+    const t = w.tgt.trim() || inner
+    return { html: `<span class="md-embed" contenteditable="false" data-md-raw="${escapeHtml(raw)}" data-t="${escapeHtml(t)}">${escapeHtml(t)}</span>`, end: e + 2 }
+  }
+  const hd = w.heading != null ? ` data-heading="${escapeHtml(w.heading)}"` : ''
+  return { html: `<a class="md-wl" data-wikilink="${escapeHtml(w.page)}"${hd} data-md="${escapeHtml(raw)}">${escapeHtml(w.display)}</a>`, end: e + 2 }
+}
+/** inline markdown of a wikilink */
+export function wikilinkMd(target, alias) {
+  const t = String(target ?? '').replace(/[[\]|\n]/g, ' ').trim(), a = String(alias ?? '').replace(/[[\]\n]/g, ' ').trim()
+  return '[[' + t + (a && a !== wikiParts(t).display ? '|' + a : '') + ']]'
 }
 
 const TRAIL = /[.,:;!?*_~'"\])]$/
@@ -464,7 +875,7 @@ function autolink(t) {
       u = u.slice(0, -1)
     }
     if (!/^https?:\/\/[^/]/i.test(u)) continue
-    out += escapeHtml(t.slice(last, m.index)) + aTag(u, escapeHtml(u))
+    out += escapeHtml(t.slice(last, m.index)) + aTag(u, escapeHtml(u), ' data-md="bare"')
     last = m.index + u.length
     re.lastIndex = last
   }
@@ -473,18 +884,17 @@ function autolink(t) {
 
 function inl(s) {
   let out = '', buf = '', i = 0
-  const flush = () => { if (buf) { out += autolink(buf); buf = '' } }
+  const flush = () => { if (buf) { out += inLink ? escapeHtml(buf) : autolink(buf); buf = '' } }
   while (i < s.length) {
     const c = s[i]
-    if (c === '\\' && PUNCT.test(s[i + 1] || '')) { buf += s[i + 1]; i += 2; continue }
+    if (c === '\\' && PUNCT.test(s[i + 1] || '')) { flush(); out += `<span class="md-esc">${escapeHtml(s[i + 1])}</span>`; i += 2; continue }
     if (c === '\n') { flush(); out += '<br>'; i++; continue }
     if (c === '`') {
       const cs = codeEnd(s, i)
       if (cs) {
         flush()
-        let t = s.slice(cs[0], cs[1]).replace(/\n/g, ' ')
-        if (t.length > 1 && t[0] === ' ' && t.at(-1) === ' ' && t.trim()) t = t.slice(1, -1)
-        out += `<code>${escapeHtml(t)}</code>`
+        const raw = s.slice(i, cs[2]), t = codeText(raw)
+        out += `<code${codeSpan(t) === raw ? '' : ` data-md="${escapeHtml(raw)}"`}>${escapeHtml(t)}</code>`
         i = cs[2]
         continue
       }
@@ -495,13 +905,26 @@ function inl(s) {
       if (r) { flush(); out += r.html; i = r.end; continue }
       const L = run(s, i, c); buf += s.slice(i, i + L); i += L; continue
     }
+    if ((c === '[' && s[i + 1] === '[') || (c === '!' && s[i + 1] === '[' && s[i + 2] === '[')) {
+      const r = wiki(s, c === '!' ? i + 1 : i, c === '!')
+      if (r) { flush(); out += r.html; i = r.end; continue }
+    }
     if (c === '[' || (c === '!' && s[i + 1] === '[')) {
       const r = link(s, c === '!' ? i + 1 : i, c === '!')
       if (r) { flush(); out += r.html; i = r.end; continue }
     }
     if (c === '<') {
       const m = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i.exec(s.slice(i, i + 2048))
-      if (m) { flush(); out += aTag(m[1], escapeHtml(m[1])); i += m[0].length; continue }
+      if (m) { flush(); out += aTag(m[1], escapeHtml(m[1]), ' data-md="angle"'); i += m[0].length; continue }
+      if (/^<u>/i.test(s.slice(i, i + 3))) {
+        const e = s.toLowerCase().indexOf('</u>', i + 3)
+        if (e > i + 3) {
+          flush()
+          out += `<u data-md="${escapeHtml(s.slice(i, i + 3) + '|' + s.slice(e, e + 4))}">${inl(s.slice(i + 3, e))}</u>`
+          i = e + 4
+          continue
+        }
+      }
     }
     buf += c
     i++
@@ -516,58 +939,105 @@ export function inlineToHtml(md) {
 }
 
 /** Plain text of inline markdown (no DOM). */
-export const inlineToText = md => inlineToHtml(md).replace(/<br>/g, '\n').replace(/<img [^>]*>/g, '')
-  .replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e])
+export const inlineToText = md => unHtml(inlineToHtml(md).replace(/<br>/g, '\n').replace(/<img [^>]*>/g, '').replace(/<[^>]+>/g, ''))
 
 // ---------------------------------------------------- DOM -> inline md
+//
+// The DOM is read into pieces ({t, m} text with marks, {img}, {raw} atoms such
+// as wikilinks). Elements rendered from markdown carry hints about how they
+// were written (data-md: _ vs *, the link destination as written, escapes),
+// so unedited text comes back exactly. Every result is checked: it must
+// render to the same pieces, else escaping is added until it does.
 
 export function htmlToInline(el) {
-  const pieces = []
-  collect(el, {}, pieces)
+  return piecesToInline(settle(read(el)))
+}
+
+function read(el) { const out = []; collect(el, {}, out); return out }
+// the browser's trailing placeholder line break is not content
+function settle(pieces) {
   const last = pieces.at(-1)
-  if (last?.br) pieces.pop() // browser's trailing placeholder <br>
+  if (last?.br) return pieces.slice(0, -1)
   // in pre-wrap text the browser types a line break at the end as "\n\n": the last one is a placeholder
-  else if (last && !last.img && !last.m.code && last.t.endsWith('\n')) { last.t = last.t.slice(0, -1); if (!last.t) pieces.pop() }
-  return runsToInline(pieces)
+  if (last && last.t != null && !last.esc && !last.m.code && last.t.endsWith('\n')) {
+    const t = last.t.slice(0, -1)
+    return t ? [...pieces.slice(0, -1), { ...last, t }] : pieces.slice(0, -1)
+  }
+  return pieces
+}
+
+function textOf(n) {
+  let t = ''
+  for (const c of n.childNodes || []) t += c.nodeType === 3 ? String(c.nodeValue) : c.nodeType === 1 ? (c.nodeName.toUpperCase() === 'BR' ? '\n' : textOf(c)) : ''
+  return t
+}
+
+function wikiOut(raw, page, heading, t) {
+  const inner = raw && /^\[\[([^\n]*)\]\]$/.exec(raw)?.[1]
+  if (inner != null && wikiParts(inner).display === t) return raw
+  const tgt = inner != null ? wikiParts(inner).tgt : (page || '') + (heading != null ? '#' + heading : '')
+  return wikilinkMd(tgt, t.replace(/\]\]/g, '] ]'))
 }
 
 function collect(node, m, out) {
   for (const c of node.childNodes || []) {
     if (c.nodeType === 3) {
-      const t = String(c.nodeValue).replace(/ /g, ' ').replace(/​/g, '')
+      const t = String(c.nodeValue)
       if (t) out.push({ t, m })
-    } else if (c.nodeType === 1) {
-      const n = c.nodeName.toUpperCase()
-      if (n === 'BR') out.push({ t: '\n', m: {}, br: true })
-      else if (n === 'IMG') { const src = c.getAttribute('src'); if (src) out.push({ img: { src, alt: c.getAttribute('alt') || '' }, m }) }
-      else if (n === 'DIV' || n === 'P') {
-        if (out.length && out.at(-1).t !== '\n') out.push({ t: '\n', m: {}, br: true })
-        collect(c, m, out)
-      } else if (n !== 'SCRIPT' && n !== 'STYLE') {
-        const k = { ...m }, st = String(c.getAttribute?.('style') || '').toLowerCase()
-        if (n === 'B' || n === 'STRONG' || /font-weight:\s*(bold|[6-9]00)/.test(st)) k.b = 1
-        if (n === 'I' || n === 'EM' || /font-style:\s*italic/.test(st)) k.i = 1
-        if (n === 'S' || n === 'DEL' || n === 'STRIKE' || /line-through/.test(st)) k.s = 1
-        if (n === 'CODE') k.code = 1
-        if (n === 'A') { const h = c.getAttribute('href'); if (h) k.a = h }
-        collect(c, k, out)
+      continue
+    }
+    if (c.nodeType !== 1) continue
+    const n = c.nodeName.toUpperCase(), at = k => c.getAttribute?.(k) ?? null, md = at('data-md')
+    if (n === 'BR') out.push({ t: '\n', m: {}, br: true })
+    else if (n === 'IMG') {
+      const src = at('src'), alt = at('alt') || ''
+      if (src) out.push({ img: { src, alt, raw: md && at('data-md-src') === src && (at('data-md-alt') ?? '') === alt ? md : null }, m })
+    } else if (at('data-wikilink') != null) {
+      const t = textOf(c)
+      if (t) out.push({ raw: wikiOut(md, at('data-wikilink'), at('data-heading'), t), m })
+    } else if (at('data-md-raw') != null) {
+      const t = textOf(c)
+      if (t === at('data-t')) out.push({ raw: at('data-md-raw'), m }); else if (t) out.push({ t, m })
+    } else if (/(^|\s)md-esc(\s|$)/.test(at('class') || '')) {
+      for (const ch of textOf(c)) out.push(PUNCT.test(ch) ? { t: ch, m, esc: 1 } : { t: ch, m })
+    } else if (n === 'DIV' || n === 'P') {
+      if (out.length && out.at(-1).t !== '\n') out.push({ t: '\n', m: {}, br: true })
+      collect(c, m, out)
+    } else if (n !== 'SCRIPT' && n !== 'STYLE') {
+      const k = { ...m }, st = String(at('style') || '').toLowerCase(), had = new Set(MARKS.filter(x => m[x]))
+      if (n === 'B' || n === 'STRONG' || /font-weight:\s*(bold|[6-9]00)/.test(st)) { k.b = 1; if (md === '__') k.bh = md }
+      if (n === 'I' || n === 'EM' || /font-style:\s*italic/.test(st)) { k.i = 1; if (md === '_') k.ih = md }
+      if (n === 'S' || n === 'DEL' || n === 'STRIKE' || /line-through/.test(st)) k.s = 1
+      if (n === 'U' || /text-decoration[^;]*underline/.test(st)) k.u = md && /^<u>\|<\/u>$/i.test(md) ? md : '<u>|</u>'
+      if (n === 'CODE') { k.code = 1; if (md) k.ch = md; else delete k.ch }
+      if (n === 'A') {
+        const h = at('href')
+        if (h) {
+          k.a = h
+          delete k.ah; delete k.ak
+          const d = at('data-md-dest')
+          if (d != null && at('data-md-href') === h) k.ah = d
+          else if (md === 'bare' || md === 'angle') k.ak = md
+        }
       }
+      // marks in the order the elements nest (outermost first)
+      const added = MARKS.filter(x => k[x] && !had.has(x))
+      if (added.length) k.ord = [...(m.ord || []), ...added]
+      collect(c, k, out)
     }
   }
 }
 
-function escText(t) {
-  let o = ''
-  for (let i = 0; i < t.length; i++) {
-    const c = t[i]
-    if ('\\*`[]'.includes(c)) o += '\\' + c
-    else if (c === '~' && (t[i - 1] === '~' || t[i + 1] === '~')) o += '\\~'
-    else if (c === '_' && !(ALNUM.test(t[i - 1] || '') && ALNUM.test(t[i + 1] || ''))) o += '\\_'
-    else if (c === '<' && /^<(https?:\/\/|mailto:)/i.test(t.slice(i, i + 9))) o += '\\<'
-    else o += c
-  }
-  return o
+// a character that may need a backslash; the decision is made by the caller
+function escapable(t, i) {
+  const c = t[i]
+  if ('\\*`[]'.includes(c)) return true
+  if (c === '~') return t[i - 1] === '~' || t[i + 1] === '~'
+  if (c === '_') return !(ALNUM.test(t[i - 1] || '') && ALNUM.test(t[i + 1] || ''))
+  if (c === '<') return /^<(https?:\/\/|mailto:|\/?u>)/i.test(t.slice(i, i + 9))
+  return false
 }
+const escAll = t => { let o = ''; for (let i = 0; i < t.length; i++) o += (escapable(t, i) ? '\\' : '') + t[i]; return o }
 const encHref = h => h.replace(/[\s()<>\\]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))
 function codeSpan(t) {
   const f = '`'.repeat(Math.max(0, ...(t.match(/`+/g) || []).map(r => r.length)) + 1)
@@ -575,40 +1045,103 @@ function codeSpan(t) {
   return f + pad + t + pad + f
 }
 const EMPH = { b: '**', i: '*', s: '~~' }
-const MARKS = ['a', 'b', 'i', 's']
+const MARKS = ['a', 'b', 'i', 's', 'u']
 const sameMarks = (x, y) => [...MARKS, 'code'].every(k => (x[k] || 0) === (y[k] || 0))
 const bareOk = h => /^https?:\/\/[^\s*~`[\]\\<>]+$/i.test(h) && !TRAIL.test(h) && !/(^|[^\p{L}\p{N}])_|_($|[^\p{L}\p{N}])/u.test(h)
+const atom = p => p.img || p.raw != null || p.esc
 
-/** pieces: [{t, m:{a,b,i,s,code}} | {img:{src,alt}, m}] -> inline markdown */
-export function runsToInline(pieces) {
+// split text into words and whitespace; whitespace only keeps marks shared by its non-whitespace neighbours
+function chunks(pieces) {
   const ch = []
   for (const p of pieces) {
-    if (p.img || p.m.code) { ch.push(p); continue }
+    if (atom(p) || p.m.code) { ch.push(p); continue }
     for (const part of p.t.split(/(\s+)/)) if (part) ch.push({ t: part, m: p.m, ws: !/\S/.test(part) })
   }
-  // whitespace only keeps marks shared by its non-whitespace neighbours
   for (let i = 0; i < ch.length; i++) {
     if (!ch[i].ws) continue
     let a = i - 1, b = i + 1
     while (a >= 0 && ch[a].ws) a--
     while (b < ch.length && ch[b].ws) b++
-    const P = ch[a]?.m, N = ch[b]?.m, m = {}
-    if (P && N) {
-      for (const k of ['b', 'i', 's']) if (P[k] && N[k]) m[k] = 1
-      if (P.a && P.a === N.a) m.a = P.a
-    }
+    const P = ch[a]?.m, N = ch[b]?.m, own = ch[i].m, m = {}
+    for (const k of ['b', 'i', 's']) if (own[k] && P?.[k] && N?.[k]) { m[k] = own[k]; if (own[k + 'h']) m[k + 'h'] = own[k + 'h'] }
+    if (own.u && (P?.u === own.u || N?.u === own.u)) m.u = own.u
+    if (own.a && (P?.a === own.a || N?.a === own.a)) Object.assign(m, { a: own.a, ah: own.ah, ak: own.ak })
+    if (own.ord) m.ord = own.ord.filter(k => m[k])
     ch[i] = { t: ch[i].t, m }
   }
+  return ch
+}
+
+// what the pieces render as (marks and text, not how they are written)
+function shape(pieces) {
+  const out = []
+  for (const c of chunks(pieces)) {
+    const m = c.m || {}, k = [m.a || '', m.b ? 1 : 0, m.i ? 1 : 0, m.s ? 1 : 0, m.u ? 1 : 0, m.code ? 1 : 0].join('|')
+    if (c.img) out.push(['I', c.img.src, c.img.alt, k])
+    else if (c.raw != null) out.push(['R', c.raw, k])
+    else { const l = out.at(-1); if (l && l[0] === 'T' && l[2] === k) l[1] += c.t; else out.push(['T', c.t, k]) }
+  }
+  return JSON.stringify(out)
+}
+
+// tiny parser for the HTML inlineToHtml writes (to check a result without a DOM)
+function htmlNodes(html) {
+  const node = (name, attrs = {}) => ({ nodeType: 1, nodeName: name, childNodes: [], getAttribute: k => attrs[k] ?? null })
+  const root = node('DIV'), stack = [root], re = /<(\/?)([a-zA-Z]+)((?:\s+[\w-]+="[^"]*")*)\s*>|([^<]+)/g
+  let m
+  while ((m = re.exec(html))) {
+    if (m[4] != null) { stack.at(-1).childNodes.push({ nodeType: 3, nodeName: '#text', nodeValue: unHtml(m[4]) }); continue }
+    if (m[1]) { if (stack.length > 1) stack.pop(); continue }
+    const attrs = {}
+    for (const a of m[3].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = unHtml(a[2])
+    const x = node(m[2].toUpperCase(), attrs)
+    stack.at(-1).childNodes.push(x)
+    if (!/^(br|img)$/i.test(m[2])) stack.push(x)
+  }
+  return root
+}
+
+function piecesToInline(pieces) {
+  const want = shape(pieces)
+  const ok = md => shape(settle(read(htmlNodes(inlineToHtml(md))))) === want
+  // as written: hints kept, only the escapes the source had
+  const plain = toMd(pieces, true, () => false)
+  if (ok(plain.md)) return plain.md
+  for (const hints of [true, false]) {
+    const all = toMd(pieces, hints, () => true)
+    if (!ok(all.md)) continue
+    // drop every backslash that is not needed (groups first, then halves)
+    const mask = new Array(all.n).fill(true), cur = () => toMd(pieces, hints, i => mask[i]).md
+    const drop = idx => {
+      if (!idx.length) return
+      for (const j of idx) mask[j] = false
+      if (ok(cur())) return
+      for (const j of idx) mask[j] = true
+      if (idx.length > 1) { const h = idx.length >> 1; drop(idx.slice(0, h)); drop(idx.slice(h)) }
+    }
+    drop([...mask.keys()])
+    return cur()
+  }
+  return toMd(pieces, false, () => true).md
+}
+
+/** pieces: [{t, m:{a,b,i,s,u,code}} | {img:{src,alt}, m} | {raw, m}] -> inline markdown (every escape) */
+export function runsToInline(pieces) { return toMd(pieces, true, () => true).md }
+
+// escOn(n): whether the n-th escapable character gets a backslash
+function toMd(pieces, hints, escOn) {
+  let n = 0
+  const esc = t => { let o = ''; for (let i = 0; i < t.length; i++) { if (escapable(t, i) && escOn(n++)) o += '\\'; o += t[i] } return o }
   const runs = []
-  for (const c of ch) {
+  for (const c of chunks(pieces)) {
     const l = runs.at(-1)
-    if (l && !l.img && !c.img && sameMarks(l.m, c.m)) l.t += c.t
+    if (l && !atom(l) && !atom(c) && sameMarks(l.m, c.m)) l.t += c.t
     else runs.push({ ...c })
   }
   const out = [], stack = [], links = []
-  const ext = (i, k) => { let n = 0; const v = runs[i].m[k]; while (v && runs[i + n]?.m[k] === v) n++; return n }
+  const ext = (i, k) => { let x = 0; const v = runs[i].m[k]; while (v && runs[i + x]?.m[k] === v) x++; return x }
   const close = s => {
-    if (s.k === 'a') { out.push(''); links.push({ ...s, close: out.length - 1 }); out[out.length - 1] = '](' + encHref(s.v) + ')' } else out.push(EMPH[s.k])
+    if (s.k === 'a') { out.push('](' + (s.ah != null ? s.ah : encHref(s.v)) + ')'); links.push({ ...s, close: out.length - 1 }) } else out.push(s.c)
   }
   const note = (txt, nested) => { for (const s of stack) if (s.k === 'a') { s.plain += txt; if (nested) s.nested = true } }
   for (let i = 0; i < runs.length; i++) {
@@ -616,27 +1149,34 @@ export function runsToInline(pieces) {
     let keep = 0
     while (keep < stack.length && m[stack[keep].k] === stack[keep].v) keep++
     while (stack.length > keep) close(stack.pop())
-    const open = MARKS.filter(k => m[k] && !stack.some(s => s.k === k)).sort((x, y) => ext(i, y) - ext(i, x))
+    const ord = k => { const j = m.ord ? m.ord.indexOf(k) : -1; return j < 0 ? 9 + MARKS.indexOf(k) : j }
+    const open = MARKS.filter(k => m[k] && !stack.some(s => s.k === k)).sort((x, y) => ext(i, y) - ext(i, x) || ord(x) - ord(y))
     for (const k of open) {
       note('', true)
       if (k === 'a') {
-        for (let j = out.length - 1; j >= 0; j--) if (out[j]) { if (out[j].endsWith('!')) out[j] = out[j].slice(0, -1) + '\\!'; break }
-        stack.push({ k, v: m.a, at: out.length, plain: '', nested: false })
+        for (let j = out.length - 1; j >= 0; j--) if (out[j]) { if (/(^|[^\\])(\\\\)*!$/.test(out[j])) out[j] = out[j].slice(0, -1) + '\\!'; break }
+        stack.push({ k, v: m.a, ah: hints ? m.ah ?? null : null, ak: hints ? m.ak : null, at: out.length, plain: '', nested: false })
         out.push('[')
-      } else { stack.push({ k, v: m[k] }); out.push(EMPH[k]) }
+      } else {
+        const [o, c] = k === 'u' ? m.u.split('|') : [(hints && m[k + 'h']) || EMPH[k], (hints && m[k + 'h']) || EMPH[k]]
+        stack.push({ k, v: m[k], c })
+        out.push(o)
+      }
     }
-    if (r.img) { note('', true); out.push(`![${escText(r.img.alt)}](${encHref(r.img.src)})`) } else if (m.code) { note(r.t, true); out.push(codeSpan(r.t)) } else { note(r.t, false); out.push(escText(r.t)) }
+    if (r.img) { note('', true); out.push(hints && r.img.raw ? r.img.raw : `![${escAll(r.img.alt)}](${encHref(r.img.src)})`) } else if (r.raw != null) { note('', true); out.push(r.raw) } else if (r.esc) { note(r.t, false); out.push('\\' + r.t) } else if (m.code) { note(r.t, true); out.push(hints && m.ch && codeText(m.ch) === r.t ? m.ch : codeSpan(r.t)) } else { note(r.t, false); out.push(esc(r.t)) }
   }
   while (stack.length) close(stack.pop())
   for (const l of links) {
-    if (l.nested || l.plain !== l.v || !bareOk(l.v)) continue
+    if (l.nested || l.plain !== l.v || l.ah != null) continue
+    if (l.ak === 'angle') { for (let j = l.at; j <= l.close; j++) out[j] = ''; out[l.at] = '<' + l.v + '>'; continue }
+    if (l.ak !== 'bare' && !bareOk(l.v)) continue
     const before = out.slice(0, l.at).join('').at(-1), tail = /^[^\s<>]*/.exec(out.slice(l.close + 1).join(''))[0]
-    if ((before && ALNUM.test(before)) || !/^[.,:;!?*_~'"\]]*$/.test(tail)) continue
+    if (l.ak !== 'bare' && ((before && ALNUM.test(before)) || !/^[.,:;!?*_~'"\]]*$/.test(tail))) continue
     for (let j = l.at; j <= l.close; j++) out[j] = ''
     out[l.at] = l.v
   }
-  return out.join('')
+  return { md: out.join(''), n }
 }
 
 /** Plain text -> inline markdown with everything escaped. */
-export const escapeInline = text => runsToInline([{ t: String(text ?? ''), m: {} }])
+export const escapeInline = text => toMd([{ t: String(text ?? ''), m: {} }], false, () => true).md

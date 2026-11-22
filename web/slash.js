@@ -1,6 +1,6 @@
 // burrow slash menu: type "/" at the start of a block or after a space to
 // insert or convert blocks. Talks to the editor only through its public API.
-const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
+const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
 const svg = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
 const paths = d => d.replace(/(^|>)(M[^<]*)/g, '$1<path d="$2"/>')
 
@@ -20,6 +20,9 @@ const ITEMS = [
   ['Heading 1', 'Large section heading', 'h1 # title', { type: 'h1' }, H + 'M13.5 8.5l2-1.5v8.5'],
   ['Heading 2', 'Medium section heading', 'h2 ## subtitle', { type: 'h2' }, H + 'M12.8 8.6a2 2 0 0 1 3.9.6c0 1.9-3.9 3.6-3.9 6.3h4'],
   ['Heading 3', 'Small section heading', 'h3 ###', { type: 'h3' }, H + 'M12.8 7.5h3.8l-2.1 2.8a2.3 2.3 0 1 1-1.7 4.2'],
+  ['Heading 4', 'Minor heading', 'h4 ####', { type: 'h4' }, H + 'M15.6 7.5v8M15.6 7.5l-3.3 5.3h4.6'],
+  ['Heading 5', 'Smaller heading', 'h5 #####', { type: 'h5' }, H + 'M16.4 7.5h-3.3l-.4 3.2a2.3 2.3 0 1 1-.2 3.5'],
+  ['Heading 6', 'Smallest heading', 'h6 ######', { type: 'h6' }, H + 'M16.2 7.8a2.4 2.4 0 0 0-3.5 2.1v3.1a2 2 0 1 0 .3-1.6'],
   ['Bulleted list', 'Simple list with bullets', 'ul bullet - * unordered', { type: 'ul' }, 'M8 5.5h9M8 10h9M8 14.5h9<circle cx="4" cy="5.5" r=".6"/><circle cx="4" cy="10" r=".6"/><circle cx="4" cy="14.5" r=".6"/>'],
   ['Numbered list', 'List with numbers', 'ol 1. number ordered', { type: 'ol' }, 'M8.5 5.5h8.5M8.5 10h8.5M8.5 14.5h8.5M3.5 4.5l1-.6v3.4M3 12.6a1 1 0 0 1 2 .3c0 .8-2 1.4-2 2.6h2.2'],
   ['To-do list', 'Track tasks with checkboxes', 'todo check checkbox [] task', { type: 'todo' }, '<rect x="3.5" y="3.5" width="13" height="13" rx="3"/>M7 10.2l2.1 2.1L13.2 8'],
@@ -195,21 +198,38 @@ export function attachSlashMenu(editor) {
 
 // Small menu for a callout's style, in the slash menu's look. The editor keeps
 // focus; keys are read while the menu is open. Returns close().
-export function openKindMenu(anchor, current, onPick) {
-  const menu = document.createElement('div')
+// The callout style menu. opts.onFold adds a "Foldable" switch (opts.foldable: its state);
+// opts.active 'fold' starts with the switch highlighted.
+export function openKindMenu(anchor, current, onPick, opts = {}) {
+  const menu = document.createElement('div'), list = document.createElement('div')
   menu.className = 'slash-menu slash-kinds'
-  menu.setAttribute('role', 'listbox'); menu.setAttribute('aria-label', 'Callout type')
-  const kinds = Object.keys(CALLOUTS)
-  let active = Math.max(0, kinds.indexOf(current))
+  list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Callout type')
+  menu.append(list)
+  const kinds = Object.keys(CALLOUTS), items = []
   kinds.forEach((k, n) => {
     const o = document.createElement('div')
     o.className = 'slash-item'; o.setAttribute('role', 'option'); o.dataset.n = n
     o.innerHTML = `<span class="slash-icon" data-kind="${k}">${CALLOUTS[k].menuIcon}</span><span class="slash-name"></span>`
     o.querySelector('.slash-name').textContent = CALLOUTS[k].label
     if (k === current) o.classList.add('slash-current')
-    menu.append(o)
+    list.append(o)
+    items.push(o)
   })
-  const setActive = n => { active = (n + kinds.length) % kinds.length; [...menu.children].forEach((o, j) => o.setAttribute('aria-selected', String(j === active))) }
+  let on = !!opts.foldable, sw = null
+  if (opts.onFold) {
+    const sep = document.createElement('div')
+    sep.className = 'slash-sep'; sep.setAttribute('role', 'separator')
+    sw = document.createElement('div')
+    sw.className = 'slash-item slash-switch'; sw.setAttribute('role', 'switch'); sw.dataset.n = kinds.length
+    sw.innerHTML = '<span class="slash-name">Foldable</span><span class="slash-track" aria-hidden="true"><span class="slash-knob"></span></span>'
+    sw.title = 'Let readers collapse this callout'
+    menu.append(sep, sw)
+    items.push(sw)
+  }
+  const sync = () => sw?.setAttribute('aria-checked', String(on))
+  sync()
+  let active = opts.active === 'fold' && sw ? kinds.length : Math.max(0, kinds.indexOf(current))
+  const setActive = n => { active = (n + items.length) % items.length; items.forEach((o, j) => o.setAttribute('aria-selected', String(j === active))) }
   setActive(active)
   document.body.append(menu)
   const r = anchor.getBoundingClientRect(), vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight, vw = vv ? vv.width + vv.offsetLeft : innerWidth
@@ -217,11 +237,20 @@ export function openKindMenu(anchor, current, onPick) {
   menu.style.top = (up ? r.top - 6 - h : r.bottom + 6) + 'px'
   menu.style.left = Math.max(8, Math.min(r.left - 4, vw - menu.offsetWidth - 8)) + 'px'
   menu.classList.toggle('slash-up', up)
-  const pick = n => { close(); onPick(kinds[n]) }
+  const pick = n => {
+    if (n === kinds.length && sw) {
+      // the editor re-renders and reopens the menu; if it doesn't, show the new state here
+      on = !on
+      opts.onFold(on)
+      if (!done) sync()
+      return
+    }
+    close(); onPick(kinds[n])
+  }
   const onKey = e => {
     const k = e.key
     if (k === 'ArrowDown' || k === 'ArrowUp') setActive(active + (k === 'ArrowDown' ? 1 : -1))
-    else if (k === 'Enter' || k === 'Tab' || k === ' ') pick(active)
+    else if (k === 'Enter' || k === ' ' || (k === 'Tab' && active < kinds.length)) pick(active)
     else if (k === 'Escape') close()
     else return close()
     e.preventDefault(); e.stopPropagation()

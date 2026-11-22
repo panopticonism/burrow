@@ -5,6 +5,7 @@ mod assets;
 mod auth;
 mod error;
 mod files;
+mod links;
 mod notes;
 mod shares;
 

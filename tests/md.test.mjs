@@ -1,9 +1,12 @@
 // node tests/md.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parse, serialize, inlineToHtml, htmlToInline, runsToInline, sanitizeHref, escapeInline, mk } from '../web/md.js'
+import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, runsToInline, sanitizeHref, escapeInline, mk,
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmInner, fmWithInner, wikilinkMd } from '../web/md.js'
 
-const strip = bs => bs.map(({ id, ...b }) => b)
+const strip = bs => bs.map(({ id, src, ...b }) => b)
+// the blocks as if every one had been edited (no source to keep)
+const fresh = bs => bs.map(({ src, ...b }) => b)
 const shape = md => strip(parse(md)).map(b => [b.type, b.indent, b.text])
 function stable(md, exact = true) {
   const s1 = serialize(parse(md))
@@ -32,6 +35,8 @@ function dom(html) {
   }
   return root
 }
+// rendered HTML without the source-style hints
+const bare = h => h.replace(/ data-md[\w-]*="[^"]*"/g, '').replace(/<span class="md-esc">([^<]*)<\/span>/g, '$1')
 const viaDom = md => htmlToInline(dom(inlineToHtml(md)))
 
 // ------------------------------------------------------------- blocks
@@ -97,8 +102,11 @@ test('ordered lists are numbered sequentially per run', () => {
 test('children of numbered items nest at the marker width (GitHub-compatible)', () => {
   const md = '1. First\n   - child bullet\n   - [ ] child todo\n     1. grandchild\n        more\n2. Second\n'
   assert.equal(serialize(parse(md)), md)
-  // old 2-space files still nest, and are rewritten at 3 spaces
-  assert.equal(serialize(parse('1. a\n  - kid\n2. b\n')), '1. a\n   - kid\n2. b\n')
+  // old 2-space files still nest, and are kept as written
+  assert.equal(serialize(parse('1. a\n  - kid\n2. b\n')), '1. a\n  - kid\n2. b\n')
+  // new children of numbered items in a space-indented file go at the marker width
+  const bs = parse('1. a\n2. b\n'); bs.splice(1, 0, mk('ul', 'kid', 1))
+  assert.equal(serialize(bs), '1. a\n   - kid\n2. b\n')
   // two-digit markers push children to 4 spaces
   const ten = Array.from({ length: 10 }, (_, i) => `${i + 1}. n`).join('\n') + '\n    - under ten\n'
   assert.equal(serialize(parse(ten)), ten)
@@ -181,7 +189,7 @@ test('paragraph text that looks like a block marker is escaped', () => {
     assert.equal(back.length, 1, md)
     assert.equal(back[0].type, 'p', md)
     assert.equal(serialize(back), md)
-    assert.equal(inlineToHtml(back[0].text).replace(/&gt;/g, '>').replace(/&lt;/g, '<'), t, md)
+    assert.equal(inlineToText(back[0].text), t, md)
   }
   assert.equal(serialize([mk('p', '# a\n- b')]), '\\# a\n\\- b\n')
   assert.equal(serialize([mk('ul', '[ ] not a todo')]), '- \\[ ] not a todo\n')
@@ -222,7 +230,8 @@ test('tables: alignment, escaped pipes, ragged rows', () => {
   const [t] = parse('| a | b | c | d |\n|---|:--|--:|:-:|\n| 1 | x \\| y |\n')
   assert.deepEqual(t.align, [null, 'left', 'right', 'center'])
   assert.deepEqual(t.rows, [['a', 'b', 'c', 'd'], ['1', 'x | y', '', '']])
-  const s = serialize([t])
+  assert.equal(serialize([t]), '| a | b | c | d |\n|---|:--|--:|:-:|\n| 1 | x \\| y |\n')
+  const s = serialize(fresh([t]))
   assert.equal(s, '| a | b | c | d |\n| --- | :--- | ---: | :---: |\n| 1 | x \\| y |  |  |\n')
   stable(s)
   // no leading/trailing pipes (GFM)
@@ -288,16 +297,16 @@ Some __bold__ and _em_ and snake_case_name.
   const s = serialize(parse(readme))
   assert.deepEqual(shape(readme).map(x => x.slice(0, 2)), [
     ['p', 0], ['h1', 0], ['p', 0], ['p', 0], ['h2', 0], ['code', 0], ['ul', 0], ['ul', 0], ['ul', 1], ['ul', 2],
-    ['ol', 0], ['ol', 0], ['todo', 0], ['todo', 0], ['quote', 0], ['table', 0], ['h3', 0], ['hr', 0], ['p', 0],
+    ['ol', 0], ['ol', 0], ['todo', 0], ['todo', 0], ['quote', 0], ['table', 0], ['h4', 0], ['hr', 0], ['p', 0],
   ])
   const bs = parse(readme)
   assert.equal(bs[1].text, 'Project')
   assert.equal(bs[11].text, 'second\ncontinuation')
   assert.equal(bs[12].checked, true)
   assert.equal(bs[14].text, '**Note**\nThis is important.')
-  assert.ok(inlineToHtml(bs[2].text).includes('<img src="https://img.shields.io/badge/ci-passing-green.svg" alt="CI">'))
-  assert.ok(inlineToHtml(bs[3].text).includes('<a href="https://example.com/docs"'))
-  assert.equal(inlineToHtml(bs.at(-1).text), 'Some <strong>bold</strong> and <em>em</em> and snake_case_name.')
+  assert.ok(bare(inlineToHtml(bs[2].text)).includes('<img src="https://img.shields.io/badge/ci-passing-green.svg" alt="CI">'))
+  assert.ok(bare(inlineToHtml(bs[3].text)).includes('<a href="https://example.com/docs"'))
+  assert.equal(bare(inlineToHtml(bs.at(-1).text)), 'Some <strong>bold</strong> and <em>em</em> and snake_case_name.')
   assert.equal(serialize(parse(s)), s)
 })
 
@@ -330,19 +339,19 @@ test('inline formatting renders', () => {
     ['line\nbreak', 'line<br>break'],
     ['end\n', 'end<br><br>'],
   ]
-  for (const [md, html] of cases) assert.equal(inlineToHtml(md), html, md)
+  for (const [md, html] of cases) assert.equal(bare(inlineToHtml(md)), html, md)
 })
 
 test('html is always escaped and hrefs sanitized', () => {
   assert.equal(inlineToHtml('<script>alert(1)</script> & "q"'), '&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;q&quot;')
-  assert.equal(inlineToHtml('[x](javascript:alert(1))'), 'x')
+  assert.equal(inlineToHtml('[x](javascript:alert(1))'), '[x](javascript:alert(1))') // unsafe links stay literal text
   assert.equal(inlineToHtml('[x](JaVa\tScRiPt:alert(1))'), '[x](JaVa\tScRiPt:alert(1))') // whitespace breaks the link syntax
-  assert.equal(inlineToHtml('[x]( java\u0000script:alert(1))'), 'x')
-  assert.equal(inlineToHtml('[x](data:text/html,hi)'), 'x')
-  assert.equal(inlineToHtml('![i](javascript:x)'), 'i')
-  assert.equal(inlineToHtml('![i](mailto:a@b)'), 'i')
+  assert.equal(inlineToHtml('[x]( java\u0000script:alert(1))'), '[x]( java\u0000script:alert(1))')
+  assert.equal(inlineToHtml('[x](data:text/html,hi)'), '[x](data:text/html,hi)')
+  assert.equal(inlineToHtml('![i](javascript:x)'), '![i](javascript:x)')
+  assert.equal(inlineToHtml('![i](mailto:a@b)'), '![i](mailto:a@b)')
   assert.equal(inlineToHtml('[x](" onmouseover="a)'), '[x](&quot; onmouseover=&quot;a)')
-  assert.equal(inlineToHtml('[x](a"b)'), '<a href="a&quot;b" target="_blank" rel="noopener noreferrer">x</a>')
+  assert.equal(bare(inlineToHtml('[x](a"b)')), '<a href="a&quot;b" target="_blank" rel="noopener noreferrer">x</a>')
   assert.equal(inlineToHtml('`<b>`'), '<code>&lt;b&gt;</code>')
   for (const ok of ['https://a', 'http://a', 'mailto:a@b', '/rel', 'rel/x.md', '#frag', '?q', './x']) assert.ok(sanitizeHref(ok), ok)
   for (const bad of ['javascript:x', 'vbscript:x', 'data:x', 'file:///etc', ' javascript:x', 'java\nscript:x']) assert.equal(sanitizeHref(bad), null, bad)
@@ -353,12 +362,12 @@ test('htmlToInline: DOM -> markdown details', () => {
   // whitespace moved outside emphasis
   assert.equal(htmlToInline(D(T('a'), el('b', {}, [T(' bold ')]), T('c'))), 'a **bold** c')
   assert.equal(htmlToInline(D(el('i', {}, [T(' x')]))), ' *x*')
-  // nbsp -> space
-  assert.equal(htmlToInline(D(T('a\u00a0b\u00a0'))), 'a b ')
-  // escapes
-  assert.equal(htmlToInline(D(T('a*b `c` [d] \\ ~~e~~ ~f'))), 'a\\*b \\`c\\` \\[d\\] \\\\ \\~\\~e\\~\\~ ~f')
-  // underscore only escaped next to non-alphanumerics
-  assert.equal(htmlToInline(D(T('snake_case _lead trail_ a_'))), 'snake_case \\_lead trail\\_ a\\_')
+  // non-breaking spaces are content (notes use them); they are kept
+  assert.equal(htmlToInline(D(T('a\u00a0b\u00a0'))), 'a\u00a0b\u00a0')
+  // only the escapes that are needed for the text to read back the same
+  assert.equal(htmlToInline(D(T('a*b `c` [d] \\ ~~e~~ ~f'))), 'a*b \\`c` [d] \\ ~~e~\\~ ~f')
+  assert.equal(htmlToInline(D(T('*a* [b] [[c]] <u>x</u>'))), '*a\\* [b] [[c]\\] \\<u>x</u>')
+  assert.equal(htmlToInline(D(T('snake_case _lead trail_ a_'))), 'snake_case _lead trail\\_ a\\_')
   // link whose text equals its href -> bare url
   assert.equal(htmlToInline(D(el('a', { href: 'https://a.com/x' }, [T('https://a.com/x')]), T(' next'))), 'https://a.com/x next')
   assert.equal(htmlToInline(D(el('a', { href: 'https://a.com/x' }, [T('https://a.com/x')]), T('. end'))), 'https://a.com/x. end')
@@ -465,7 +474,7 @@ test('callouts: never confused with plain quotes', () => {
   const s = serialize(q)
   assert.equal(s, '> \\[!NOTE]\nbody'.replace('\nbody', '\n> body') + '\n')
   assert.equal(parse(s)[0].type, 'quote')
-  assert.equal(inlineToHtml(parse(s)[0].text.split('\n')[0]), '[!NOTE]')
+  assert.equal(inlineToText(parse(s)[0].text.split('\n')[0]), '[!NOTE]')
   // new callouts get the uppercase GitHub style
   assert.equal(serialize([mk('callout', 'hi', 0, { kind: 'tip' })]), '> [!TIP]\nhi'.replace('\nhi', '\n> hi') + '\n')
   assert.equal(serialize([mk('callout', '', 0, { kind: 'caution', title: 'Careful', fold: '-' })]), '> [!CAUTION]- Careful\n')
@@ -511,7 +520,7 @@ test('wide tables: a stray marker stays a paragraph', () => {
   const s = serialize(bs)
   assert.equal(s, '\\<!-- burrow:wide -->\n\n| a |\n| --- |\n')
   assert.equal(parse(s)[1].wide, undefined)
-  assert.equal(inlineToHtml(parse(s)[0].text), '&lt;!-- burrow:wide --&gt;')
+  assert.equal(inlineToText(parse(s)[0].text), '<!-- burrow:wide -->')
   stable(s)
 })
 
@@ -526,8 +535,9 @@ test('relative links survive sanitisation and round-trip', () => {
     stable(md + '\n')
     stable(`| [p](${href}) |\n| --- |\n`)
   }
-  // a link with a space in angle brackets is re-encoded, and still resolves the same
-  assert.equal(viaDom('[x](<Other page.md>)'), '[x](Other%20page.md)')
+  // a link written in angle brackets is kept as written; once its href changes it is re-encoded
+  assert.equal(viaDom('[x](<Other page.md>)'), '[x](<Other page.md>)')
+  assert.equal(htmlToInline(el('div', {}, [el('a', { href: 'Other page.md' }, [txt('x')])])), '[x](Other%20page.md)')
   for (const bad of ['javascript:alert(1)', 'JaVaScRiPt:x', 'data:text/html,x', 'vbscript:x']) assert.equal(sanitizeHref(bad), null)
 })
 
@@ -537,4 +547,162 @@ test('htmlToInline drops the browser placeholder line break typed at the end', (
   assert.equal(htmlToInline(d), 'hello\n')
   d.childNodes[0].nodeValue = 'a\nb'
   assert.equal(htmlToInline(d), 'a\nb')
+})
+
+// ------------------------------------------------------- lossless editing
+
+// edit block i with fn and return the new markdown
+const editAt = (md, i, fn) => { const bs = parse(md); fn(bs[i]); return serialize(bs) }
+
+test('unchanged blocks keep their bytes; an edit only rewrites its own block', () => {
+  const md = '* star item\n+ plus item\n\n3) paren\n7) next\n\nSetext\n======\n\n***\n\n~~~~js\ncode\n~~~~\n\npara   \nwith trailing\n\n\n\n|a|b|\n|-|-|\n|1|2|\n|3|4|'
+  assert.equal(serialize(parse(md)), md) // includes the missing final newline
+  // editing one item keeps the marker style and every other line
+  assert.equal(editAt(md, 1, b => { b.text += '!' }), md.replace('+ plus item', '+ plus item!'))
+  assert.equal(editAt(md, 2, b => { b.text = 'p2' }), md.replace('3) paren', '3) p2'))
+  assert.equal(editAt(md, 4, b => { b.text = 'Title' }), md.replace('Setext\n', 'Title\n'))
+  assert.equal(editAt(md, 6, b => { b.text = 'more' }), md.replace('~~~~js\ncode\n~~~~', '~~~~js\nmore\n~~~~'))
+  // a table edit rewrites only the changed row
+  const t = parse(md).findIndex(b => b.type === 'table')
+  assert.equal(editAt(md, t, b => { b.rows[2][1] = '9' }), md.replace('|3|4|', '| 3 | 9 |'))
+  // the blank-line run before an edited block is kept
+  const pi = parse(md).findIndex(b => b.text === 'para\nwith trailing')
+  assert.equal(editAt(md, pi, b => { b.text = 'para\nwith trailing\nand more' }), md.replace('para   \nwith trailing\n', 'para   \nwith trailing\nand more\n'))
+})
+
+test('final newline, CRLF and blank-line runs are kept', () => {
+  for (const md of ['no newline', 'a\n\n\n\nb', 'a\r\n\r\n- b\r\n  - c\r\n', '\n\n  \nx\n \n', '- a\n\n- loose\n\n\n- list\n']) assert.equal(serialize(parse(md)), md, JSON.stringify(md))
+  const bs = parse('a\r\nb\r\n'); bs[0].text = 'z\nb'
+  assert.equal(serialize(bs), 'z\r\nb\r\n')
+})
+
+test('headings 4-6 are real block types and keep closing hashes', () => {
+  assert.deepEqual(shape('#### Four\n\n##### Five ##\n\n###### Six\n').map(x => x[0]), ['h4', 'h5', 'h6'])
+  stable('#### Four\n\n##### Five ##\n\n###### Six ######\n')
+  assert.equal(editAt('##### Five ##\n', 0, b => { b.text = 'Fünf' }), '##### Fünf ##\n')
+  assert.equal(serialize([mk('h6', 'x')]), '###### x\n')
+})
+
+test('nested lists: tab or space indentation is detected and used for new items', () => {
+  const tabs = '- a\n\t- b\n\t\t- c\n- d\n'
+  assert.deepEqual(parse(tabs).indent, { tab: true, width: 2 })
+  assert.deepEqual(shape(tabs).map(x => x[1]), [0, 1, 2, 0])
+  assert.equal(serialize(parse(tabs)), tabs)
+  const bs = parse(tabs); bs.splice(3, 0, mk('ul', 'new', 1))
+  assert.equal(serialize(bs), '- a\n\t- b\n\t\t- c\n\t- new\n- d\n')
+  const sp4 = '- a\n    - b\n- c\n', b4 = parse(sp4)
+  assert.deepEqual(b4.indent, { tab: false, width: 4 })
+  b4.push(mk('ul', 'd', 1))
+  assert.equal(serialize(b4), '- a\n    - b\n- c\n    - d\n')
+  // mixed files round-trip; an edited item keeps its own indentation
+  const mixed = '- a\n\t- tab\n  - two spaces\n- b\n    - four\n'
+  assert.equal(serialize(parse(mixed)), mixed)
+  assert.equal(editAt(mixed, 2, b => { b.text = 'edited' }), mixed.replace('  - two spaces', '  - edited'))
+  // numbered items in space-indented files: children at the marker width
+  const ol = parse('1. a\n2. b\n'); ol.push(mk('ul', 'x', 1))
+  assert.equal(serialize(ol), '1. a\n2. b\n   - x\n')
+})
+
+test('front matter is kept verbatim, as a document field', () => {
+  const fm = '---\ntitle: A\ntags:\n  - x\n---\n', md = fm + '# Body\n'
+  const bs = parse(md)
+  assert.equal(bs.frontmatter, fm)
+  assert.deepEqual(shape(md), [['h1', 0, 'Body']])
+  assert.equal(serialize(bs), md)
+  assert.equal(serialize(parse(fm)), fm)
+  assert.equal(serialize(parse('---\n---\n')), '---\n---\n')
+  // CRLF and odd spacing stay byte for byte
+  const crlf = '---\r\nkey:   "v"  \r\n---\r\n\r\ntext\r\n'
+  assert.equal(parse(crlf).frontmatter, '---\r\nkey:   "v"  \r\n---\r\n')
+  assert.equal(serialize(parse(crlf)), crlf)
+  // not front matter: not at the very start, or never closed
+  assert.equal(parse('\n---\na: 1\n---\n').frontmatter, undefined)
+  assert.equal(parse('---\na: 1\n').frontmatter, undefined)
+  // a document without front matter gets one only when asked
+  const doc = parse('x\n')
+  assert.equal(serialize(doc), 'x\n')
+  doc.frontmatter = fmAdd(null, 'Owner', 'Sam')
+  assert.equal(serialize(doc), '---\nOwner: Sam\n---\nx\n')
+})
+
+test('front matter properties: types, and an edit touches only its key', () => {
+  const fm = '---\nnotion-id: 1-2\nbase: "[[Projects.base]]"\nTags:\n  - one\n  - "[[Two]]"\nCreated: 2024-03-18T09:30:00\nDate: 2024-03-18\nDone: false\nVersion: 3\ncover:\nFiles: []\nSummary: \'it\'\'s\'\n---\n'
+  const P = fmParse(fm)
+  assert.equal(P.ok, true)
+  assert.deepEqual(P.props.map(p => [p.key, p.type, p.value]), [
+    ['notion-id', 'text', '1-2'], ['base', 'link', '[[Projects.base]]'], ['Tags', 'list', ['one', '[[Two]]']],
+    ['Created', 'datetime', '2024-03-18T09:30:00'], ['Date', 'date', '2024-03-18'], ['Done', 'bool', false],
+    ['Version', 'number', '3'], ['cover', 'empty', ''], ['Files', 'list', []], ['Summary', 'text', "it's"]])
+  const only = (a, b) => { const x = a.split('\n'), y = b.split('\n'); return x.filter(l => !y.includes(l)) }
+  assert.equal(fmSet(fm, 'notion-id', 'abc'), fm.replace('notion-id: 1-2', 'notion-id: abc'))
+  assert.equal(fmSet(fm, 'Summary', 'new'), fm.replace("Summary: 'it''s'", "Summary: 'new'"))
+  assert.equal(fmSet(fm, 'Done', true), fm.replace('Done: false', 'Done: true'))
+  assert.equal(fmSet(fm, 'cover', 'x: y'), fm.replace('cover:', 'cover: "x: y"'))
+  // lists keep untouched items' lines; new wikilink items are quoted
+  assert.equal(fmSet(fm, 'Tags', ['one', '[[Two]]', '[[Three]]']), fm.replace('  - "[[Two]]"\n', '  - "[[Two]]"\n  - "[[Three]]"\n'))
+  assert.equal(fmSet(fm, 'Tags', ['[[Two]]']), fm.replace('  - one\n', ''))
+  assert.equal(fmSet(fm, 'Tags', []), fm.replace('Tags:\n  - one\n  - "[[Two]]"\n', 'Tags: []\n'))
+  assert.equal(fmSet(fm, 'Files', ['a']), fm.replace('Files: []', 'Files:\n  - a'))
+  assert.deepEqual(only(fmRemove(fm, 'Version'), fm), [])
+  assert.equal(fmRemove(fm, 'Version'), fm.replace('Version: 3\n', ''))
+  assert.equal(fmRename(fm, 'Tags', 'tags'), fm.replace('Tags:', 'tags:'))
+  assert.equal(fmRename(fm, 'Tags', 'Done'), fm) // taken
+  assert.equal(fmAdd(fm, 'New key', ['a']), fm.replace('---\n', '').replace(/---\n$/, '') .replace(/^/, '---\n') + 'New key:\n  - a\n---\n')
+  // CRLF front matter writes CRLF lines
+  const c = '---\r\na: 1\r\nb: 2\r\n---\r\n'
+  assert.equal(fmSet(c, 'a', 'x'), '---\r\na: x\r\nb: 2\r\n---\r\n')
+  assert.equal(fmAdd(c, 'z', 'q'), '---\r\na: 1\r\nb: 2\r\nz: q\r\n---\r\n')
+})
+
+test('front matter outside the supported YAML is shown raw, never rewritten', () => {
+  for (const fm of ['---\na:\n  nested: 1\n---\n', '---\nt: |\n  multi\n  line\n---\n', '---\nx: &anchor 1\ny: *anchor\n---\n', '---\nm: {a: 1}\n---\n',
+    '---\nq: "unclosed\n---\n', '---\na: 1\na: 2\n---\n', '---\nl:\n  - a: 1\n---\n', '---\nplain: multi\n  line\n---\n']) {
+    const P = fmParse(fm)
+    assert.equal(P.ok, false, fm)
+    assert.equal(fmSet(fm, 'a', 'z'), fm)
+    assert.equal(serialize(parse(fm + 'x\n')), fm + 'x\n')
+    assert.equal(fmWithInner(fm, fmInner(fm)), fm)
+  }
+  assert.equal(fmWithInner('---\r\na: 1\r\n---\r\n', 'a: 1\nb: 2'), '---\r\na: 1\r\nb: 2\r\n---\r\n')
+})
+
+test('wikilinks and embeds render and survive the DOM exactly', () => {
+  const md = 'see [[Page]], [[Page|alias]], [[Page#Heading]], [[#Local]] and ![[pic.png|200]] end'
+  const html = inlineToHtml(md)
+  assert.ok(html.includes('<a class="md-wl" data-wikilink="Page" data-md="[[Page]]">Page</a>'))
+  assert.ok(html.includes('data-wikilink="Page" data-md="[[Page|alias]]">alias</a>'))
+  assert.ok(html.includes('data-wikilink="Page" data-heading="Heading"'))
+  assert.ok(html.includes('<span class="md-embed" contenteditable="false" data-md-raw="![[pic.png|200]]" data-t="pic.png">pic.png</span>'))
+  assert.equal(viaDom(md), md)
+  assert.equal(inlineToText('[[Page|alias]]'), 'alias')
+  // an edited link text becomes the alias; brackets are never escaped
+  const d = dom(inlineToHtml('[[Page]] x')); d.childNodes[0].childNodes[0].nodeValue = 'Other words'
+  assert.equal(htmlToInline(d), '[[Page|Other words]] x')
+  assert.equal(wikilinkMd('Target', 'Shown'), '[[Target|Shown]]')
+  assert.equal(wikilinkMd('Target', 'Target'), '[[Target]]')
+  // in a table cell, the pipe is escaped by the table and the link survives
+  stable('| [[a\\|b]] |\n| --- |\n')
+  assert.equal(parse('| [[a\\|b]] |\n| --- |\n')[0].rows[0][0], '[[a|b]]')
+})
+
+test('inline source is kept: delimiters, escapes, link forms, html, nbsp', () => {
+  for (const md of ['__strong__ and _em_', '\\# not a heading \\- x', '1\\. not a list', '[x](<a b.md> "title")', '[https://a.com](https://a.com)',
+    '<https://a.com>', 'a <u>underlined *it*</u> b', '`` code ``', 'brackets [x] and [ ] stay', 'a\u00a0b', 'a\u200bb', '**[x](https://a.com)**',
+    '<u>**bold**</u>', '*a* *b*', 'snake_case and a_b_c', '<span style="x">kept</span> <b>tag</b>', '&amp; &nbsp; entities', 'C:\\Users\\x']) {
+    assert.equal(viaDom(md), md, md)
+  }
+  assert.equal(bare(inlineToHtml('a <u>b</u>')), 'a <u>b</u>')
+  // typed text that looks like syntax is escaped just enough
+  const t = s => htmlToInline(el('div', {}, [txt(s)]))
+  assert.equal(t('<u>x</u>'), '\\<u>x</u>')
+  assert.equal(t('[[Page]]'), '[[Page]\\]')
+  assert.equal(inlineToText(t('*a* `b` [c](d)')), '*a* `b` [c](d)')
+})
+
+test('callouts typed as [!TIP]- and [!tip]+ Title round-trip', () => {
+  stable('> [!TIP]-\n')
+  stable('> [!tip]+ Title\n> body\n')
+  assert.deepEqual(co('> [!TIP]- \n').map(x => [x.kindRaw, x.fold, x.title]), [['TIP', '-', '']])
+  assert.deepEqual(co('> [!tip]+ Title\n').map(x => [x.kind, x.kindRaw, x.fold, x.title]), [['tip', 'tip', '+', 'Title']])
+  assert.equal(serialize([mk('callout', 'b', 0, { kind: 'tip', kindRaw: 'tip', fold: '+', title: 'Title' })]), '> [!tip]+ Title\n> b\n')
 })

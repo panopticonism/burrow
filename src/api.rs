@@ -372,13 +372,17 @@ pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> 
     }
     let from = scope.to_real(&b.from)?;
     let to = scope.to_real(&b.to)?;
-    blocking(move || move_real(&st, &from, &to)).await?;
-    Ok(ok())
+    let updated = blocking(move || move_real(&st, &from, &to)).await?;
+    // Every rewritten note counts; only the ones inside the caller's scope are named.
+    let visible: Vec<String> = updated.iter().filter_map(|p| scope.to_client(p)).collect();
+    Ok(Json(json!({ "ok": true, "updated": visible, "updated_count": updated.len() })))
 }
 
 /// Move/rename real path `from` → `to` (folders, notes and other files).
 /// Notes must keep a `.md` name; other files are moved with their name as given.
-pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<()> {
+/// Links to the moved item are then rewritten across the whole vault; returns the
+/// real paths of the notes that were rewritten.
+pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<String>> {
     let _w = st.write_lock.lock().unwrap();
     let af = resolve(&st.root, from)?;
     let at = resolve(&st.root, to)?;
@@ -392,7 +396,7 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<()> {
         return Err(ApiError::bad("notes must end in .md"));
     }
     if from == to {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if fs::symlink_metadata(&at).is_ok() && fl != tl {
         return Err(ApiError::conflict("exists"));
@@ -402,7 +406,7 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<()> {
     }
     fs::rename(&af, &at)?;
     update_shares(st, |v| shares::rewrite_moved(v, from, to))?;
-    Ok(())
+    Ok(crate::links::after_move(&st.root, from, to))
 }
 
 #[derive(Deserialize)]

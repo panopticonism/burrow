@@ -68,10 +68,13 @@ export function attachLinks(editor, opts = {}) {
     const h = a.getAttribute('href'), w = wikiOf(a), int = w != null || isInternal(h), ro = editor.readOnly, dest = mk('lk-dest', 'span')
     dest.innerHTML = int ? IC.page : IC.url; dest.append(w ?? (int ? pageTitle(h) : short(h))); dest.title = w ?? h
     card.replaceChildren(dest, btn('open', 'Open', () => { hide(); openHref(h, a) }))
+    // Edit/Remove only where the editor owns the text (blocks, table cells),
+    // not on property chips in the front matter panel.
+    const inBody = !!a.closest('.bw-t, .bw-cell')
     if (!ro) card.append(
-      btn('edit', 'Edit link', () => edit(a)),
+      ...(inBody ? [btn('edit', 'Edit link', () => edit(a))] : []),
       btn('copy', 'Copy link', b => { navigator.clipboard?.writeText(w != null ? `[[${w}]]` : h).then(() => { b.innerHTML = IC.check; b.title = 'Copied'; setTimeout(() => { b.innerHTML = IC.copy; b.title = 'Copy link' }, 1200) }, () => {}) }),
-      btn('unlink', 'Remove link', () => { hide(); editor.unlink(a) }))
+      ...(inBody ? [btn('unlink', 'Remove link', () => { hide(); editor.unlink(a) })] : []))
     doc.body.append(card)
     const rs = a.getClientRects()
     place(card, rs[rs.length - 1] || a.getBoundingClientRect())
@@ -192,7 +195,10 @@ export function attachLinks(editor, opts = {}) {
     const a = linkIn(e.target)
     if (!a || e.button) return
     e.preventDefault() // never follow the raw href; we route it
-    if (editor.readOnly || e.metaKey || e.ctrlKey) { e.stopPropagation(); hide(); openHref(a.getAttribute('href'), a) }
+    // A plain click opens the link. Alt-click places the caret
+    // instead, and finishing a drag-selection over a link doesn't open it.
+    if (!editor.readOnly && (e.altKey || !getSelection().isCollapsed)) return
+    e.stopPropagation(); hide(); openHref(a.getAttribute('href'), a)
   }
   function onSel() {
     if (P || card.contains(doc.activeElement)) return
@@ -212,15 +218,15 @@ export function attachLinks(editor, opts = {}) {
   }
   function onKey(e) {
     const ro = editor.readOnly
-    if (e.key === 'Meta' || e.key === 'Control') root.classList.add('lk-mod')
+    if (e.key === 'Alt') root.classList.add('lk-alt')
     if (e.key === 'Escape' && cur) { hide(true); return }
     if (e.key === 'Enter' && e.altKey && cur && root.contains(e.target)) {
       e.preventDefault(); e.stopPropagation(); clearTimeout(hideT)
       kbTok = ro ? null : editor.saveRange(); card.querySelector('button')?.focus()
     }
   }
-  const onUp = e => { if (!e.metaKey && !e.ctrlKey) root.classList.remove('lk-mod') }
-  const onBlurW = () => root.classList.remove('lk-mod')
+  const onUp = e => { if (!e.altKey) root.classList.remove('lk-alt') }
+  const onBlurW = () => root.classList.remove('lk-alt')
   const onDown = e => { if (P && !pick.contains(e.target)) close(); if (cur && !card.contains(e.target)) hide() }
   const onScroll = e => { if (pick.contains(e.target) || card.contains(e.target)) return; if (cur) hide(); pos() }
   const onFocus = e => { const a = editor.readOnly && linkIn(e.target); if (a) soon(a) }
