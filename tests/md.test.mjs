@@ -404,3 +404,137 @@ test('block round-trip through the DOM (editor path)', () => {
   const bs = parse(md).map(b => ({ ...b, text: viaDom(b.text) }))
   assert.equal(serialize(bs), md)
 })
+
+// ------------------------------------------------------------- callouts
+
+const co = md => strip(parse(md)).map(({ type, kind, kindRaw, fold, title, text }) => ({ type, kind, kindRaw, fold, title, text }))
+
+test('callouts: every GitHub kind round-trips', () => {
+  for (const K of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
+    const md = `> [!${K}]\n> Body *text*\n`
+    stable(md)
+    assert.deepEqual(co(md), [{ type: 'callout', kind: K.toLowerCase(), kindRaw: K, fold: '', title: '', text: 'Body *text*' }])
+  }
+})
+
+test('callouts: multi-line text, blank lines and lists kept literally', () => {
+  const md = '> [!WARNING]\n> line one\n> line two\n>\n> - item\n> - item 2\n> 1. num\n> > nested\n\nafter\n'
+  stable(md)
+  const [b, p] = co(md)
+  assert.equal(b.text, 'line one\nline two\n\n- item\n- item 2\n1. num\n> nested')
+  assert.equal(p.text, 'after')
+  assert.deepEqual(shape('> [!TIP]\n'), [['callout', 0, '']])
+  stable('> [!TIP]\n')
+  stable('- list\n\n  > [!NOTE]\n  > nested callout\n')
+})
+
+test('callouts: Obsidian case, titles and fold markers are preserved', () => {
+  stable('> [!note]+ Custom title\n> line one\n> line two\n')
+  stable('> [!note]+ Custom title\n> - a\n> - b\n\n- outside\n')
+  stable('> [!tip]- Folded **bold** title\n> hidden\n')
+  stable('> [!Warning] Mixed case\n')
+  stable('> [!note]\n> lower\n')
+  assert.deepEqual(co('> [!note]+ Custom title\n> body\n'), [{ type: 'callout', kind: 'note', kindRaw: 'note', fold: '+', title: 'Custom title', text: 'body' }])
+  assert.deepEqual(co('> [!tip]-\n> x\n')[0].fold, '-')
+  // trailing spaces after the marker are tolerated
+  assert.deepEqual(co('> [!NOTE]   \n> x\n')[0].text, 'x')
+})
+
+test('callouts: Obsidian aliases map to the five styles; unknown kinds round-trip as note', () => {
+  const map = { info: 'note', todo: 'note', abstract: 'note', summary: 'note', tldr: 'note', example: 'note', quote: 'note', cite: 'note',
+    success: 'tip', check: 'tip', done: 'tip', hint: 'tip', question: 'tip', help: 'tip', faq: 'tip', attention: 'important',
+    warning: 'warning', bug: 'warning', failure: 'warning', fail: 'warning', missing: 'warning', danger: 'caution', error: 'caution', foo: 'note' }
+  for (const [raw, kind] of Object.entries(map)) {
+    for (const r of [raw, raw.toUpperCase()]) {
+      const md = `> [!${r}] T\n> body\n`
+      stable(md)
+      assert.equal(co(md)[0].kind, kind, r)
+      assert.equal(co(md)[0].kindRaw, r)
+    }
+  }
+})
+
+test('callouts: never confused with plain quotes', () => {
+  // not a header: text glued to the marker, or no kind
+  for (const md of ['> [!NOTE]text\n> x\n', '> [!] x\n', '> [x] y\n', '> plain\n> [!NOTE]\n']) {
+    stable(md)
+    assert.equal(parse(md)[0].type, 'quote', md)
+  }
+  // a quote whose text is literally a header is escaped on save, and stays a quote
+  const q = [{ ...mk('quote', '[!NOTE]\nbody'), id: 'x' }]
+  const s = serialize(q)
+  assert.equal(s, '> \\[!NOTE]\nbody'.replace('\nbody', '\n> body') + '\n')
+  assert.equal(parse(s)[0].type, 'quote')
+  assert.equal(inlineToHtml(parse(s)[0].text.split('\n')[0]), '[!NOTE]')
+  // new callouts get the uppercase GitHub style
+  assert.equal(serialize([mk('callout', 'hi', 0, { kind: 'tip' })]), '> [!TIP]\nhi'.replace('\nhi', '\n> hi') + '\n')
+  assert.equal(serialize([mk('callout', '', 0, { kind: 'caution', title: 'Careful', fold: '-' })]), '> [!CAUTION]- Careful\n')
+  // a callout directly followed by a quote stays two blocks
+  stable('> [!NOTE]\n> a\n\n> quote\n')
+  assert.deepEqual(shape('> [!NOTE]\n> a\n\n> quote\n').map(x => x[0]), ['callout', 'quote'])
+})
+
+// ------------------------------------------------------- wide tables
+
+test('wide tables: marker before the table', () => {
+  const md = 'intro\n\n<!-- burrow:wide -->\n| a | b |\n| --- | ---: |\n| 1 | 2 |\n\nafter\n'
+  stable(md)
+  const t = parse(md).find(b => b.type === 'table')
+  assert.equal(t.wide, true)
+  assert.deepEqual(shape(md).map(x => x[0]), ['p', 'table', 'p'])
+  stable('- list\n\n  <!-- burrow:wide -->\n  | x |\n  | --- |\n')
+  assert.equal(parse('- list\n\n  <!-- burrow:wide -->\n  | x |\n  | --- |\n')[1].wide, true)
+  // turning it off drops the marker; a plain table has none
+  assert.equal(serialize([{ ...t, wide: false }]), '| a | b |\n| --- | ---: |\n| 1 | 2 |\n')
+  assert.equal(parse('| a |\n| --- |\n')[0].wide, undefined)
+})
+
+test('wide tables: a blank line between marker and table is tolerated', () => {
+  const md = '<!-- burrow:wide -->\n\n| a |\n| --- |\n'
+  stable(md)
+  assert.equal(parse(md).length, 1)
+  assert.equal(parse(md)[0].wide, true)
+  // two blank lines: not attached
+  const md2 = '<!-- burrow:wide -->\n\n\n| a |\n| --- |\n'
+  stable(md2)
+  assert.deepEqual(shape(md2).map(x => x[0]), ['p', 'p', 'table'])
+})
+
+test('wide tables: a stray marker stays a paragraph', () => {
+  for (const md of ['<!-- burrow:wide -->\n', '<!-- burrow:wide -->\n\ntext\n', 'a\n\n<!-- burrow:wide -->\n\n- list\n',
+    '<!-- burrow:wide -->\n\n- a | b\n- \\| -\n', '<!-- burrow:wide -->\n\n\n| a |\n| --- |\n']) {
+    stable(md)
+    assert.equal(parse(md)[0].type === 'table', false, md)
+  }
+  // a paragraph that reads as the marker, followed by a plain table, is escaped so the table stays narrow
+  const bs = [mk('p', '<!-- burrow:wide -->'), mk('table', '', 0, { rows: [['a']], align: [null] })]
+  const s = serialize(bs)
+  assert.equal(s, '\\<!-- burrow:wide -->\n\n| a |\n| --- |\n')
+  assert.equal(parse(s)[1].wide, undefined)
+  assert.equal(inlineToHtml(parse(s)[0].text), '&lt;!-- burrow:wide --&gt;')
+  stable(s)
+})
+
+// ------------------------------------------------------ relative links
+
+test('relative links survive sanitisation and round-trip', () => {
+  for (const href of ['Other%20page.md', '../Folder/Page.md', 'Page.md#heading', './a/b.md', '/abs/Page.md', '#local', 'Folder/Sub%20dir/N%C3%A9e.md?x=1']) {
+    assert.equal(sanitizeHref(href), href)
+    const md = `see [the page](${href}) here`
+    assert.ok(inlineToHtml(md).includes(`href="${href.replace(/&/g, '&amp;')}"`), href)
+    assert.equal(viaDom(md), md, href)
+    stable(md + '\n')
+    stable(`| [p](${href}) |\n| --- |\n`)
+  }
+  // a link with a space in angle brackets is re-encoded, and still resolves the same
+  assert.equal(viaDom('[x](<Other page.md>)'), '[x](Other%20page.md)')
+  for (const bad of ['javascript:alert(1)', 'JaVaScRiPt:x', 'data:text/html,x', 'vbscript:x']) assert.equal(sanitizeHref(bad), null)
+})
+
+test('htmlToInline drops the browser placeholder line break typed at the end', () => {
+  assert.equal(htmlToInline(dom('hello')), 'hello')
+  const d = dom('hello'); d.childNodes[0].nodeValue = 'hello\n\n'
+  assert.equal(htmlToInline(d), 'hello\n')
+  d.childNodes[0].nodeValue = 'a\nb'
+  assert.equal(htmlToInline(d), 'a\nb')
+})

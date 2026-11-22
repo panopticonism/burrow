@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult};
-use crate::notes::{basename, clean, is_at_or_under, join};
+use crate::notes::{basename, clean, is_at_or_under, is_md, join, parent};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -135,6 +135,26 @@ impl Scope {
         }
     }
 
+    /// Client path → real path for attachments (`/api/file`, `/api/text`).
+    ///
+    /// Folder shares and the owner use the normal mapping. A page share also
+    /// exposes the files in the shared note's folder and its subfolders, with
+    /// client paths relative to that folder (so the note itself is still its
+    /// basename). Other notes in that folder stay hidden.
+    pub fn file_real(&self, client: &str) -> ApiResult<String> {
+        if !self.file {
+            return self.to_real(client);
+        }
+        let c = clean(client)?;
+        if c.is_empty() || c == basename(&self.base) {
+            return Ok(self.base.clone());
+        }
+        if is_md(&c) {
+            return Err(ApiError::not_found("not found"));
+        }
+        Ok(join(parent(&self.base), &c))
+    }
+
     /// Real path → client path (None if outside the scope).
     pub fn to_client(&self, real: &str) -> Option<String> {
         if self.file {
@@ -215,6 +235,37 @@ mod tests {
         assert!(s.to_real("../plan.md").is_err());
         assert_eq!(s.to_client("Work/plan.md").unwrap(), "plan.md");
         assert_eq!(s.to_client("Work/other.md"), None);
+    }
+
+    #[test]
+    fn file_access_dir_share() {
+        let s = Scope::for_share(&share("Vault/Shared", true, Perm::Read));
+        assert_eq!(s.file_real("img/pic.png").unwrap(), "Vault/Shared/img/pic.png");
+        assert_eq!(s.file_real("Books.base").unwrap(), "Vault/Shared/Books.base");
+        assert_eq!(s.file_real("n.md").unwrap(), "Vault/Shared/n.md");
+        for bad in ["../x.png", "img/../../x.png", ".obsidian/app.json", "a/.hidden.png", "a\\b.png"] {
+            assert!(s.file_real(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(Scope::owner().file_real("Private/big.bin").unwrap(), "Private/big.bin");
+    }
+
+    #[test]
+    fn file_access_page_share() {
+        let s = Scope::for_share(&share("Work/Proj/plan.md", false, Perm::Read));
+        // The note itself, by basename or "".
+        assert_eq!(s.file_real("plan.md").unwrap(), "Work/Proj/plan.md");
+        assert_eq!(s.file_real("").unwrap(), "Work/Proj/plan.md");
+        // Attachments in the note's folder and below, relative to that folder.
+        assert_eq!(s.file_real("pic.png").unwrap(), "Work/Proj/pic.png");
+        assert_eq!(s.file_real("assets/a/pic.png").unwrap(), "Work/Proj/assets/a/pic.png");
+        // Other notes, parents, siblings and hidden paths are not reachable.
+        for bad in ["other.md", "sub/other.md", "../x.png", "../Proj2/x.png", "a/../../x.png", ".hidden.png"] {
+            assert!(s.file_real(bad).is_err(), "{bad:?}");
+        }
+        // Note at the root: its folder is the root.
+        let r = Scope::for_share(&share("top.md", false, Perm::Read));
+        assert_eq!(r.file_real("img.png").unwrap(), "img.png");
+        assert!(r.file_real("Private/x.md").is_err());
     }
 
     #[test]

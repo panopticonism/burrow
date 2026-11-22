@@ -60,6 +60,54 @@ const remap = (p, from, to) => (p === from ? to : p.startsWith(from + '/') ? to 
 const cleanName = v => v.trim().replace(/[/\\]/g, '-').replace(/^\.+/, '').replace(/\.md$/i, '').slice(0, 200).trim();
 const encPath = p => p.split('/').map(encodeURIComponent).join('/');
 
+// ---------- page links (pure; tested in isolation) ----------
+// Relative href from the page at `from` to the page at `to` (both tree paths).
+function relHref(from, to) {
+  const a = from.split('/').slice(0, -1), b = to.split('/');
+  let i = 0;
+  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
+  return [...a.slice(i).map(() => '..'), ...b.slice(i).map(encodeURIComponent)].join('/');
+}
+// Tree path an href written in the page at `from` points to; null if it isn't a
+// relative link or climbs above the root.
+function resolveHref(from, href) {
+  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return null;
+  const h = href.replace(/[?#].*$/s, '');
+  if (!h) return null;
+  const parts = h.startsWith('/') ? [] : from.split('/').slice(0, -1);
+  for (const seg of h.split('/')) {
+    let d; try { d = decodeURIComponent(seg); } catch { d = seg; }
+    if (!d || d === '.') continue;
+    if (d === '..') { if (!parts.length) return null; parts.pop(); } else parts.push(d);
+  }
+  return parts.join('/') || null;
+}
+function linkScore(title, path, q) {
+  if (!q) return 0;
+  const t = title.toLowerCase(), p = path.toLowerCase();
+  if (t.startsWith(q)) return 0;
+  if (t.split(/[\s_.-]+/).some(w => w.startsWith(q))) return 1;
+  if (t.includes(q)) return 2;
+  if (p.includes(q)) return 3;
+  let i = 0; for (const c of t) if (c === q[i]) i++;
+  return i === q.length ? 4 : -1;
+}
+// Obsidian-style [[wikilink]] target -> page path among `paths` (all .md pages), or null.
+// Exact vault path first, then a unique basename (or Folder/Name suffix) match, then
+// the shortest path among duplicates. Case-insensitive like Obsidian; "#heading" and "|alias" are ignored.
+function resolveWikilink(target, paths) {
+  let t = target.split('|')[0].split('#')[0].trim().replace(/^\/+/, '');
+  if (!t) return null;
+  if (!/\.md$/i.test(t)) t += '.md';
+  const lt = t.toLowerCase(), low = paths.map(p => p.toLowerCase());
+  const exact = paths.indexOf(t) >= 0 ? t : paths[low.indexOf(lt)];
+  if (exact) return exact;
+  const hits = paths.filter((p, i) => low[i].endsWith('/' + lt));
+  hits.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
+  return hits[0] || null;
+}
+// ---------- end page links ----------
+
 // ---------- API ----------
 async function api(method, url, body) {
   const headers = {};
@@ -252,7 +300,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange });
+  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki } });
   U.title.readOnly = !S.canManage;
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
@@ -539,7 +587,7 @@ const MD_SHORTCUTS = [
   ['```mermaid ↵', 'Diagram'], ['| a | b | ↵', 'Table'],
 ];
 const KEYS = [
-  [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'],
+  [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], ['[[', 'Link to a page'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'],
   [MOD + (isMac ? '↵' : 'Enter'), 'Toggle to-do'], ['Tab / ' + (isMac ? '⇧Tab' : 'Shift+Tab'), 'Indent / outdent'],
   ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],
 ];
@@ -660,6 +708,32 @@ async function logout() {
 }
 
 // ---------- notes ----------
+// Pages for the link picker, best match first, hrefs relative to the open page.
+function linkSearch(q) {
+  q = q.trim().toLowerCase();
+  const from = cur ? cur.path : '', out = [];
+  for (const n of S.nodes.values()) {
+    if (n.dir || n.path === from || !/\.md$/i.test(n.path)) continue;
+    const title = stem(base(n.path)), sc = linkScore(title, n.path, q);
+    if (sc >= 0) out.push({ sc, title, path: n.path });
+  }
+  out.sort((a, b) => a.sc - b.sc || a.title.localeCompare(b.title));
+  return out.slice(0, 8).map(({ title, path }) => ({ title, path, href: relHref(from, path) }));
+}
+// Open a relative link to another page; false lets the caller open it as a URL.
+function followLink(href) {
+  if (!href || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return false;
+  if (href.startsWith('#')) return true;
+  const p = resolveHref(cur ? cur.path : '', href), n = p && (S.nodes.get(p) || S.nodes.get(p + '.md'));
+  if (n && !n.dir && /\.md$/i.test(n.path)) setHash(n.path);
+  else toast('That page doesn’t exist anymore.', 'err');
+  return true;
+}
+function followWiki(target) {
+  const p = resolveWikilink(target, [...S.nodes.values()].filter(n => !n.dir && /\.md$/i.test(n.path)).map(n => n.path));
+  if (p) setHash(p); else toast('That page doesn’t exist anymore.', 'err');
+  return true;
+}
 function parseHash() {
   if (!location.hash.startsWith('#/')) return null;
   try { return decodeURIComponent(location.hash.slice(2)) || null; } catch { return null; }

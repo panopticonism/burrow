@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod auth;
 mod error;
+mod files;
 mod notes;
 mod shares;
 
@@ -26,7 +27,7 @@ use crate::auth::Session;
 use crate::shares::Share;
 
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 pub struct AppState {
     /// Canonical notes directory.
@@ -41,6 +42,18 @@ pub struct AppState {
     pub auth_lock: tokio::sync::Mutex<()>,
     /// Serializes filesystem mutations.
     pub write_lock: Mutex<()>,
+    /// Upload size limit in bytes (`BURROW_MAX_UPLOAD_MB`, default 25).
+    pub max_upload: u64,
+}
+
+fn max_upload_from_env() -> u64 {
+    match env::var("BURROW_MAX_UPLOAD_MB") {
+        Ok(v) if !v.trim().is_empty() => match v.trim().parse::<u64>() {
+            Ok(mb) if mb > 0 => mb.saturating_mul(1024 * 1024),
+            _ => fail(format!("invalid BURROW_MAX_UPLOAD_MB: {v}")),
+        },
+        _ => 25 * 1024 * 1024,
+    }
 }
 
 fn addr_from_env() -> String {
@@ -103,6 +116,26 @@ fn build_state() -> AppState {
         shares: Mutex::new(shares),
         auth_lock: tokio::sync::Mutex::new(()),
         write_lock: Mutex::new(()),
+        max_upload: max_upload_from_env(),
+    }
+}
+
+#[cfg(test)]
+pub fn test_state(root: &Path) -> AppState {
+    let state_dir = root.join(".burrow");
+    let trash = state_dir.join("trash");
+    fs::create_dir_all(&trash).unwrap();
+    AppState {
+        root: root.to_path_buf(),
+        trash,
+        shares_file: state_dir.join("shares.json"),
+        pw_digest: auth::digest("pw"),
+        secure: false,
+        sessions: Mutex::new(HashMap::new()),
+        shares: Mutex::new(Vec::new()),
+        auth_lock: tokio::sync::Mutex::new(()),
+        write_lock: Mutex::new(()),
+        max_upload: 1024,
     }
 }
 
@@ -112,10 +145,11 @@ async fn security_headers(req: Request, next: Next) -> Response {
     let h = res.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    // Handlers may set stricter/looser framing, CSP or caching (e.g. /api/file).
+    h.entry(header::X_FRAME_OPTIONS).or_insert(HeaderValue::from_static("DENY"));
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(CSP));
     if api {
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     }
     res
 }
@@ -148,6 +182,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/move", post(api::move_item))
         .route("/api/delete", post(api::delete_item))
         .route("/api/search", get(api::search))
+        .route("/api/file", get(files::get_file))
+        .route("/api/upload", post(files::upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/text", get(files::get_text).put(files::put_text))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(security_headers))

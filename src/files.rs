@@ -1,0 +1,557 @@
+//! Attachments: serving files from disk, raw uploads and plain-text files.
+
+use std::fs;
+use std::io::{self, SeekFrom};
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::UNIX_EPOCH;
+
+use axum::Json;
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use http_body::{Body as _, Frame, SizeHint};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncSeekExt, AsyncWriteExt, ReadBuf};
+
+use crate::AppState;
+use crate::api::{blocking, client_path, write_versioned};
+use crate::assets::etag_matches;
+use crate::auth;
+use crate::error::{ApiError, ApiResult, J, Q};
+use crate::notes::{basename, clean, join, resolve, version};
+
+type St = State<Arc<AppState>>;
+
+const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+/// The app CSP, but frameable by the app itself (PDF viewer in an iframe).
+const PDF_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'";
+const FILE_CACHE: &str = "private, max-age=0, must-revalidate";
+const CHUNK: usize = 64 * 1024;
+/// Largest file `/api/text` will load into a JSON response.
+const MAX_TEXT: u64 = 8 * 1024 * 1024;
+const TEXT_EXTS: [&str; 4] = ["base", "txt", "csv", "json"];
+
+fn ext_lower(name: &str) -> String {
+    basename(name).rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Content type by extension (essence only; `charset` is added when serving).
+pub fn mime_for(name: &str) -> &'static str {
+    match ext_lower(name).as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "epub" => "application/epub+zip",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "zip" => "application/zip",
+        "base" => "text/yaml",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Images, PDF and plain text render inline; everything else downloads.
+pub fn is_inline(mime: &str) -> bool {
+    (mime.starts_with("image/") || mime == "application/pdf" || mime == "text/plain") && !mime.contains("html")
+}
+
+fn content_type(mime: &str) -> String {
+    if mime.starts_with("text/") { format!("{mime}; charset=utf-8") } else { mime.to_string() }
+}
+
+/// `inline|attachment; filename="ascii"; filename*=UTF-8''pct-encoded`.
+fn disposition(inline: bool, name: &str) -> String {
+    let ascii: String =
+        name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
+    let mut enc = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let kind = if inline { "inline" } else { "attachment" };
+    format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{enc}")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RangeReq {
+    /// No (usable) Range header: send the whole file.
+    Full,
+    /// Inclusive byte range.
+    Part(u64, u64),
+    Unsatisfiable,
+}
+
+/// Parse a single-range `Range` header. Multiple ranges and malformed headers
+/// are ignored (full response), as RFC 9110 allows.
+pub fn parse_range(h: &str, size: u64) -> RangeReq {
+    let Some(spec) = h.trim().strip_prefix("bytes=") else { return RangeReq::Full };
+    if spec.contains(',') {
+        return RangeReq::Full;
+    }
+    let Some((a, b)) = spec.trim().split_once('-') else { return RangeReq::Full };
+    let (a, b) = (a.trim(), b.trim());
+    let num = |s: &str| if s.bytes().all(|c| c.is_ascii_digit()) { s.parse::<u64>().ok() } else { None };
+    if a.is_empty() {
+        // Suffix range: last n bytes.
+        return match num(b) {
+            Some(0) => RangeReq::Unsatisfiable,
+            Some(_) if size == 0 => RangeReq::Unsatisfiable,
+            Some(n) => RangeReq::Part(size.saturating_sub(n), size - 1),
+            None => RangeReq::Full,
+        };
+    }
+    let Some(start) = num(a) else { return RangeReq::Full };
+    let end = if b.is_empty() {
+        u64::MAX
+    } else {
+        match num(b) {
+            Some(e) if e >= start => e,
+            _ => return RangeReq::Full,
+        }
+    };
+    if start >= size {
+        return RangeReq::Unsatisfiable;
+    }
+    RangeReq::Part(start, end.min(size - 1))
+}
+
+/// Streams `remaining` bytes from a file in 64 KiB frames.
+struct FileBody {
+    file: tokio::fs::File,
+    remaining: u64,
+    buf: Box<[u8]>,
+}
+
+impl http_body::Body for FileBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        let this = &mut *self;
+        if this.remaining == 0 {
+            return Poll::Ready(None);
+        }
+        let want = (this.buf.len() as u64).min(this.remaining) as usize;
+        let mut rb = ReadBuf::new(&mut this.buf[..want]);
+        match Pin::new(&mut this.file).poll_read(cx, &mut rb) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Some(Err(e))),
+            Poll::Ready(Ok(())) => {
+                let got = rb.filled();
+                if got.is_empty() {
+                    // File shrank while streaming; abort rather than send a short body.
+                    this.remaining = 0;
+                    return Poll::Ready(Some(Err(io::ErrorKind::UnexpectedEof.into())));
+                }
+                this.remaining -= got.len() as u64;
+                Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(got)))))
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.remaining == 0
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.remaining)
+    }
+}
+
+fn hv(s: &str) -> HeaderValue {
+    HeaderValue::from_str(s).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+#[derive(Deserialize)]
+pub struct FileQuery {
+    path: String,
+    /// Share token for `<img src>` style requests that can't send headers.
+    #[serde(default)]
+    s: Option<String>,
+}
+
+/// `GET /api/file?path=[&s=token]`: stream a file with Range/ETag support.
+pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> ApiResult<Response> {
+    let scope = st.scope_with_token(&headers, q.s.as_deref())?;
+    let real = scope.file_real(&q.path)?;
+    if real.is_empty() {
+        return Err(ApiError::not_found("not found"));
+    }
+    let name = basename(&real).to_string();
+    let (file, size, mtime) = blocking(move || {
+        let abs = resolve(&st.root, &real)?;
+        // Check before opening so directories, FIFOs etc. are never opened.
+        let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
+        if !meta.is_file() {
+            return Err(ApiError::not_found("not found"));
+        }
+        let f = fs::File::open(&abs)?;
+        let meta = f.metadata()?;
+        let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        Ok((f, meta.len(), mtime))
+    })
+    .await?;
+
+    let mime = mime_for(&name);
+    let etag = format!("\"{size:x}-{mtime:x}\"");
+    let mut h = HeaderMap::new();
+    h.insert(header::ETAG, hv(&etag));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CONTENT_TYPE, hv(&content_type(mime)));
+    h.insert(header::CONTENT_DISPOSITION, hv(&disposition(is_inline(mime), &name)));
+    if mime == "image/svg+xml" {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
+    } else if mime == "application/pdf" {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PDF_CSP));
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    }
+
+    let header_str = |n: header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok());
+    if header_str(header::IF_NONE_MATCH).is_some_and(|v| etag_matches(v, &etag)) {
+        return Ok((StatusCode::NOT_MODIFIED, h).into_response());
+    }
+    let if_range_ok = header_str(header::IF_RANGE).is_none_or(|v| v.trim() == etag);
+    let range = match header_str(header::RANGE) {
+        Some(r) if if_range_ok => parse_range(r, size),
+        _ => RangeReq::Full,
+    };
+    let (status, start, len) = match range {
+        RangeReq::Full => (StatusCode::OK, 0, size),
+        RangeReq::Part(a, b) => {
+            h.insert(header::CONTENT_RANGE, hv(&format!("bytes {a}-{b}/{size}")));
+            (StatusCode::PARTIAL_CONTENT, a, b - a + 1)
+        }
+        RangeReq::Unsatisfiable => {
+            h.insert(header::CONTENT_RANGE, hv(&format!("bytes */{size}")));
+            h.remove(header::CONTENT_TYPE);
+            h.remove(header::CONTENT_DISPOSITION);
+            return Ok((StatusCode::RANGE_NOT_SATISFIABLE, h).into_response());
+        }
+    };
+    let mut file = tokio::fs::File::from_std(file);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start)).await?;
+    }
+    h.insert(header::CONTENT_LENGTH, hv(&len.to_string()));
+    let body = Body::new(FileBody { file, remaining: len, buf: vec![0u8; CHUNK].into_boxed_slice() });
+    Ok((status, h, body).into_response())
+}
+
+// ---------- uploads ----------
+
+const MAX_NAME: usize = 255;
+
+/// Truncate `s` to at most `max` bytes on a char boundary.
+fn truncate(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut i = max;
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    &s[..i]
+}
+
+/// Split `name` into (stem, ".ext"); a leading dot never starts an extension.
+fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 && name.len() - i <= 32 => name.split_at(i),
+        _ => (name, ""),
+    }
+}
+
+/// Make an uploaded filename safe: separators and control chars become `_`,
+/// leading dots/spaces are stripped, length ≤ 255 bytes (extension kept).
+pub fn sanitize_name(raw: &str) -> Option<String> {
+    let s: String = raw.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();
+    let s = s.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
+    if s.is_empty() {
+        return None;
+    }
+    let (stem, ext) = split_ext(s);
+    let out = format!("{}{ext}", truncate(stem, MAX_NAME - ext.len()));
+    clean(&out).ok().filter(|c| c == &out)
+}
+
+/// n-th candidate for a file name: `pic.png`, `pic 2.png`, `pic 3.png`… (≤ 255 bytes).
+pub fn numbered_file(name: &str, n: u32) -> String {
+    if n <= 1 {
+        return name.to_string();
+    }
+    let (stem, ext) = split_ext(name);
+    let suffix = format!(" {n}");
+    let room = MAX_NAME.saturating_sub(ext.len() + suffix.len());
+    format!("{}{suffix}{ext}", truncate(stem, room))
+}
+
+/// Removes the temp file unless the upload completed.
+struct TmpGuard(Option<PathBuf>);
+
+impl Drop for TmpGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UploadQuery {
+    #[serde(default)]
+    dir: String,
+    name: String,
+}
+
+fn too_large() -> ApiError {
+    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "file too large")
+}
+
+/// `POST /api/upload?dir=&name=` with the raw file as body.
+pub async fn upload(State(st): St, headers: HeaderMap, Q(q): Q<UploadQuery>, body: Body) -> ApiResult<Json<Value>> {
+    // CSRF: a cross-site page can't add this header without a CORS preflight.
+    if headers.get("x-requested-with").and_then(|v| v.to_str().ok()) != Some("burrow") {
+        return Err(ApiError::forbidden("missing X-Requested-With"));
+    }
+    let ctype = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    if ctype.starts_with("application/x-www-form-urlencoded") || ctype.starts_with("multipart/form-data") {
+        return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "send the raw file, not a form"));
+    }
+    let scope = st.scope(&headers)?;
+    if !scope.can_manage {
+        return Err(ApiError::forbidden("not allowed"));
+    }
+    let name = sanitize_name(&q.name).ok_or_else(|| ApiError::bad("invalid file name"))?;
+    let dir_real = scope.to_real(&q.dir)?;
+    let max = st.max_upload;
+    let declared = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > max) {
+        return Err(too_large());
+    }
+
+    let st2 = st.clone();
+    let dr = dir_real.clone();
+    let dir_abs = blocking(move || {
+        let abs = resolve(&st2.root, &dr)?;
+        if !abs.is_dir() {
+            return Err(ApiError::not_found("folder not found"));
+        }
+        Ok(abs)
+    })
+    .await?;
+
+    // Stream the body into a hidden temp file in the target folder.
+    let tmp = dir_abs.join(format!(".upload-{}.tmp", auth::random_hex(8)));
+    let mut guard = TmpGuard(Some(tmp.clone()));
+    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).await?;
+    let mut body = body;
+    let mut size: u64 = 0;
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let frame = frame.map_err(|_| ApiError::bad("upload interrupted"))?;
+        if let Ok(data) = frame.into_data() {
+            size += data.len() as u64;
+            if size > max {
+                return Err(too_large());
+            }
+            file.write_all(&data).await?;
+        }
+    }
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+
+    // Pick a free name and rename into place.
+    let created = blocking(move || {
+        let _w = st.write_lock.lock().unwrap();
+        for n in 1..=1000 {
+            let cand = join(&dir_real, &numbered_file(&name, n));
+            let abs = resolve(&st.root, &cand)?;
+            if fs::symlink_metadata(&abs).is_ok() {
+                continue;
+            }
+            fs::rename(&tmp, &abs)?;
+            return Ok(cand);
+        }
+        Err(ApiError::conflict("exists"))
+    })
+    .await?;
+    guard.0 = None;
+    let name = basename(&created).to_string();
+    Ok(Json(json!({
+        "path": client_path(&scope, &created),
+        "mime": mime_for(&name),
+        "name": name,
+        "size": size,
+    })))
+}
+
+// ---------- plain-text files (.base, .txt, .csv, .json) ----------
+
+fn is_text_file(real: &str) -> bool {
+    TEXT_EXTS.contains(&ext_lower(real).as_str())
+}
+
+#[derive(Deserialize)]
+pub struct TextQuery {
+    path: String,
+}
+
+pub async fn get_text(State(st): St, headers: HeaderMap, Q(q): Q<TextQuery>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    let real = scope.file_real(&q.path)?;
+    if !is_text_file(&real) {
+        return Err(ApiError::bad("not a text file"));
+    }
+    let path = clean(&q.path)?;
+    let bytes = blocking(move || {
+        let abs = resolve(&st.root, &real)?;
+        let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
+        if !meta.is_file() {
+            return Err(ApiError::not_found("not found"));
+        }
+        if meta.len() > MAX_TEXT {
+            return Err(too_large());
+        }
+        Ok(fs::read(abs)?)
+    })
+    .await?;
+    let v = version(&bytes);
+    let content = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Ok(Json(json!({ "path": path, "content": content, "version": v })))
+}
+
+#[derive(Deserialize)]
+pub struct PutText {
+    path: String,
+    content: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+pub async fn put_text(State(st): St, headers: HeaderMap, J(b): J<PutText>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    // Page shares can edit only their note; their attachments are read-only.
+    if !scope.can_edit || scope.file {
+        return Err(ApiError::forbidden("read only"));
+    }
+    let real = scope.to_real(&b.path)?;
+    if !is_text_file(&real) {
+        return Err(ApiError::bad("not a text file"));
+    }
+    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref())).await?;
+    Ok(Json(json!({ "version": v })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mime_table() {
+        for (n, m) in [
+            ("a.png", "image/png"),
+            ("A.JPG", "image/jpeg"),
+            ("x/y.jpeg", "image/jpeg"),
+            ("i.svg", "image/svg+xml"),
+            ("d.pdf", "application/pdf"),
+            ("b.epub", "application/epub+zip"),
+            ("Books.base", "text/yaml"),
+            ("n.md", "text/markdown"),
+            ("v.mov", "video/quicktime"),
+            ("s.m4a", "audio/mp4"),
+            ("p.html", "application/octet-stream"),
+            ("noext", "application/octet-stream"),
+            ("dir.png/file", "application/octet-stream"),
+        ] {
+            assert_eq!(mime_for(n), m, "{n}");
+        }
+        assert!(is_inline("image/png") && is_inline("image/svg+xml") && is_inline("application/pdf"));
+        assert!(is_inline("text/plain"));
+        for m in ["text/markdown", "text/yaml", "application/json", "video/mp4", "application/octet-stream", "text/html"] {
+            assert!(!is_inline(m), "{m}");
+        }
+        assert_eq!(content_type("text/csv"), "text/csv; charset=utf-8");
+        assert_eq!(content_type("image/png"), "image/png");
+    }
+
+    #[test]
+    fn disposition_header() {
+        assert_eq!(disposition(true, "a b.png"), "inline; filename=\"a b.png\"; filename*=UTF-8''a%20b.png");
+        let d = disposition(false, "é\"x.pdf");
+        assert!(d.starts_with("attachment; filename=\"__x.pdf\"; filename*=UTF-8''%C3%A9%22x.pdf"), "{d}");
+        assert!(HeaderValue::from_str(&disposition(false, "日本\r\n.txt")).is_ok());
+    }
+
+    #[test]
+    fn ranges() {
+        use RangeReq::*;
+        assert_eq!(parse_range("bytes=0-99", 1000), Part(0, 99));
+        assert_eq!(parse_range("bytes=900-", 1000), Part(900, 999));
+        assert_eq!(parse_range("bytes=900-5000", 1000), Part(900, 999));
+        assert_eq!(parse_range("bytes=-100", 1000), Part(900, 999));
+        assert_eq!(parse_range("bytes=-5000", 1000), Part(0, 999));
+        assert_eq!(parse_range("bytes= 5 - 9 ", 1000), Part(5, 9));
+        assert_eq!(parse_range("bytes=1000-", 1000), Unsatisfiable);
+        assert_eq!(parse_range("bytes=-0", 1000), Unsatisfiable);
+        assert_eq!(parse_range("bytes=0-", 0), Unsatisfiable);
+        assert_eq!(parse_range("bytes=-1", 0), Unsatisfiable);
+        // Ignored: multi-range, bad units, malformed, reversed.
+        for h in ["bytes=0-1,5-9", "items=0-1", "bytes=abc", "bytes=5-1", "bytes=+1-2", "bytes=-", "bytes=1"] {
+            assert_eq!(parse_range(h, 1000), Full, "{h}");
+        }
+    }
+
+    #[test]
+    fn upload_names() {
+        assert_eq!(sanitize_name("pic.png").unwrap(), "pic.png");
+        assert_eq!(sanitize_name("../../etc/passwd").unwrap(), "_.._etc_passwd");
+        assert_eq!(sanitize_name("a/b\\c.png").unwrap(), "a_b_c.png");
+        assert_eq!(sanitize_name(".hidden.png").unwrap(), "hidden.png");
+        assert_eq!(sanitize_name("  ..x ").unwrap(), "x");
+        assert_eq!(sanitize_name("tab\there\n.md").unwrap(), "tab_here_.md");
+        assert_eq!(sanitize_name("Über café.jpg").unwrap(), "Über café.jpg");
+        for bad in ["", "...", " . ", "  "] {
+            assert!(sanitize_name(bad).is_none(), "{bad:?}");
+        }
+        assert_eq!(sanitize_name("/").unwrap(), "_");
+        let long = format!("{}.png", "é".repeat(300));
+        let s = sanitize_name(&long).unwrap();
+        assert!(s.len() <= 255 && s.ends_with(".png"), "{}", s.len());
+    }
+
+    #[test]
+    fn upload_numbering() {
+        assert_eq!(numbered_file("pic.png", 1), "pic.png");
+        assert_eq!(numbered_file("pic.png", 2), "pic 2.png");
+        assert_eq!(numbered_file("archive.tar.gz", 3), "archive.tar 3.gz");
+        assert_eq!(numbered_file("README", 2), "README 2");
+        let long = format!("{}.png", "a".repeat(251));
+        assert_eq!(long.len(), 255);
+        let n = numbered_file(&long, 12);
+        assert!(n.len() <= 255 && n.ends_with(" 12.png"));
+        assert!(clean(&n).is_ok());
+    }
+}

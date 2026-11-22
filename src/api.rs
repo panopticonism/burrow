@@ -24,11 +24,11 @@ fn ok() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
     tokio::task::spawn_blocking(f).await.map_err(|_| ApiError::internal())?
 }
 
-fn client_path(scope: &Scope, real: &str) -> String {
+pub(crate) fn client_path(scope: &Scope, real: &str) -> String {
     scope.to_client(real).unwrap_or_default()
 }
 
@@ -187,21 +187,28 @@ pub async fn share_unlock(State(st): St, headers: HeaderMap, J(b): J<PasswordBod
 
 // ---------- notes ----------
 
-pub async fn tree(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+pub struct TreeQuery {
+    #[serde(default)]
+    all: Option<String>,
+}
+
+pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
+    let all = q.all.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
     let nodes = blocking(move || {
         let abs = resolve(&st.root, &scope.base)?;
         if scope.file {
             if abs.is_file() {
                 let name = basename(&scope.base).to_string();
-                return Ok(vec![notes::Node { path: name.clone(), name, dir: false, children: None }]);
+                return Ok(vec![notes::Node::note(name.clone(), name, all)]);
             }
             return Ok(Vec::new());
         }
         if !abs.is_dir() {
             return Err(ApiError::not_found("not found"));
         }
-        Ok(notes::tree(&abs, "")?)
+        Ok(notes::tree(&abs, "", all)?)
     })
     .await?;
     Ok(Json(json!(nodes)))
@@ -220,7 +227,7 @@ fn note_real(scope: &Scope, client: &str) -> ApiResult<String> {
     Ok(real)
 }
 
-fn read_note(st: &AppState, real: &str) -> ApiResult<Vec<u8>> {
+pub(crate) fn read_note(st: &AppState, real: &str) -> ApiResult<Vec<u8>> {
     let abs = resolve(&st.root, real)?;
     if !abs.is_file() {
         return Err(ApiError::not_found("not found"));
@@ -259,30 +266,34 @@ pub async fn put_note(State(st): St, headers: HeaderMap, J(b): J<PutNote>) -> Ap
         return Err(ApiError::forbidden("read only"));
     }
     let real = note_real(&scope, &b.path)?;
-    let v = blocking(move || {
-        let _w = st.write_lock.lock().unwrap();
-        let abs = resolve(&st.root, &real)?;
-        if abs.is_dir() {
-            return Err(ApiError::bad("not a note"));
-        }
-        match &b.version {
-            Some(expected) => match fs::read(&abs) {
-                Ok(cur) if version(&cur) != *expected => return Err(ApiError::conflict("changed")),
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ApiError::conflict("deleted")),
-                Err(e) => return Err(e.into()),
-            },
-            None => {
-                if !abs.parent().is_some_and(|p| p.is_dir()) {
-                    return Err(ApiError::not_found("folder not found"));
-                }
+    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref())).await?;
+    Ok(Json(json!({ "version": v })))
+}
+
+/// Atomic write with optimistic concurrency (shared by notes and text files):
+/// `expected` = version the client last saw (409 "changed"/"deleted" on
+/// mismatch); `None` = unconditional write, creating the file if its folder exists.
+pub(crate) fn write_versioned(st: &AppState, real: &str, content: &str, expected: Option<&str>) -> ApiResult<String> {
+    let _w = st.write_lock.lock().unwrap();
+    let abs = resolve(&st.root, real)?;
+    if abs.is_dir() {
+        return Err(ApiError::bad("is a folder"));
+    }
+    match expected {
+        Some(expected) => match fs::read(&abs) {
+            Ok(cur) if version(&cur) != expected => return Err(ApiError::conflict("changed")),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ApiError::conflict("deleted")),
+            Err(e) => return Err(e.into()),
+        },
+        None => {
+            if !abs.parent().is_some_and(|p| p.is_dir()) {
+                return Err(ApiError::not_found("folder not found"));
             }
         }
-        notes::atomic_write(&abs, b.content.as_bytes())?;
-        Ok(version(b.content.as_bytes()))
-    })
-    .await?;
-    Ok(Json(json!({ "version": v })))
+    }
+    notes::atomic_write(&abs, content.as_bytes())?;
+    Ok(version(content.as_bytes()))
 }
 
 #[derive(Deserialize)]
@@ -361,34 +372,37 @@ pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> 
     }
     let from = scope.to_real(&b.from)?;
     let to = scope.to_real(&b.to)?;
-    blocking(move || {
-        let _w = st.write_lock.lock().unwrap();
-        let af = resolve(&st.root, &from)?;
-        let at = resolve(&st.root, &to)?;
-        let meta = fs::symlink_metadata(&af).map_err(|_| ApiError::not_found("not found"))?;
-        let (fl, tl) = (from.to_lowercase(), to.to_lowercase());
-        if meta.is_dir() {
-            if tl.starts_with(&format!("{fl}/")) {
-                return Err(ApiError::bad("cannot move a folder into itself"));
-            }
-        } else if !to.ends_with(".md") {
-            return Err(ApiError::bad("notes must end in .md"));
-        }
-        if from == to {
-            return Ok(());
-        }
-        if fs::symlink_metadata(&at).is_ok() && fl != tl {
-            return Err(ApiError::conflict("exists"));
-        }
-        if !at.parent().is_some_and(|p| p.is_dir()) {
-            return Err(ApiError::not_found("folder not found"));
-        }
-        fs::rename(&af, &at)?;
-        update_shares(&st, |v| shares::rewrite_moved(v, &from, &to))?;
-        Ok(())
-    })
-    .await?;
+    blocking(move || move_real(&st, &from, &to)).await?;
     Ok(ok())
+}
+
+/// Move/rename real path `from` → `to` (folders, notes and other files).
+/// Notes must keep a `.md` name; other files are moved with their name as given.
+pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<()> {
+    let _w = st.write_lock.lock().unwrap();
+    let af = resolve(&st.root, from)?;
+    let at = resolve(&st.root, to)?;
+    let meta = fs::symlink_metadata(&af).map_err(|_| ApiError::not_found("not found"))?;
+    let (fl, tl) = (from.to_lowercase(), to.to_lowercase());
+    if meta.is_dir() {
+        if tl.starts_with(&format!("{fl}/")) {
+            return Err(ApiError::bad("cannot move a folder into itself"));
+        }
+    } else if notes::is_md(from) && !notes::is_md(to) {
+        return Err(ApiError::bad("notes must end in .md"));
+    }
+    if from == to {
+        return Ok(());
+    }
+    if fs::symlink_metadata(&at).is_ok() && fl != tl {
+        return Err(ApiError::conflict("exists"));
+    }
+    if !at.parent().is_some_and(|p| p.is_dir()) {
+        return Err(ApiError::not_found("folder not found"));
+    }
+    fs::rename(&af, &at)?;
+    update_shares(st, |v| shares::rewrite_moved(v, from, to))?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -405,25 +419,27 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
         return Err(ApiError::forbidden("cannot delete the root"));
     }
     let real = scope.to_real(&b.path)?;
-    blocking(move || {
-        let _w = st.write_lock.lock().unwrap();
-        let abs = resolve(&st.root, &real)?;
-        fs::symlink_metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
-        fs::create_dir_all(&st.trash)?;
-        let stamp = auth::now();
-        let name = basename(&real);
-        let mut dest = st.trash.join(format!("{stamp}-{name}"));
-        let mut n = 2;
-        while fs::symlink_metadata(&dest).is_ok() {
-            dest = st.trash.join(format!("{stamp}-{n}-{name}"));
-            n += 1;
-        }
-        fs::rename(&abs, &dest)?;
-        update_shares(&st, |v| shares::drop_under(v, &real))?;
-        Ok(())
-    })
-    .await?;
+    blocking(move || delete_real(&st, &real).map(drop)).await?;
     Ok(ok())
+}
+
+/// Move real path (any file or folder) into the trash; returns its trash path.
+pub(crate) fn delete_real(st: &AppState, real: &str) -> ApiResult<std::path::PathBuf> {
+    let _w = st.write_lock.lock().unwrap();
+    let abs = resolve(&st.root, real)?;
+    fs::symlink_metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
+    fs::create_dir_all(&st.trash)?;
+    let stamp = auth::now();
+    let name = basename(real);
+    let mut dest = st.trash.join(format!("{stamp}-{name}"));
+    let mut n = 2;
+    while fs::symlink_metadata(&dest).is_ok() {
+        dest = st.trash.join(format!("{stamp}-{n}-{name}"));
+        n += 1;
+    }
+    fs::rename(&abs, &dest)?;
+    update_shares(st, |v| shares::drop_under(v, real))?;
+    Ok(dest)
 }
 
 #[derive(Deserialize)]
@@ -451,4 +467,69 @@ pub async fn search(State(st): St, headers: HeaderMap, Q(q): Q<SearchQuery>) -> 
     })
     .await?;
     Ok(Json(json!(hits)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vault(tag: &str) -> (std::path::PathBuf, AppState) {
+        let d = std::env::temp_dir().join(format!("burrow-api-{tag}-{}", auth::random_hex(6)));
+        fs::create_dir_all(d.join("A/img")).unwrap();
+        fs::create_dir_all(d.join("B")).unwrap();
+        let d = d.canonicalize().unwrap();
+        fs::write(d.join("A/note.md"), "# n").unwrap();
+        fs::write(d.join("A/img/pic.png"), b"\x89PNG").unwrap();
+        fs::write(d.join("A/Books.base"), "views: []").unwrap();
+        let st = crate::test_state(&d);
+        (d, st)
+    }
+
+    #[test]
+    fn move_non_md_files() {
+        let (d, st) = vault("mv");
+        // A png keeps its own name/extension; no forced .md.
+        move_real(&st, "A/img/pic.png", "B/pic.png").unwrap();
+        assert!(d.join("B/pic.png").is_file() && !d.join("A/img/pic.png").exists());
+        move_real(&st, "B/pic.png", "B/renamed.jpeg").unwrap();
+        assert!(d.join("B/renamed.jpeg").is_file());
+        move_real(&st, "A/Books.base", "B/Books.base").unwrap();
+        // Notes still have to stay notes.
+        assert_eq!(move_real(&st, "A/note.md", "A/note.txt").unwrap_err().status, 400);
+        // Collisions are refused.
+        fs::write(d.join("B/x.png"), "x").unwrap();
+        assert_eq!(move_real(&st, "B/renamed.jpeg", "B/x.png").unwrap_err().status, 409);
+        // Folders containing attachments move as a whole.
+        move_real(&st, "B", "A/B").unwrap();
+        assert!(d.join("A/B/renamed.jpeg").is_file() && d.join("A/B/Books.base").is_file());
+        assert_eq!(move_real(&st, "A", "A/B/A").unwrap_err().status, 400);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn delete_files_and_folders_to_trash() {
+        let (d, st) = vault("rm");
+        let t = delete_real(&st, "A/img/pic.png").unwrap();
+        assert!(!d.join("A/img/pic.png").exists());
+        assert!(t.starts_with(&st.trash) && fs::read(&t).unwrap() == b"\x89PNG");
+        fs::write(d.join("A/img/again.png"), "x").unwrap();
+        let t = delete_real(&st, "A").unwrap();
+        assert!(!d.join("A").exists());
+        assert!(t.join("img/again.png").is_file() && t.join("Books.base").is_file());
+        assert_eq!(delete_real(&st, "A/missing.png").unwrap_err().status, 404);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn versioned_text_writes() {
+        let (d, st) = vault("txt");
+        let v0 = version(b"views: []");
+        let v1 = write_versioned(&st, "A/Books.base", "views: [1]", Some(&v0)).unwrap();
+        assert_eq!(fs::read_to_string(d.join("A/Books.base")).unwrap(), "views: [1]");
+        assert_eq!(write_versioned(&st, "A/Books.base", "x", Some(&v0)).unwrap_err().msg, "changed");
+        assert_eq!(write_versioned(&st, "A/gone.csv", "x", Some(&v1)).unwrap_err().msg, "deleted");
+        write_versioned(&st, "A/new.csv", "a,b", None).unwrap();
+        assert_eq!(write_versioned(&st, "Z/new.csv", "a,b", None).unwrap_err().status, 404);
+        let _ = fs::remove_dir_all(&d);
+    }
 }

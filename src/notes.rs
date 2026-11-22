@@ -106,11 +106,32 @@ pub struct Node {
     pub name: String,
     pub path: String,
     pub dir: bool,
+    /// `all=1` mode only: "note" or "file".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    /// `all=1` mode only, non-markdown files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<Node>>,
 }
 
-fn visible_entries(dir: &Path) -> io::Result<Vec<(String, bool, PathBuf)>> {
+impl Node {
+    /// Leaf node for a note (`all` adds `kind:"note"`).
+    pub fn note(name: String, path: String, all: bool) -> Self {
+        Self { name, path, dir: false, kind: all.then_some("note"), size: None, mime: None, children: None }
+    }
+}
+
+pub fn is_md(name: &str) -> bool {
+    name.ends_with(".md")
+}
+
+/// Visible entries of `dir`: (name, is_dir, path, size). Skips dotfiles and
+/// symlinks; non-markdown files are included only when `all` is set.
+fn visible_entries(dir: &Path, all: bool) -> io::Result<Vec<(String, bool, PathBuf, u64)>> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
@@ -123,30 +144,40 @@ fn visible_entries(dir: &Path) -> io::Result<Vec<(String, bool, PathBuf)>> {
             continue;
         }
         if ft.is_dir() {
-            out.push((name, true, entry.path()));
-        } else if ft.is_file() && name.ends_with(".md") {
-            out.push((name, false, entry.path()));
+            out.push((name, true, entry.path(), 0));
+        } else if ft.is_file() && (all || is_md(&name)) {
+            let size = if all { entry.metadata().map(|m| m.len()).unwrap_or(0) } else { 0 };
+            out.push((name, false, entry.path(), size));
         }
     }
     out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())).then_with(|| a.0.cmp(&b.0)));
     Ok(out)
 }
 
-/// Directory tree; `prefix` is the client path of `dir`.
-pub fn tree(dir: &Path, prefix: &str) -> io::Result<Vec<Node>> {
+/// Directory tree; `prefix` is the client path of `dir`. With `all`, non-markdown
+/// files are listed too (`kind:"file"`, `size`, `mime`) and notes get `kind:"note"`.
+pub fn tree(dir: &Path, prefix: &str, all: bool) -> io::Result<Vec<Node>> {
     let mut nodes = Vec::new();
-    for (name, is_dir, path) in visible_entries(dir)? {
+    for (name, is_dir, path, size) in visible_entries(dir, all)? {
         let p = join(prefix, &name);
-        let children = if is_dir { Some(tree(&path, &p).unwrap_or_default()) } else { None };
-        nodes.push(Node { name, path: p, dir: is_dir, children });
+        let node = if is_dir {
+            let children = Some(tree(&path, &p, all).unwrap_or_default());
+            Node { name, path: p, dir: true, kind: None, size: None, mime: None, children }
+        } else if is_md(&name) {
+            Node::note(name, p, all)
+        } else {
+            let mime = crate::files::mime_for(&name);
+            Node { name, path: p, dir: false, kind: Some("file"), size: Some(size), mime: Some(mime), children: None }
+        };
+        nodes.push(node);
     }
     Ok(nodes)
 }
 
 /// All visible `.md` files under `dir` as (client path, absolute path), in tree order.
 pub fn md_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
-    let Ok(entries) = visible_entries(dir) else { return };
-    for (name, is_dir, path) in entries {
+    let Ok(entries) = visible_entries(dir, false) else { return };
+    for (name, is_dir, path, _) in entries {
         let p = join(prefix, &name);
         if is_dir {
             md_files(&path, &p, out);
@@ -338,7 +369,7 @@ mod tests {
         fs::write(root.join("skip.txt"), "x").unwrap();
         fs::write(root.join(".hidden.md"), "x").unwrap();
         fs::write(root.join("b dir/find.md"), "content").unwrap();
-        let t = tree(&root, "").unwrap();
+        let t = tree(&root, "", false).unwrap();
         let names: Vec<_> = t.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["b dir", "apple.md", "Zed.md"]);
         assert_eq!(t[0].children.as_ref().unwrap()[0].path, "b dir/find.md");
@@ -349,6 +380,15 @@ mod tests {
         assert_eq!(hits[0].path, "b dir/find.md"); // filename match first
         assert_eq!(hits[1].path, "apple.md");
         assert_eq!(hits[1].snippet, "find me here");
+        // all=1 lists attachments; notes get kind "note"; dotfiles stay hidden.
+        let t = tree(&root, "", true).unwrap();
+        let names: Vec<_> = t.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["b dir", "apple.md", "skip.txt", "Zed.md"]);
+        assert_eq!(t[1].kind, Some("note"));
+        assert_eq!((t[2].kind, t[2].size, t[2].mime), (Some("file"), Some(1), Some("text/plain")));
+        assert_eq!(t[0].kind, None);
+        let plain = serde_json::to_string(&tree(&root, "", false).unwrap()).unwrap();
+        assert!(!plain.contains("kind") && !plain.contains("size") && !plain.contains("mime"));
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -168,6 +168,20 @@ impl AppState {
         }
         if self.is_owner(h) { Ok(Scope::owner()) } else { Err(ApiError::unauthorized("login")) }
     }
+
+    /// Like `scope`, but also accepts a share token from the query string
+    /// (`?s=`, for `<img src>` which cannot send headers). The header wins.
+    pub fn scope_with_token(&self, h: &HeaderMap, token: Option<&str>) -> ApiResult<Scope> {
+        let token = token.map(str::trim).filter(|t| !t.is_empty());
+        let (Some(token), false) = (token, h.contains_key(SHARE_HEADER)) else {
+            return self.scope(h);
+        };
+        let share = self.find_share(token).ok_or_else(|| ApiError::not_found("share not found"))?;
+        if !self.share_unlocked(h, &share) {
+            return Err(ApiError::unauthorized("password"));
+        }
+        Ok(Scope::for_share(&share))
+    }
 }
 
 #[cfg(test)]

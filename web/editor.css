@@ -1,4 +1,9 @@
 /* burrow editor — uses shell tokens: --bg --fg --muted --border --accent --hover --code-bg --radius */
+/* callout hues (GitHub alert semantics) */
+:root { --co-note: #0969da; --co-tip: #1a7f37; --co-important: #8250df; --co-warning: #8a5d00; --co-caution: #c9222c; }
+@media (prefers-color-scheme: dark) {
+  :root { --co-note: #58a0f8; --co-tip: #4cc260; --co-important: #b08af8; --co-warning: #d9a33a; --co-caution: #f8645c; }
+}
 .bw-editor { font-size: 16px; line-height: 1.6; color: var(--fg); padding-bottom: 30vh; cursor: text; outline: none; caret-color: var(--fg); }
 .bw-editor:focus, .bw-editor:focus-visible { outline: none; }
 .bw-editor ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
@@ -7,7 +12,7 @@
 .bw-b[hidden] { display: none; }
 .bw-t { position: relative; flex: 1; min-width: 0; min-height: 1.6em; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* placeholders: empty text holds a <br>; the hint floats so the caret stays at the start */
-.bw-cur > .bw-t.bw-empty::before, .bw-blank .bw-t.bw-empty::before,
+.bw-cur > .bw-t.bw-empty::before, .bw-blank .bw-t.bw-empty::before, .bw-cur.bw-callout .bw-t.bw-empty::before,
 .bw-h1 > .bw-t.bw-empty::before, .bw-h2 > .bw-t.bw-empty::before, .bw-h3 > .bw-t.bw-empty::before {
   content: attr(data-ph); position: absolute; color: var(--muted); opacity: .7; pointer-events: none; user-select: none; }
 .bw-ro .bw-t.bw-empty::before { content: none; }
@@ -42,6 +47,37 @@
 /* quote */
 .bw-quote .bw-t { border-left: 3px solid var(--fg); padding: 0 0 0 .9em; }
 
+/* callout */
+:where(.bw-callout, .slash-icon)[data-kind] {
+  --co-bg: color-mix(in srgb, var(--co-fg) 7%, var(--bg)); --co-border: color-mix(in srgb, var(--co-fg) 26%, var(--bg)); }
+:where(.bw-callout, .slash-icon)[data-kind="note"] { --co-fg: var(--co-note); }
+:where(.bw-callout, .slash-icon)[data-kind="tip"] { --co-fg: var(--co-tip); }
+:where(.bw-callout, .slash-icon)[data-kind="important"] { --co-fg: var(--co-important); }
+:where(.bw-callout, .slash-icon)[data-kind="warning"] { --co-fg: var(--co-warning); }
+:where(.bw-callout, .slash-icon)[data-kind="caution"] { --co-fg: var(--co-caution); }
+.bw-callout { margin: 6px 0; }
+.bw-co { flex: 1; min-width: 0; box-sizing: border-box; background: var(--co-bg); border: 1px solid var(--co-border); border-radius: 8px; padding: 8px 14px 10px; }
+.bw-co-head { display: flex; align-items: center; gap: 6px; min-height: 26px; margin: 0 0 2px -5px; color: var(--co-fg);
+  font-size: 14px; font-weight: 600; line-height: 1.4; }
+.bw-co-icon, .bw-co-fold { flex: none; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px;
+  background: none; color: inherit; font: inherit; }
+button.bw-co-icon, .bw-co-fold { cursor: pointer; transition: background-color .12s; }
+button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:hover { background: color-mix(in srgb, var(--co-fg) 13%, transparent); }
+.bw-co-icon:focus-visible, .bw-co-fold:focus-visible { outline: 2px solid var(--co-fg); outline-offset: 1px; }
+.bw-co-title { position: relative; flex: 1; min-width: 0; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
+.bw-ro .bw-co-title { cursor: auto; }
+.bw-co-title.bw-empty::before { content: attr(data-ph); position: absolute; left: 0; pointer-events: none; user-select: none; }
+.bw-co-title.bw-empty:focus::before { opacity: .5; }
+.bw-co-title code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: color-mix(in srgb, var(--co-fg) 10%, transparent);
+  padding: .1em .3em; border-radius: 4px; }
+.bw-co-fold svg { transition: transform .15s cubic-bezier(.16, 1, .3, 1); }
+.bw-co-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+.bw-co > .bw-t { min-height: 1.6em; }
+.bw-folded .bw-co { padding-bottom: 8px; }
+.bw-folded .bw-co-head { margin-bottom: 0; }
+.bw-folded .bw-co > .bw-t { display: none; }
+.bw-callout .bw-t code { background: color-mix(in srgb, var(--co-fg) 9%, var(--code-bg)); }
+
 /* hr */
 .bw-hr { padding-top: 10px; padding-bottom: 10px; border-radius: var(--radius); outline: none; }
 .bw-hr hr { flex: 1; border: 0; border-top: 1px solid var(--border); margin: 0; }
@@ -53,7 +89,6 @@
 /* inline */
 .bw-t code, .bw-cell code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85em;
   background: var(--code-bg); padding: .15em .35em; border-radius: 4px; }
-.bw-editor a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; }
 .bw-editor img { max-width: 100%; vertical-align: middle; }
 .bw-t strong, .bw-cell strong { font-weight: 650; }
 
@@ -90,6 +125,11 @@
 .bw-table:hover .bw-table-ctl, .bw-table:focus-within .bw-table-ctl { opacity: 1; }
 .bw-tbtn { font: inherit; font-size: 12px; color: var(--muted); background: none; border: 1px solid var(--border); border-radius: var(--radius); padding: 1px 8px; cursor: pointer; }
 .bw-tbtn:hover { background: var(--hover); color: var(--fg); }
+.bw-tbtn-wide { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; }
+.bw-tbtn-wide svg { flex: none; }
+.bw-wide .bw-table-wrap { width: 100%; }
+.bw-wide table { width: 100%; }
+.bw-wide .bw-cell { overflow-wrap: break-word; }
 
 @media (hover: none) { .bw-table-ctl { opacity: 1; } }
 @media (max-width: 760px) { .bw-b { padding-left: calc(var(--indent, 0) * 1.2em + 2px); } }

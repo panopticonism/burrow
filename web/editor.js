@@ -3,12 +3,13 @@
 // islands. Native editing is only allowed inside one block's text; anything
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
-import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, LIST, TEXT } from './md.js'
-import { attachSlashMenu } from './slash.js'
+import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT } from './md.js'
+import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
+import { attachLinks } from './links.js'
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
-  ul: 'List', ol: 'List', todo: 'To-do', quote: 'Quote', toggle: 'Toggle',
+  ul: 'List', ol: 'List', todo: 'To-do', quote: 'Quote', toggle: 'Toggle', callout: 'Callout text',
 }
 const SHORT = { '#': 'h1', '##': 'h2', '###': 'h3', '-': 'ul', '*': 'ul', '1.': 'ol', '[]': 'todo', '[ ]': 'todo', '[x]': 'todo', '>': 'toggle', '"': 'quote', '“': 'quote' }
 const HIST_MAX = 200
@@ -86,6 +87,28 @@ function cutInline(md, from, to) {
   const d = tmpDiv(htmlNoTrail(md))
   rangeIn(d, from, to).deleteContents()
   return htmlToInline(d)
+}
+// a callout's default label: its kind as written, capitalised (NOTE -> Note, bug -> Bug)
+const coLabel = b => { const r = b.kindRaw || b.kind || 'note'; return r[0].toUpperCase() + r.slice(1).toLowerCase() }
+// a new kind written in the case style of the old one (note -> tip, NOTE -> TIP, Note -> Tip)
+function restyle(raw, k) {
+  if (raw && raw === raw.toLowerCase()) return k
+  if (raw && raw !== raw.toUpperCase() && raw === raw[0].toUpperCase() + raw.slice(1).toLowerCase()) return k[0].toUpperCase() + k.slice(1)
+  return k.toUpperCase()
+}
+const toPara = b => { b.type = 'p'; for (const k of ['kind', 'kindRaw', 'title', 'fold']) delete b[k] }
+const CHEV = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>'
+const WIDE_ICON = {
+  on: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4v12M17.5 4v12M5.5 10h9M8 7.5L5.5 10 8 12.5M12 7.5l2.5 2.5-2.5 2.5"/></svg>',
+  off: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4v12M2.5 10h4.5M5 7.5L7.5 10 5 12.5M17.5 10H13M15 7.5L12.5 10l2.5 2.5"/></svg>',
+}
+// climb out of elements a DOM point sits at the very end of (so new content lands after a link, not in it)
+function edgeOut(node, off, el) {
+  while (node !== el && off === (node.nodeType === 3 ? node.nodeValue.length : node.childNodes.length)) {
+    off = [...node.parentNode.childNodes].indexOf(node) + 1
+    node = node.parentNode
+  }
+  return [node, off]
 }
 const collapsed = () => { const s = sel(); return !s.rangeCount || s.getRangeAt(0).collapsed }
 const fillText = (t, md) => { t.innerHTML = inlineToHtml(md) || '<br>'; markEmpty(t) }
@@ -167,7 +190,8 @@ function renderMermaid(src, theme) {
 }
 
 export class Editor {
-  constructor(rootEl, { readOnly = false, onChange = () => {} } = {}) {
+  constructor(rootEl, opts = {}) {
+    const { readOnly = false, onChange = () => {} } = opts
     this.root = rootEl
     this.ro = !!readOnly
     this.onChange = onChange
@@ -177,6 +201,7 @@ export class Editor {
     this.mtok = new Map()
     this.timers = new Map()
     this.lastCell = null
+    this.coOpen = new Map() // read-only: local fold state of callouts
     this.undoStack = []
     this.redoStack = []
     this.pending = null // snapshot taken before a change, committed on changed()
@@ -191,12 +216,15 @@ export class Editor {
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', this.onscheme)
     this.render()
     this.slash = attachSlashMenu(this)
+    this.links = attachLinks(this, opts.links || {})
   }
 
   // ---------------------------------------------------------- public API
   load(markdown) {
     this.blocks = parse(markdown)
     if (!this.blocks.length) this.blocks.push(mk('p'))
+    this.coOpen.clear()
+    this.kmenu?.()
     this.clearHistory()
     this.render()
   }
@@ -209,6 +237,8 @@ export class Editor {
   }
   destroy() {
     this.slash?.destroy()
+    this.links?.destroy?.()
+    this.kmenu?.()
     document.removeEventListener('selectionchange', this.onsel)
     matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', this.onscheme)
   }
@@ -259,6 +289,13 @@ export class Editor {
     if (type === 'toggle' && props.open == null) nb.open = b.type === 'toggle' ? b.open : true
     if (type === 'todo' && props.checked == null) nb.checked = b.type === 'todo' ? b.checked : false
     if (type === 'code' && props.lang == null) nb.lang = b.type === 'code' ? b.lang : ''
+    if (type === 'callout') {
+      const was = b.type === 'callout', k = calloutKind(props.kind ?? (was ? b.kind : 'note'))
+      nb.kind = k
+      nb.kindRaw = props.kindRaw ?? (was ? (k === b.kind ? b.kindRaw : restyle(b.kindRaw, k)) : k.toUpperCase())
+      nb.title = props.title ?? (was ? b.title : '')
+      nb.fold = props.fold ?? (was ? b.fold : '')
+    }
     if (type === 'table') {
       nb.rows = (props.rows || nb.rows).map(r => [...r])
       nb.align = props.align ? [...props.align] : Array(Math.max(1, ...nb.rows.map(r => r.length))).fill(null)
@@ -288,6 +325,159 @@ export class Editor {
     this.focus(nb.id, type === 'table' ? { r: 0, c: 0 } : 'start')
     this.changed()
     return nb.id
+  }
+
+  // change a callout's style; the kind is written in the case style it had
+  setCalloutKind(id, kind) {
+    const b = this.get(id)
+    if (!b || b.type !== 'callout' || this.ro) return
+    const k = calloutKind(kind), raw = restyle(b.kindRaw, k)
+    if (k === b.kind && raw.toLowerCase() === b.kindRaw.toLowerCase()) return
+    this.record()
+    const st = this.selState()
+    Object.assign(b, { kind: k, kindRaw: raw })
+    this.render()
+    this.restoreSel(st)
+    this.changed()
+  }
+  calloutOpen(b) {
+    if (b.fold !== '+' && b.fold !== '-') return true
+    return this.ro ? this.coOpen.get(b.id) ?? b.fold === '+' : b.fold === '+'
+  }
+  // fold or unfold a foldable callout: recorded in edit mode, local in read-only mode
+  toggleCallout(b) {
+    if (this.ro) { this.coOpen.set(b.id, !this.calloutOpen(b)); return this.render() }
+    const st = this.selState()
+    this.record()
+    b.fold = b.fold === '-' ? '+' : '-'
+    this.render()
+    const inBody = st?.k === 'text' && (st.a.id === b.id || st.f.id === b.id)
+    if (inBody && b.fold === '-') this.focusTitle(b.id); else this.restoreSel(st)
+    this.changed()
+  }
+  focusTitle(id, at = 'end') {
+    const t = this.els.get(id)?.querySelector('.bw-co-title')
+    if (!t || this.ro) return
+    t.focus({ preventScroll: true })
+    setCaret(t, at === 'end' ? plainLen(t) : 0)
+  }
+  openKinds(b, anchor) {
+    this.kmenu?.()
+    this.slash?.close()
+    anchor.setAttribute('aria-expanded', 'true')
+    const close = openKindMenu(anchor, b.kind, k => this.setCalloutKind(b.id, k))
+    this.kmenu = () => { this.kmenu = null; anchor.setAttribute('aria-expanded', 'false'); close() }
+  }
+
+  // ---------------------------------------------------------- links API
+  // Tokens are plain objects: {id, s, e} for a text block, {id, r, c, s, e} for a
+  // table cell (s/e are plain-text offsets, s <= e).
+  saveRange() {
+    const s = sel()
+    if (!s.rangeCount) return null
+    const r = s.getRangeAt(0), a = document.activeElement
+    if (a?.classList?.contains('bw-cell') && this.root.contains(a) && a.contains(r.startContainer)) {
+      const w = a.closest('.bw-b'), end = a.contains(r.endContainer) ? offsetIn(a, r.endContainer, r.endOffset) : plainLen(a)
+      return { id: w.dataset.id, r: +a.dataset.r, c: +a.dataset.c, s: offsetIn(a, r.startContainer, r.startOffset), e: end }
+    }
+    if (!this.root.contains(r.startContainer) || elOf(r.startContainer).closest('.bw-co-title, .bw-cell')) return null
+    const R = this.selRange()
+    if (!R || R.s.off == null) return null
+    const e = R.cross ? plainLen(this.textEl(R.s.i)) : R.e.off
+    return { id: this.blocks[R.s.i].id, s: R.s.off, e: Math.max(R.s.off, e) }
+  }
+  linkHost(tok) {
+    const el = tok && this.els.get(tok.id), b = tok && this.get(tok.id)
+    if (!el || !b) return null
+    if (tok.r != null) return b.type === 'table' ? el.querySelector(`.bw-cell[data-r="${+tok.r}"][data-c="${+tok.c}"]`) : null
+    return TEXT.has(b.type) ? el.querySelector('.bw-t') : null
+  }
+  restoreRange(tok) {
+    const el = this.linkHost(tok)
+    if (!el) return false
+    if (!this.ro) {
+      if (el.classList.contains('bw-cell')) el.focus({ preventScroll: true })
+      else if (document.activeElement !== this.root) this.root.focus({ preventScroll: true })
+    }
+    const len = plainLen(el), [n, p] = posAt(el, Math.min(tok.s, len)), [n2, p2] = posAt(el, Math.min(Math.max(tok.s, tok.e), len))
+    sel().setBaseAndExtent(n, p, n2, p2)
+    return true
+  }
+  // the <a> a plain range [s, e] of el is in or on (collapsed: touching it counts)
+  findLink(el, s, e) {
+    const L = [...el.querySelectorAll('a[href]')].map(a => ({ a, s: offsetIn(el, a, 0), e: offsetIn(el, a, a.childNodes.length) }))
+    if (s === e) return (L.find(x => x.s < s && s <= x.e) || L.find(x => x.s <= s && s <= x.e))?.a || null
+    return L.find(x => x.s < e && s < x.e)?.a || null
+  }
+  linkAtRange(tok) {
+    const el = this.linkHost(tok)
+    if (!el) return null
+    const len = plainLen(el), s = Math.min(tok.s, len), a = this.findLink(el, s, Math.min(Math.max(s, tok.e), len))
+    return a ? { href: a.getAttribute('href'), text: a.textContent } : null
+  }
+  applyLink(tok, href, text) {
+    const el = !this.ro && this.linkHost(tok)
+    href = String(href ?? '').trim()
+    if (!el || !sanitizeHref(href)) return false
+    this.record()
+    const len = plainLen(el), s = Math.min(tok.s, len), e = Math.min(Math.max(s, tok.e), len)
+    let a = s === e ? this.findLink(el, s, s) : null
+    if (a) {
+      a.setAttribute('href', href)
+      if (text) a.textContent = text
+    } else {
+      const r = document.createRange()
+      r.setStart(...edgeOut(...posAt(el, s), el))
+      r.setEnd(...(s === e ? [r.startContainer, r.startOffset] : posAt(el, e)))
+      a = document.createElement('a')
+      a.setAttribute('href', href)
+      if (s === e || text) { if (s !== e) r.deleteContents(); a.textContent = text || href } else {
+        const frag = r.extractContents()
+        for (const x of frag.querySelectorAll('a')) x.replaceWith(...x.childNodes)
+        a.append(frag)
+      }
+      r.insertNode(a)
+    }
+    const end = offsetIn(el, a.parentNode, [...a.parentNode.childNodes].indexOf(a) + 1)
+    this.commitHost(el, end)
+    return true
+  }
+  // write a text block's or cell's DOM back to the model, re-render it, caret at plain offset `at`
+  commitHost(el, at) {
+    const b = this.get(el.closest('.bw-b').dataset.id)
+    if (el.classList.contains('bw-cell')) {
+      const v = b.rows[+el.dataset.r][+el.dataset.c] = htmlToInline(el).replace(/\n/g, ' ')
+      el.innerHTML = inlineToHtml(v)
+      el.focus({ preventScroll: true })
+    } else {
+      b.text = htmlToInline(el)
+      fillText(el, b.text)
+      if (document.activeElement !== this.root) this.root.focus({ preventScroll: true })
+    }
+    if (at != null) { const [n, p] = edgeOut(...posAt(el, at), el); sel().setBaseAndExtent(n, p, n, p) }
+    this.changed()
+  }
+  linkOwner(aEl) {
+    const host = aEl?.closest?.('.bw-t, .bw-cell')
+    return !this.ro && host && this.root.contains(host) && aEl.matches('a') ? host : null
+  }
+  unlink(aEl) {
+    const host = this.linkOwner(aEl)
+    if (!host) return false
+    this.record()
+    aEl.replaceWith(...aEl.childNodes)
+    host.normalize()
+    this.sync(host)
+    return true
+  }
+  setLinkHref(aEl, href) {
+    const host = this.linkOwner(aEl)
+    href = String(href ?? '').trim()
+    if (!host || !sanitizeHref(href)) return false
+    this.record()
+    aEl.setAttribute('href', href)
+    this.sync(host)
+    return true
   }
 
   // ------------------------------------------------------------- history
@@ -339,6 +529,7 @@ export class Editor {
     to.push(this.snap())
     this.blocks = cloneBlocks(st.blocks)
     this.slash?.close()
+    this.kmenu?.()
     this.render()
     this.restoreSel(st.sel)
     this.onChange()
@@ -390,7 +581,7 @@ export class Editor {
       const p = this.prevVisible(e.i)
       if (p >= a.i) e = TEXT.has(this.blocks[p].type) ? { i: p, off: plainLen(this.textEl(p)) } : { i: p, off: null, side: true }
     }
-    const host = n => elOf(n).closest('.bw-t, .bw-cell')
+    const host = n => elOf(n).closest('.bw-t, .bw-cell, .bw-co-title')
     const hs = host(r.startContainer)
     return { s: a, e, collapsed: r.collapsed, cross: a.i !== e.i, native: !!hs && hs === host(r.endContainer) }
   }
@@ -409,6 +600,7 @@ export class Editor {
       if (!id) return null
       if (a.matches('textarea, input')) return { id, k: a.classList.contains('bw-lang') ? 'lang' : 'ta', s: a.selectionStart, e: a.selectionEnd }
       if (a.classList.contains('bw-cell')) return { id, k: 'cell', r: +a.dataset.r, c: +a.dataset.c, s: caretOffset(a), e: caretOffset(a, true) }
+      if (a.classList.contains('bw-co-title')) return { id, k: 'title', s: caretOffset(a), e: caretOffset(a, true) }
       return { id, k: 'el' }
     }
     const s = sel()
@@ -442,6 +634,14 @@ export class Editor {
       if (cell) {
         cell.focus()
         const len = plainLen(cell), [n, p] = posAt(cell, Math.min(st.s, len)), [n2, p2] = posAt(cell, Math.min(st.e, len))
+        sel().setBaseAndExtent(n, p, n2, p2)
+        return
+      }
+    } else if (st?.k === 'title') {
+      const t = el?.querySelector('.bw-co-title')
+      if (t) {
+        t.focus()
+        const len = plainLen(t), [n, p] = posAt(t, Math.min(st.s, len)), [n2, p2] = posAt(t, Math.min(st.e, len))
         sel().setBaseAndExtent(n, p, n2, p2)
         return
       }
@@ -524,6 +724,7 @@ export class Editor {
   // ----------------------------------------------------------- rendering
   render(focus) {
     const { root, ro } = this
+    this.kmenu?.()
     root.textContent = ''
     this.els.clear()
     this.curW = null
@@ -557,6 +758,7 @@ export class Editor {
     const ro = this.ro, w = h('div', 'bw-b bw-' + b.type)
     w.dataset.id = b.id
     w.style.setProperty('--indent', b.indent)
+    if (b.type === 'callout') return this.renderCallout(w, b)
     if (TEXT.has(b.type)) {
       let g = null
       if (b.type === 'ul') { w.dataset.d = b.indent % 3; g = h('span', 'bw-mark bw-bullet') }
@@ -590,6 +792,49 @@ export class Editor {
     if (b.type === 'code') this.renderCode(w, b)
     else if (b.type === 'table') this.renderTable(w, b)
     else if (b.type === 'hr') { if (!ro) w.tabIndex = 0; w.append(h('hr')) }
+    return w
+  }
+
+  renderCallout(w, b) {
+    const ro = this.ro, kind = calloutKind(b.kind), open = this.calloutOpen(b)
+    w.dataset.kind = kind
+    w.classList.toggle('bw-folded', !open)
+    const box = h('div', 'bw-co'), head = h('div', 'bw-co-head')
+    head.contentEditable = 'false'
+    const icon = h(ro ? 'span' : 'button', 'bw-co-icon')
+    icon.innerHTML = CALLOUTS[kind].icon
+    if (!ro) {
+      icon.type = 'button'
+      icon.tabIndex = -1
+      icon.title = 'Change callout type'
+      icon.setAttribute('aria-label', CALLOUTS[kind].label + ' callout. Change type')
+      icon.setAttribute('aria-haspopup', 'listbox')
+      icon.setAttribute('aria-expanded', 'false')
+    }
+    const title = h('span', 'bw-co-title')
+    if (ro) { if (b.title) title.innerHTML = inlineToHtml(b.title); else title.textContent = coLabel(b) } else {
+      title.innerHTML = inlineToHtml(b.title)
+      title.dataset.ph = coLabel(b)
+      title.contentEditable = 'true'
+      title.spellcheck = true
+      title.setAttribute('aria-label', 'Callout title')
+      markEmpty(title)
+    }
+    head.append(icon, title)
+    if (b.fold === '+' || b.fold === '-') {
+      const f = h('button', 'bw-co-fold')
+      f.type = 'button'
+      if (!ro) f.tabIndex = -1
+      f.innerHTML = CHEV
+      f.setAttribute('aria-expanded', String(open))
+      f.setAttribute('aria-label', open ? 'Collapse' : 'Expand')
+      head.append(f)
+    }
+    const t = h('div', 'bw-t')
+    fillText(t, b.text)
+    t.dataset.ph = PH.callout
+    box.append(head, t)
+    w.append(box)
     return w
   }
 
@@ -635,6 +880,7 @@ export class Editor {
     })
     wrap.append(t)
     w.append(wrap)
+    w.classList.toggle('bw-wide', !!b.wide)
     if (!this.ro) {
       const ctl = h('div', 'bw-table-ctl')
       for (const [label, act] of [['+ Row', 'addRow'], ['+ Column', 'addCol'], ['− Row', 'delRow'], ['− Column', 'delCol']]) {
@@ -644,6 +890,14 @@ export class Editor {
         btn.dataset.act = act
         ctl.append(btn)
       }
+      const wb = h('button', 'bw-tbtn bw-tbtn-wide')
+      wb.type = 'button'
+      wb.tabIndex = -1
+      wb.dataset.act = 'wide'
+      wb.setAttribute('aria-pressed', String(!!b.wide))
+      wb.innerHTML = (b.wide ? WIDE_ICON.off : WIDE_ICON.on) + '<span></span>'
+      wb.lastChild.textContent = b.wide ? 'Fit to content' : 'Full width'
+      ctl.append(wb)
       w.append(ctl)
     }
   }
@@ -780,6 +1034,9 @@ export class Editor {
     const { b } = c
     if (tg.classList.contains('bw-cell')) {
       b.rows[+tg.dataset.r][+tg.dataset.c] = htmlToInline(tg).replace(/\n/g, ' ')
+    } else if (tg.classList.contains('bw-co-title')) {
+      b.title = htmlToInline(tg).replace(/\n/g, ' ')
+      markEmpty(tg)
     } else if (tg.classList.contains('bw-src')) {
       b.text = tg.value
       autosize(tg)
@@ -839,6 +1096,7 @@ export class Editor {
     if (this.ro) return
     const c = this.ctx(e)
     if (t.classList?.contains('bw-cell')) return c && this.keyCell(e, c)
+    if (t.classList?.contains('bw-co-title')) return c && this.keyTitle(e, c)
     if (t.classList?.contains('bw-src')) return c && this.keyCode(e, c)
     if (t.classList?.contains('bw-lang')) {
       if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); this.focus(c.b.id, 'start') }
@@ -958,7 +1216,11 @@ export class Editor {
     const cmd = k === 'b' && !e.shiftKey ? 'bold' : k === 'i' && !e.shiftKey ? 'italic' : k === 's' && e.shiftKey ? 'strikeThrough' : null
     if (cmd) { e.preventDefault(); this.record(); this.exec(cmd); this.sync(t); return true }
     if (k === 'e') { e.preventDefault(); this.inlineCode(t); return true }
-    if (k === 'k') { e.preventDefault(); this.link(t); return true }
+    if (k === 'k') {
+      e.preventDefault()
+      if (this.links?.openPicker && !t.classList.contains('bw-co-title')) this.links.openPicker(); else this.link(t)
+      return true
+    }
     return false
   }
 
@@ -966,6 +1228,7 @@ export class Editor {
     const w = t.closest('.bw-b'), b = w && this.get(w.dataset.id)
     if (!b) return
     if (t.classList.contains('bw-cell')) b.rows[+t.dataset.r][+t.dataset.c] = htmlToInline(t).replace(/\n/g, ' ')
+    else if (t.classList.contains('bw-co-title')) { b.title = htmlToInline(t).replace(/\n/g, ' '); markEmpty(t) }
     else { b.text = htmlToInline(t); markEmpty(t) }
     this.changed()
   }
@@ -1006,7 +1269,7 @@ export class Editor {
       setCaret(t, off)
       return
     }
-    const saved = r.cloneRange(), host = t.isContentEditable && t.classList.contains('bw-cell') ? t : this.root
+    const saved = r.cloneRange(), host = t.isContentEditable && t.matches('.bw-cell, .bw-co-title') ? t : this.root
     let url = (prompt('Link URL') || '').trim()
     if (!url) return host.focus()
     if (!/^([a-z][a-z0-9+.-]*:|[/#.?])/i.test(url)) url = (/^[^\s@]+@[^\s@]+$/.test(url) ? 'mailto:' : 'https://') + url
@@ -1063,6 +1326,7 @@ export class Editor {
         if (e.shiftKey || !coll) return
         const up = e.key === 'ArrowUp'
         if (!onEdgeLine(t, up)) return
+        if (up && b.type === 'callout') { e.preventDefault(); return this.focusTitle(b.id) }
         const j = up ? this.prevVisible(i) : this.nextVisible(i)
         if (j < 0 || TEXT.has(this.blocks[j].type)) return
         e.preventDefault()
@@ -1072,6 +1336,7 @@ export class Editor {
         if (e.shiftKey || !coll) return
         const left = e.key === 'ArrowLeft'
         if (left ? caretOffset(t) !== 0 : caretOffset(t) < plainLen(t)) return
+        if (left && b.type === 'callout') { e.preventDefault(); return this.focusTitle(b.id) }
         const j = left ? this.prevVisible(i) : this.nextVisible(i)
         if (j < 0) return
         e.preventDefault()
@@ -1096,12 +1361,20 @@ export class Editor {
       return this.changed()
     }
     const empty = !plain && !t.querySelector('img')
-    if (empty && (LIST.has(b.type) || b.type === 'quote' || b.type === 'toggle')) {
-      if (!(LIST.has(b.type) && this.shift(i, -1))) b.type = 'p'
+    if (empty && (LIST.has(b.type) || b.type === 'quote' || b.type === 'toggle' || b.type === 'callout')) {
+      if (!(LIST.has(b.type) && this.shift(i, -1))) toPara(b)
       this.render({ id: b.id, at: 0 })
       return this.changed()
     }
     const s = sel()
+    // Enter on an empty last line of a quote or callout leaves it for a new paragraph
+    if ((b.type === 'quote' || b.type === 'callout') && collapsed() && caretOffset(t) >= lenOf(b.text) && b.text.endsWith('\n')) {
+      b.text = b.text.slice(0, -1)
+      const nb = mk('p', '', b.indent)
+      this.blocks.splice(this.subtreeEnd(i), 0, nb)
+      this.render({ id: nb.id, at: 'start' })
+      return this.changed()
+    }
     if (s.rangeCount && !s.getRangeAt(0).collapsed) s.getRangeAt(0).deleteContents()
     if (!empty && caretOffset(t) === 0) {
       const nb = mk(LIST.has(b.type) ? b.type : 'p', '', b.indent)
@@ -1132,7 +1405,7 @@ export class Editor {
 
   backspace(b, i) {
     if (b.type !== 'p') {
-      b.type = 'p'
+      toPara(b)
       this.render({ id: b.id, at: 0 })
       return this.changed()
     }
@@ -1145,6 +1418,7 @@ export class Editor {
     const p = this.blocks[pi]
     if (TEXT.has(p.type)) {
       const at = lenOf(p.text)
+      if (p.type === 'callout' && p.fold === '-') p.fold = '+'
       p.text = joinInline(p.text, b.text)
       this.blocks.splice(i, 1)
       this.render({ id: p.id, at })
@@ -1231,6 +1505,18 @@ export class Editor {
     }
   }
 
+  // keys in a callout's title: one line; Enter / ArrowDown go to the body
+  keyTitle(e, { b, i, t }) {
+    if (this.keyFormat(e, t)) return
+    const k = e.key, coll = collapsed()
+    const toBody = () => this.calloutOpen(b) ? this.focus(b.id, 'start') : this.focusIdx(this.nextVisible(i), 'start')
+    if (k === 'Enter' || k === 'Escape') { e.preventDefault(); if (!e.shiftKey || k === 'Escape') toBody() }
+    else if (k === 'ArrowDown' && !e.shiftKey) { e.preventDefault(); toBody() }
+    else if (k === 'ArrowUp' && !e.shiftKey) { e.preventDefault(); this.focusIdx(this.prevVisible(i), 'end') }
+    else if (k === 'ArrowRight' && coll && !e.shiftKey && caretOffset(t) >= plainLen(t) && this.calloutOpen(b)) { e.preventDefault(); this.focus(b.id, 'start') }
+    else if (k === 'ArrowLeft' && coll && !e.shiftKey && caretOffset(t) === 0) { e.preventDefault(); this.focusIdx(this.prevVisible(i), 'end') }
+  }
+
   keyHr(e, { i }) {
     const k = e.key
     if (k === 'Backspace' || k === 'Delete') {
@@ -1296,7 +1582,7 @@ export class Editor {
     if (this.ro) return
     const a = document.activeElement
     if (a?.matches?.('textarea, input')) return // native; recorded via beforeinput
-    const cell = a?.classList?.contains('bw-cell') && this.root.contains(a) ? a : null
+    const cell = a?.matches?.('.bw-cell, .bw-co-title') && this.root.contains(a) ? a : null
     const R = !cell && this.selRange()
     if (!cell && !R) return
     e.preventDefault()
@@ -1358,18 +1644,13 @@ export class Editor {
   // --------------------------------------------------------------- mouse
   onmousedown(e) {
     // keep focus in the table cell when using the table buttons
-    if (e.target.closest?.('.bw-tbtn, .bw-tog')) e.preventDefault()
+    if (e.target.closest?.('.bw-tbtn, .bw-tog, .bw-co-icon, .bw-co-fold')) e.preventDefault()
   }
 
   onclick(e) {
     const tgt = e.target
-    const a = tgt.closest?.('a[href]')
-    if (a && !this.ro && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault()
-      window.open(a.href, '_blank', 'noopener,noreferrer')
-      return
-    }
-    if (a && this.ro) return // default: opens in a new tab
+    // links: clicks and hover belong to the links module
+    if (tgt.closest?.('a[href]')) return
     const hint = tgt.closest?.('.bw-hint')
     if (hint && !this.ro) {
       this.record()
@@ -1391,6 +1672,11 @@ export class Editor {
       }
       if (!this.ro) this.changed()
       return
+    }
+    if (c?.b.type === 'callout') {
+      if (tgt.closest('.bw-co-fold')) return this.toggleCallout(c.b)
+      const ic = tgt.closest('.bw-co-icon')
+      if (ic && !this.ro) return this.kmenu ? this.kmenu() : this.openKinds(c.b, ic)
     }
     if (c?.b.type === 'table' && tgt.closest('.bw-tbtn')) return this.tableAct(c.b, tgt.closest('.bw-tbtn').dataset.act)
     if (c?.b.type === 'code' && c.b.lang === 'mermaid' && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
@@ -1424,10 +1710,10 @@ export class Editor {
     if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); c++ }
     if (act === 'delRow') { b.rows.splice(r, 1); r = Math.max(0, r - 1) }
     if (act === 'delCol') { for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); c = Math.max(0, c - 1) }
+    if (act === 'wide') { if (b.wide) { delete b.wide; delete b.wideSep } else b.wide = true }
     if (!b.rows.length || !b.rows[0].length) {
       Object.assign(b, { type: 'p', text: '' })
-      delete b.rows
-      delete b.align
+      for (const k of ['rows', 'align', 'wide', 'wideSep']) delete b[k]
       this.render({ id: b.id })
     } else {
       this.lastCell = { id: b.id, r, c }

@@ -4,7 +4,25 @@
 let seq = 0
 export const uid = () => 'b' + (++seq).toString(36)
 export const LIST = new Set(['ul', 'ol', 'todo'])
-export const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'todo', 'quote', 'toggle'])
+export const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
+
+// Callouts: GitHub alerts (> [!NOTE]) and Obsidian callouts (> [!tip]- Title).
+// kind is one of the five visual styles; kindRaw is the kind exactly as written.
+export const KINDS = ['note', 'tip', 'important', 'warning', 'caution']
+const KIND_ALIAS = {
+  info: 'note', todo: 'note', abstract: 'note', summary: 'note', tldr: 'note', example: 'note', quote: 'note', cite: 'note',
+  success: 'tip', check: 'tip', done: 'tip', hint: 'tip', question: 'tip', help: 'tip', faq: 'tip',
+  attention: 'important',
+  bug: 'warning', failure: 'warning', fail: 'warning', missing: 'warning',
+  danger: 'caution', error: 'caution',
+}
+export const calloutKind = raw => {
+  const k = String(raw ?? '').toLowerCase()
+  return KINDS.includes(k) ? k : KIND_ALIAS[k] || 'note'
+}
+// first line of a quote that makes it a callout: [!kind], optional fold marker, optional title
+const CALLOUT = /^[ \t]*\[!([A-Za-z][\w-]*)\]([+-]?)(?:[ \t]+(.*?))?[ \t]*$/
+export const WIDE = '<!-- burrow:wide -->'
 
 export function mk(type = 'p', text = '', indent = 0, extra) {
   const b = { id: uid(), type, text, indent }
@@ -12,7 +30,10 @@ export function mk(type = 'p', text = '', indent = 0, extra) {
   if (type === 'toggle') b.open = false
   if (type === 'code') b.lang = ''
   if (type === 'table') { b.rows = [['', ''], ['', '']]; b.align = [null, null] }
-  return Object.assign(b, extra)
+  if (type === 'callout') Object.assign(b, { kind: 'note', kindRaw: '', title: '', fold: '' })
+  Object.assign(b, extra)
+  if (type === 'callout') { b.kind = calloutKind(b.kind); b.kindRaw ||= b.kind.toUpperCase() }
+  return b
 }
 
 const isEmpty = b => b.type === 'p' && !String(b.text ?? '').trim()
@@ -69,24 +90,39 @@ function isStart(line, next) {
     RX.ul.test(line) || RX.ol.test(line) || line[0] === '>' || isTable(line, next))
 }
 
+// the line would be parsed as the start of a table (no earlier block rule claims it)
+const tableStart = (line, next) => isTable(line, next) && !(fenceOf(line) || RX.details.test(line) || RX.heading.test(line) ||
+  RX.hr.test(line) || RX.todo.test(line) || RX.ul.test(line) || RX.ol.test(line) || line[0] === '>')
+
 export function parse(md) {
   md = String(md ?? '').replace(/^﻿/, '').replace(/\r\n?/g, '\n')
   if (!md) return []
   if (md.endsWith('\n')) md = md.slice(0, -1)
   const out = []
   region(md.split('\n'), 0, out)
+  for (const b of out) {
+    let m
+    if (b.type !== 'quote' || !(m = CALLOUT.exec(b.text.split('\n')[0]))) continue
+    const nl = b.text.indexOf('\n')
+    Object.assign(b, { type: 'callout', kind: calloutKind(m[1]), kindRaw: m[1], fold: m[2], title: m[3] || '', text: nl < 0 ? '' : b.text.slice(nl + 1) })
+  }
   return out
 }
 
 function region(lines, base, out) {
   const stack = []
-  let blanks = 0, prev = null, i = 0
+  let blanks = 0, prev = null, i = 0, wide = null
   const empties = n => { for (let k = 0; k < n; k++) out.push(mk('p', '', base)) }
   while (i < lines.length) {
     const raw = lines[i]
     if (!raw.trim()) { blanks++; i++; continue }
     const col = lead(raw), line = dedent(raw, col).trimEnd()
     const next = i + 1 < lines.length ? lines[i + 1].trim() : undefined
+    // <!-- burrow:wide --> right before a table (one blank line allowed) marks it full width
+    if (line === WIDE) {
+      const j = lines[i + 1]?.trim() ? i + 1 : i + 2
+      if (j < lines.length && lines[j].trim() && tableStart(lines[j].trim(), lines[j + 1]?.trim())) { wide = { sep: j > i + 1 }; i = j; continue }
+    }
     if (prev && !blanks && prev.type === 'p' && !prev.text.includes('\n') && /^(=+|-+)$/.test(line)) {
       prev.type = line[0] === '=' ? 'h1' : 'h2'
       i++
@@ -164,12 +200,14 @@ function region(lines, base, out) {
       while (i < lines.length && lines[i].trim() && lines[i].includes('|')) rows.push(cells(lines[i++]))
       for (const r of rows) { r.length = align.length; for (let c = 0; c < r.length; c++) r[c] ??= '' }
       b = mk('table', '', indent, { rows, align })
+      if (wide) { b.wide = true; if (wide.sep) b.wideSep = true }
     } else {
       b = mk('p', line, indent); i++
     }
     out.push(b)
     stack.push({ col, indent })
     prev = b
+    wide = null
   }
   empties(blanks)
 }
@@ -233,6 +271,8 @@ function ser(bs, i, end, shift, L, nums, base = '') {
       continue
     }
     L.push(...blockLines(b, pad, nums[i]))
+    // a paragraph that reads as the wide marker must not turn the next table wide
+    if (b.type === 'p' && i + 1 < end && bs[i + 1].type === 'table' && L.at(-1) === pad + WIDE) L[L.length - 1] = pad + '\\' + WIDE
     prev = b
     i++
   }
@@ -255,8 +295,17 @@ function blockLines(b, pad, num) {
       return [pad + '#'.repeat(+b.type[1]) + (t ? ' ' + t : '')]
     }
     case 'hr': return [pad + '---']
-    case 'quote':
-      return text.split('\n').map(l => l.trim()).map(l => pad + (l ? '> ' + l : '>'))
+    case 'quote': case 'callout': {
+      const out = text.split('\n').map(l => l.trim()).map(l => pad + (l ? '> ' + l : '>'))
+      if (b.type === 'quote') {
+        // a quote whose first line looks like a callout header is escaped so it stays a quote
+        if (CALLOUT.test(text.split('\n')[0])) out[0] = pad + '> \\' + text.split('\n')[0].trim()
+        return out
+      }
+      const title = oneLine(b.title)
+      const head = pad + '> [!' + (b.kindRaw || calloutKind(b.kind).toUpperCase()) + ']' + (b.fold === '+' || b.fold === '-' ? b.fold : '') + (title ? ' ' + title : '')
+      return text === '' ? [head] : [head, ...out]
+    }
     case 'code': {
       const longest = Math.max(2, ...(text.match(/`{3,}/g) || []).map(r => r.length))
       const f = '`'.repeat(longest + 1), out = [pad + f + String(b.lang || '').replace(/[\s`]/g, '')]
@@ -270,7 +319,7 @@ function blockLines(b, pad, num) {
       const cols = Array.from({ length: n }, (_, c) => c)
       const row = r => pad + '| ' + cols.map(c => oneLine(r[c]).replace(/\|/g, '\\|')).join(' | ') + ' |'
       const a = cols.map(c => ({ left: ':---', center: ':---:', right: '---:' })[b.align?.[c]] || '---')
-      return [row(rows[0]), pad + '| ' + a.join(' | ') + ' |', ...rows.slice(1).map(row)]
+      return [...(b.wide ? [pad + WIDE, ...(b.wideSep ? [''] : [])] : []), row(rows[0]), pad + '| ' + a.join(' | ') + ' |', ...rows.slice(1).map(row)]
     }
   }
   // p and list items: one line per text line, blank lines dropped
@@ -475,7 +524,10 @@ export const inlineToText = md => inlineToHtml(md).replace(/<br>/g, '\n').replac
 export function htmlToInline(el) {
   const pieces = []
   collect(el, {}, pieces)
-  if (pieces.at(-1)?.br) pieces.pop() // browser's trailing placeholder <br>
+  const last = pieces.at(-1)
+  if (last?.br) pieces.pop() // browser's trailing placeholder <br>
+  // in pre-wrap text the browser types a line break at the end as "\n\n": the last one is a placeholder
+  else if (last && !last.img && !last.m.code && last.t.endsWith('\n')) { last.t = last.t.slice(0, -1); if (!last.t) pieces.pop() }
   return runsToInline(pieces)
 }
 

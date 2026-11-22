@@ -1,7 +1,19 @@
 // burrow slash menu: type "/" at the start of a block or after a space to
 // insert or convert blocks. Talks to the editor only through its public API.
-const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'todo', 'quote', 'toggle'])
+const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
 const svg = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const paths = d => d.replace(/(^|>)(M[^<]*)/g, '$1<path d="$2"/>')
+
+// Callout styles: label, icon (24px grid, drawn at the same weight as the 20px menu icons)
+const CO = {
+  note: ['Note', 'Useful information', '<circle cx="12" cy="12" r="9"/>M12 8h.01M11 12h1v4h1'],
+  tip: ['Tip', 'Helpful advice', 'M3 12h1M12 3v1M20 12h1M5.6 5.6l.7.7M18.4 5.6l-.7.7M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0-1 3a2 2 0 0 1-4 0a3.5 3.5 0 0 0-1-3M9.7 17h4.6'],
+  important: ['Important', 'Key information', 'M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-5l-5 3v-3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM12 8v3M12 14v.01'],
+  warning: ['Warning', 'Needs attention', 'M12 9v4M10.36 3.6L2.26 17.12a1.9 1.9 0 0 0 1.63 2.88h16.22a1.9 1.9 0 0 0 1.63-2.88L13.64 3.6a1.9 1.9 0 0 0-3.28 0zM12 16h.01'],
+  caution: ['Caution', 'Risks or negative outcomes', 'M8.7 3h6.6L21 8.7v6.6L15.3 21H8.7L3 15.3V8.7zM12 8v4M12 16h.01'],
+}
+const coSvg = (d, size = 18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths(d)}</svg>`
+export const CALLOUTS = Object.fromEntries(Object.entries(CO).map(([k, [label, hint, d]]) => [k, { label, hint, icon: coSvg(d, 16), menuIcon: coSvg(d) }]))
 const H = 'M3 4.5v11M3 10h6.5M9.5 4.5v11'
 const ITEMS = [
   ['Text', 'Plain paragraph', 'p text paragraph plain', { type: 'p' }, 'M4 4.5h12M10 4.5v11'],
@@ -17,8 +29,13 @@ const ITEMS = [
   ['Code', 'Monospace code block', 'code ``` snippet pre', { type: 'code', lang: '', text: '' }, 'M7 6l-4 4 4 4M13 6l4 4-4 4M11 4.5l-2 11'],
   ['Diagram', 'Mermaid flowchart or chart', 'mermaid diagram chart flow graph sequence', { type: 'code', lang: 'mermaid', text: '' }, '<rect x="2.5" y="3" width="6" height="5" rx="1.2"/><rect x="11.5" y="12" width="6" height="5" rx="1.2"/>M5.5 8v4.5a1 1 0 0 0 1 1h5'],
   ['Table', 'Rows and columns', 'table grid rows columns cells', { type: 'table', rows: [['', ''], ['', '']] }, '<rect x="3" y="4" width="14" height="12" rx="2"/>M3 8h14M3 12h14M9 4v12'],
-].map(([name, hint, alias, props, icon], i) => ({ i, name, hint, props, terms: [name.toLowerCase(), ...alias.split(' ')],
-  icon: svg(icon.replace(/(^|>)(M[^<]*)/g, '$1<path d="$2"/>')) }))
+  ...[['note', 'info information callout alert admonition ! [!'], ['tip', 'hint idea callout alert admonition success ! [!'],
+    ['important', 'callout alert admonition attention key ! [!'], ['warning', 'warn callout alert admonition attention ! [!'],
+    ['caution', 'danger error stop callout alert admonition ! [!']].map(([k, alias]) =>
+    [CALLOUTS[k].label, CALLOUTS[k].hint + ' callout', alias, { type: 'callout', kind: k }, null, k]),
+  ['Link to page', 'Link to another note', 'link page note wiki reference [[ internal', { action: 'link' }, 'M8.6 11.4a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9M11.4 8.6a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9'],
+].map(([name, hint, alias, props, icon, kind], i) => ({ i, name, hint, props, kind, terms: [name.toLowerCase(), ...alias.split(' ')],
+  icon: kind ? CALLOUTS[kind].menuIcon : svg(paths(icon)) }))
 
 function rank(it, q) {
   const n = it.terms[0]
@@ -94,7 +111,7 @@ export function attachSlashMenu(editor) {
     st.items.forEach((it, n) => {
       const o = document.createElement('div')
       o.className = 'slash-item'; o.id = `${mid}-${it.i}`; o.setAttribute('role', 'option'); o.dataset.n = n
-      o.innerHTML = `<span class="slash-icon">${it.icon}</span><span class="slash-text"><span class="slash-name"></span><span class="slash-hint"></span></span>`
+      o.innerHTML = `<span class="slash-icon"${it.kind ? ` data-kind="${it.kind}"` : ''}>${it.icon}</span><span class="slash-text"><span class="slash-name"></span><span class="slash-hint"></span></span>`
       o.querySelector('.slash-name').textContent = it.name; o.querySelector('.slash-hint').textContent = it.hint
       menu.append(o)
     })
@@ -133,6 +150,7 @@ export function attachSlashMenu(editor) {
     const end = c && c.id === id ? c.offset : start + 1 + st.q.length
     close()
     editor.deleteText(id, start, end)
+    if (it.props.action === 'link') return editor.links?.openPicker?.()
     const text = TEXT.has(it.props.type), empty = !(editor.getBlock(id)?.text || '').trim()
     const props = { ...it.props, ...(it.props.rows && { rows: it.props.rows.map(r => r.slice()) }) }
     const nid = text || empty ? editor.replaceBlock(id, props) : editor.insertAfter(id, props)
@@ -173,4 +191,54 @@ export function attachSlashMenu(editor) {
     [document, 'mousedown', onDown, true], [window, 'resize', onView], [window, 'scroll', onView, true]]
   for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
   return { close, destroy() { close(); for (const [t, n, f, c] of L) t.removeEventListener(n, f, !!c) } }
+}
+
+// Small menu for a callout's style, in the slash menu's look. The editor keeps
+// focus; keys are read while the menu is open. Returns close().
+export function openKindMenu(anchor, current, onPick) {
+  const menu = document.createElement('div')
+  menu.className = 'slash-menu slash-kinds'
+  menu.setAttribute('role', 'listbox'); menu.setAttribute('aria-label', 'Callout type')
+  const kinds = Object.keys(CALLOUTS)
+  let active = Math.max(0, kinds.indexOf(current))
+  kinds.forEach((k, n) => {
+    const o = document.createElement('div')
+    o.className = 'slash-item'; o.setAttribute('role', 'option'); o.dataset.n = n
+    o.innerHTML = `<span class="slash-icon" data-kind="${k}">${CALLOUTS[k].menuIcon}</span><span class="slash-name"></span>`
+    o.querySelector('.slash-name').textContent = CALLOUTS[k].label
+    if (k === current) o.classList.add('slash-current')
+    menu.append(o)
+  })
+  const setActive = n => { active = (n + kinds.length) % kinds.length; [...menu.children].forEach((o, j) => o.setAttribute('aria-selected', String(j === active))) }
+  setActive(active)
+  document.body.append(menu)
+  const r = anchor.getBoundingClientRect(), vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight, vw = vv ? vv.width + vv.offsetLeft : innerWidth
+  const h = menu.offsetHeight, up = r.bottom + 6 + h > vh - 8 && r.top - 6 - h > 8
+  menu.style.top = (up ? r.top - 6 - h : r.bottom + 6) + 'px'
+  menu.style.left = Math.max(8, Math.min(r.left - 4, vw - menu.offsetWidth - 8)) + 'px'
+  menu.classList.toggle('slash-up', up)
+  const pick = n => { close(); onPick(kinds[n]) }
+  const onKey = e => {
+    const k = e.key
+    if (k === 'ArrowDown' || k === 'ArrowUp') setActive(active + (k === 'ArrowDown' ? 1 : -1))
+    else if (k === 'Enter' || k === 'Tab' || k === ' ') pick(active)
+    else if (k === 'Escape') close()
+    else return close()
+    e.preventDefault(); e.stopPropagation()
+  }
+  const onDown = e => { if (!menu.contains(e.target)) close() }
+  const onView = e => { if (!menu.contains(e.target)) close() }
+  menu.addEventListener('mousedown', e => e.preventDefault())
+  menu.addEventListener('pointermove', e => { const o = e.target.closest('.slash-item'); if (o) setActive(+o.dataset.n) })
+  menu.addEventListener('click', e => { const o = e.target.closest('.slash-item'); if (o) pick(+o.dataset.n) })
+  const L = [[document, 'keydown', onKey, true], [document, 'mousedown', onDown, true], [window, 'resize', onView], [window, 'scroll', onView, true]]
+  for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
+  let done = false
+  function close() {
+    if (done) return
+    done = true
+    menu.remove()
+    for (const [t, n, f, c] of L) t.removeEventListener(n, f, !!c)
+  }
+  return close
 }
