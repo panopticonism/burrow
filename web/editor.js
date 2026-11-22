@@ -332,6 +332,8 @@ export class Editor {
     this.mo.observe(rootEl, { childList: true, subtree: true })
     this.onsel = () => this.selChanged()
     document.addEventListener('selectionchange', this.onsel)
+    this.ondashptr = e => this.dashPointer(e)
+    document.addEventListener('pointerdown', this.ondashptr, true)
     try { document.execCommand('styleWithCSS', false, false) } catch {}
     this.onscheme = () => this.redrawDiagrams()
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', this.onscheme)
@@ -372,6 +374,7 @@ export class Editor {
     this.links?.destroy?.()
     this.kmenu?.()
     document.removeEventListener('selectionchange', this.onsel)
+    document.removeEventListener('pointerdown', this.ondashptr, true)
     this.mo.disconnect()
     this.dropFresh()
     matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', this.onscheme)
@@ -1061,7 +1064,8 @@ export class Editor {
     const w = cur ? elOf(cur).closest('.bw-b') : null
     if (w !== this.curW) { this.curW?.classList.remove('bw-cur'); w?.classList.add('bw-cur'); this.curW = w }
     // highlight non-text blocks covered by a cross-block selection
-    const R = inRoot && !s.isCollapsed ? this.selRange() : null
+    // (not while selecting text inside a dashboard: that's a plain text selection, shown natively)
+    const R = inRoot && !s.isCollapsed && !this.dashSel ? this.selRange() : null
     const on = new Set()
     if (R && !R.native) for (let k = R.s.i; k <= R.e.i; k++) if (!TEXT.has(this.blocks[k].type)) on.add(this.blocks[k].id)
     for (const x of root.querySelectorAll(':scope > .bw-sel')) if (!on.has(x.dataset.id)) x.classList.remove('bw-sel')
@@ -1441,6 +1445,7 @@ export class Editor {
     })
     if (ro) { root.removeAttribute('contenteditable'); root.removeAttribute('role'); root.removeAttribute('aria-multiline') } else {
       root.contentEditable = 'true'
+      this.dashSel = false
       root.spellcheck = true
       root.setAttribute('role', 'textbox')
       root.setAttribute('aria-multiline', 'true')
@@ -1687,7 +1692,16 @@ export class Editor {
   focusIdx(i, at) { if (i >= 0) this.focus(this.blocks[i].id, at) }
 
   // -------------------------------------------------------------- events
-  handleEvent(e) { this['on' + e.type]?.(e) }
+  handleEvent(e) {
+    // a selection inside a dashboard copies natively (plain text of the selected cells)
+    if ((e.type === 'copy' || e.type === 'cut') && this.dashSel) return
+    this['on' + e.type]?.(e)
+  }
+  dashPointer(e) {
+    const inDash = !this.ro && this.root.contains(e.target) && e.target.closest?.('.bw-dashboard')
+    if (inDash && !this.dashSel) { this.dashSel = true; this.root.contentEditable = 'false' }
+    else if (!inDash && this.dashSel) { this.dashSel = false; if (!this.ro) this.root.contentEditable = 'true' }
+  }
 
   // block of an event target (for clicks, changes, focus, inputs in islands)
   ctx(e) {
@@ -2491,7 +2505,8 @@ export class Editor {
       if (ic && !this.ro) return this.kmenu ? this.kmenu() : this.openKinds(c.b, ic)
     }
     if (c?.b.type === 'table' && tgt.closest('.bw-tbtn')) return this.tableAct(c.b, tgt.closest('.bw-tbtn').dataset.act)
-    if (c?.b.type === 'code' && (c.b.lang === 'mermaid' || c.b.lang === 'dashboard') && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
+    // Clicking a diagram edits its source. A dashboard has nothing to edit: its tables are just read and selected.
+    if (c?.b.type === 'code' && c.b.lang === 'mermaid' && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
     if (tgt === this.root && !this.ro) {
       const last = this.blocks.at(-1), el = this.els.get(last.id)
       if (el && e.clientY < el.getBoundingClientRect().bottom) return
@@ -2538,7 +2553,7 @@ export class Editor {
     const c = this.ctx(e)
     if (!c) return
     if (e.target.classList.contains('bw-cell')) this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
-    if (c.b.type === 'code' && (c.b.lang === 'mermaid' || c.b.lang === 'dashboard') && !this.ro) {
+    if (c.b.type === 'code' && c.b.lang === 'mermaid' && !this.ro) {
       c.w.classList.add('bw-editing')
       autosize(c.w.querySelector('textarea'))
     }

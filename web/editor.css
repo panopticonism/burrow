@@ -293,8 +293,7 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
   --dash-w: max(100%, min(1700px, 96cqw));
   width: var(--dash-w); margin-left: calc((100% - var(--dash-w)) / 2);
 }
-.bw-dashw .bw-dashboard { display: block; padding: 4px 0; border: 0; cursor: pointer; background: none; }
-.bw-ro .bw-dashw .bw-dashboard { cursor: auto; }
+.bw-dashw .bw-dashboard { display: block; padding: 4px 0; border: 0; cursor: auto; background: none; user-select: text; }
 .bw-dash-cap { font-size: .78em; color: var(--muted); margin-bottom: 10px; letter-spacing: .01em; }
 .bw-dash-headline { font-size: 1.05em; margin-bottom: 14px; }
 .bw-dash-sub { color: var(--muted); font-size: .9em; margin-top: 2px; }
