@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use crate::notes::{self, Node, basename, is_md};
+use crate::notes::{self, Node, basename, is_md, parent};
 
 // ---------- move mapping ----------
 
@@ -168,9 +168,11 @@ impl Index {
         self.paths.push(p);
     }
 
-    /// Exact path, then case-insensitive path, then the best `/suffix` match
-    /// (fewest segments, then shortest, then alphabetical), like `resolveWikilink`.
-    fn find(&self, t: &str) -> Option<&str> {
+    /// Exact path, then case-insensitive path, then the best `/suffix` match as
+    /// seen from the note at real path `src` (Obsidian's
+    /// `getFirstLinkpathDest(link, sourcePath)`): most leading folders shared with
+    /// `src`, then fewest segments, then shortest, then alphabetical.
+    fn find(&self, t: &str, src: &str) -> Option<&str> {
         if let Some(&i) = self.exact.get(t) {
             return Some(&self.paths[i]);
         }
@@ -179,16 +181,26 @@ impl Index {
             return Some(&self.paths[i]);
         }
         let suf = format!("/{lt}");
-        let mut hits: Vec<&str> = self
+        let hits: Vec<&str> = self
             .by_base
             .get(basename(&lt))?
             .iter()
             .map(|&i| self.paths[i].as_str())
             .filter(|p| p.to_lowercase().ends_with(&suf))
             .collect();
-        let key = |p: &str| (p.split('/').count(), p.encode_utf16().count());
-        hits.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())).then_with(|| a.cmp(b)));
-        hits.first().copied()
+        if hits.len() <= 1 {
+            return hits.first().copied();
+        }
+        let src_dir: Vec<String> = parent(src).split('/').filter(|s| !s.is_empty()).map(str::to_lowercase).collect();
+        let shared = |p: &str| parent(p).split('/').filter(|s| !s.is_empty()).zip(&src_dir).take_while(|(a, b)| a.to_lowercase() == **b).count();
+        hits.into_iter().min_by(|a, b| {
+            shared(b)
+                .cmp(&shared(a))
+                .then_with(|| a.split('/').count().cmp(&b.split('/').count()))
+                .then_with(|| a.encode_utf16().count().cmp(&b.encode_utf16().count()))
+                .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+                .then_with(|| a.cmp(b))
+        })
     }
 }
 
@@ -220,15 +232,16 @@ impl Files {
         self.all.contains(p)
     }
 
-    /// Wikilink target (path part only) → vault path. Notes first (`.md` implied),
-    /// then attachments named with their extension (`pic.png`, `X.base`).
-    fn wiki(&self, target: &str) -> Option<&str> {
+    /// Wikilink target (path part only) written in the note at real path `src`
+    /// → vault path. Notes first (`.md` implied), then attachments named with
+    /// their extension (`pic.png`, `X.base`).
+    fn wiki(&self, target: &str, src: &str) -> Option<&str> {
         let t = target.trim().trim_start_matches('/');
         if t.is_empty() {
             return None;
         }
         let nt = if t.to_lowercase().ends_with(".md") { t.to_string() } else { format!("{t}.md") };
-        self.notes.find(&nt).or_else(|| if basename(t).contains('.') { self.other.find(t) } else { None })
+        self.notes.find(&nt, src).or_else(|| if basename(t).contains('.') { self.other.find(t, src) } else { None })
     }
 }
 
@@ -452,7 +465,7 @@ impl Ctx<'_> {
 
     /// New path part for a wikilink target `core` (trimmed), or None to leave it.
     fn wiki(&self, core: &str) -> Option<String> {
-        let r_old = self.old.wiki(core)?;
+        let r_old = self.old.wiki(core, self.old_note)?;
         let n = self.mv.map(r_old);
         let c = core.trim_start_matches('/');
         let author: Vec<&str> = c.split('/').collect();
@@ -463,7 +476,7 @@ impl Ctx<'_> {
             v[v.len().saturating_sub(k)..].join("/")
         };
         // Still resolves to the same file and the part the author wrote didn't change.
-        if self.new.wiki(core) == Some(n.as_str()) && tail(r_old, k_auth) == tail(&n, k_auth) {
+        if self.new.wiki(core, self.new_note) == Some(n.as_str()) && tail(r_old, k_auth) == tail(&n, k_auth) {
             return None;
         }
         let note = is_md(&n);
@@ -475,7 +488,7 @@ impl Ctx<'_> {
         if !full {
             for k in k_auth.min(segs.len()).max(1)..=segs.len() {
                 let cand = disp(segs[segs.len() - k..].join("/"));
-                if self.new.wiki(&cand) == Some(n.as_str()) {
+                if self.new.wiki(&cand, self.new_note) == Some(n.as_str()) {
                     out = Some(cand);
                     break;
                 }
@@ -691,7 +704,7 @@ impl Files {
     /// Resolve a reference made from the note at real path `note`.
     pub fn resolve_ref(&self, note: &str, wiki: bool, raw: &str) -> Target {
         if wiki {
-            return match self.wiki(raw) {
+            return match self.wiki(raw, note) {
                 Some(p) if is_md(p) => Target::Note(p.to_string()),
                 Some(p) => Target::File(p.to_string()),
                 None => Target::Missing,
@@ -1023,5 +1036,67 @@ mod tests {
         assert_eq!(f.resolve_ref("a/n.md", false, "../z/Note"), Note("z/Note.md".into()));
         assert_eq!(f.resolve_ref("a/n.md", false, "PIC.png"), Missing);
         assert_eq!(f.resolve_ref("a/n.md", false, "b"), Missing);
+    }
+
+    const SIBS: [&str; 8] = [
+        "Projects/A/Resources.base",
+        "Projects/B/Resources.base",
+        "Projects/C/Resources.base",
+        "Projects/A/a.md",
+        "Projects/B/b.md",
+        "Projects/B/sub/deep.md",
+        "Projects/C/c.md",
+        "n.md",
+    ];
+
+    #[test]
+    fn same_named_bases_resolve_from_the_source_note() {
+        use Target::*;
+        let f = files_of(&SIBS);
+        let w = |src: &str, t: &str| f.resolve_ref(src, true, t);
+        assert_eq!(w("Projects/A/a.md", "Resources.base"), File("Projects/A/Resources.base".into()));
+        assert_eq!(w("Projects/B/b.md", "Resources.base"), File("Projects/B/Resources.base".into()));
+        assert_eq!(w("Projects/B/sub/deep.md", "resources.BASE"), File("Projects/B/Resources.base".into()));
+        assert_eq!(w("Projects/C/c.md", "Resources.base"), File("Projects/C/Resources.base".into()));
+        // No shared folder: shortest, then alphabetical.
+        assert_eq!(w("n.md", "Resources.base"), File("Projects/A/Resources.base".into()));
+        // An explicit path or folder suffix still wins over nearness.
+        assert_eq!(w("Projects/A/a.md", "Projects/C/Resources.base"), File("Projects/C/Resources.base".into()));
+        assert_eq!(w("Projects/A/a.md", "B/Resources.base"), File("Projects/B/Resources.base".into()));
+        // refs() uses the note as the source.
+        let r = refs("![[Resources.base]] ![[Resources.base#Table]]", "Projects/C/c.md", &f);
+        assert_eq!(short(&r), vec![(true, "Resources.base", File("Projects/C/Resources.base".into()))]);
+        // Notes too: the nearest wins over the shorter path.
+        let f = files_of(&["V/Topic.md", "W/X/Topic.md", "W/X/Y/n.md", "Top.md", "W/Top.md"]);
+        assert_eq!(f.resolve_ref("W/X/Y/n.md", true, "Topic"), Note("W/X/Topic.md".into()));
+        assert_eq!(f.resolve_ref("n.md", true, "Topic"), Note("V/Topic.md".into()));
+        // An exact vault path beats a nearer suffix match.
+        assert_eq!(f.resolve_ref("W/X/Y/n.md", true, "Top"), Note("Top.md".into()));
+    }
+
+    #[test]
+    fn same_named_bases_rewrite_per_note() {
+        let e = "![[Resources.base#Cards]]";
+        // Renaming B's base touches only the notes that pointed at it.
+        let (from, to) = ("Projects/B/Resources.base", "Projects/B/Links.base");
+        assert_eq!(rw(&SIBS, from, to, "Projects/B/b.md", e), "![[Links.base#Cards]]");
+        assert_eq!(rw(&SIBS, from, to, "Projects/B/sub/deep.md", e), "![[Links.base#Cards]]");
+        assert_eq!(rw(&SIBS, from, to, "Projects/A/a.md", e), e);
+        assert_eq!(rw(&SIBS, from, to, "Projects/C/c.md", e), e);
+        assert_eq!(rw(&SIBS, from, to, "n.md", e), e);
+        // Moving B's base away: from b.md a bare link would now pick A's, so it gains a folder.
+        let (from, to) = ("Projects/B/Resources.base", "Shared/Resources.base");
+        assert_eq!(rw(&SIBS, from, to, "Projects/B/b.md", e), "![[Shared/Resources.base#Cards]]");
+        assert_eq!(rw(&SIBS, from, to, "Projects/A/a.md", e), e);
+        // Moving a note next to another same-named base keeps it on its old target.
+        let (from, to) = ("Projects/B/b.md", "Projects/C/b.md");
+        assert_eq!(rw(&SIBS, from, to, "Projects/B/b.md", e), "![[B/Resources.base#Cards]]");
+        // And moving it back makes the bare form enough again.
+        let files = ["Projects/A/Resources.base", "Projects/B/Resources.base", "Projects/C/b.md"];
+        assert_eq!(rw(&files, "Projects/C/b.md", "Projects/B/b.md", "Projects/C/b.md", "![[B/Resources.base]]"), "![[B/Resources.base]]");
+        // Renaming A's base doesn't steal C's link even though C's note sorts after A.
+        let (from, to) = ("Projects/A/Resources.base", "Projects/A/Old.base");
+        assert_eq!(rw(&SIBS, from, to, "Projects/C/c.md", e), e);
+        assert_eq!(rw(&SIBS, from, to, "n.md", e), "![[Old.base#Cards]]");
     }
 }

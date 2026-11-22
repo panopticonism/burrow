@@ -1,4 +1,5 @@
 import { Editor } from './editor.js';
+import { splitFrontmatter, fmSet, fmAdd } from './md.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -145,30 +146,32 @@ function linkScore(title, path, q) {
   return i === q.length ? 4 : -1;
 }
 // Obsidian-style [[wikilink]] target -> page path among `paths` (all .md pages), or null.
-// Exact vault path first, then a unique basename (or Folder/Name suffix) match, then
-// the shortest path among duplicates. Case-insensitive like Obsidian; "#heading" and "|alias" are ignored.
-function resolveWikilink(target, paths) {
+// Exact vault path first, then basename (or Folder/Name suffix) matches ranked by the
+// most folders shared with `from` (the linking file), then the shortest path.
+// Case-insensitive like Obsidian; "#heading" and "|alias" are ignored.
+function rankHits(hits, from) {
+  const fd = from ? String(from).split('/').slice(0, -1) : [];
+  const shared = p => { const d = p.split('/').slice(0, -1); let i = 0; while (i < d.length && i < fd.length && d[i] === fd[i]) i++; return i; };
+  return hits.sort((a, b) => shared(b) - shared(a) || a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
+}
+function matchPath(t, paths, from) {
+  const lt = t.toLowerCase(), low = paths.map(p => p.toLowerCase());
+  const exact = paths.indexOf(t) >= 0 ? t : paths[low.indexOf(lt)];
+  if (exact) return exact;
+  return rankHits(paths.filter((p, i) => low[i].endsWith('/' + lt)), from)[0] || null;
+}
+function resolveWikilink(target, paths, from) {
   let t = target.split('|')[0].split('#')[0].trim().replace(/^\/+/, '');
   if (!t) return null;
   if (!/\.md$/i.test(t)) t += '.md';
-  const lt = t.toLowerCase(), low = paths.map(p => p.toLowerCase());
-  const exact = paths.indexOf(t) >= 0 ? t : paths[low.indexOf(lt)];
-  if (exact) return exact;
-  const hits = paths.filter((p, i) => low[i].endsWith('/' + lt));
-  hits.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
-  return hits[0] || null;
+  return matchPath(t, paths, from);
 }
 // Embed target ![[x]] among all files and notes: the name as written first
 // (pic.png, Books.base), then as a note (x → x.md). Same match order as above.
-function resolveAnyWikilink(target, paths) {
+function resolveAnyWikilink(target, paths, from) {
   const t = target.split('|')[0].split('#')[0].trim().replace(/^\/+/, '');
   if (!t) return null;
-  const lt = t.toLowerCase(), low = paths.map(p => p.toLowerCase());
-  const exact = paths.indexOf(t) >= 0 ? t : paths[low.indexOf(lt)];
-  if (exact) return exact;
-  const hits = paths.filter((p, i) => low[i].endsWith('/' + lt));
-  hits.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
-  return hits[0] || (/\.md$/i.test(t) ? null : resolveWikilink(t, paths.filter(p => /\.md$/i.test(p))));
+  return matchPath(t, paths, from) || (/\.md$/i.test(t) ? null : resolveWikilink(t, paths.filter(p => /\.md$/i.test(p)), from));
 }
 // ---------- end page links ----------
 
@@ -416,6 +419,7 @@ async function loadTree() {
   S.nodes = new Map();
   const walk = ns => ns.forEach(n => { S.nodes.set(n.path, n); if (n.children) walk(n.children); });
   walk(S.tree);
+  S.paths = null;
   renderTree();
 }
 
@@ -539,6 +543,7 @@ async function createNote(dir) {
     const r = await api('POST', '/api/note', { path: join(dir, 'Untitled.md'), unique: true });
     if (dir) toggleDir(dir, true);
     await loadTree();
+    propsChanged();
     await openNote(r.path);
     if (cur && cur.path === r.path) { U.title.focus(); U.title.select(); }
   } catch (e) { toastErr(e); }
@@ -595,6 +600,7 @@ async function move(from, to) {
   // The server rewrote links to the moved item across the vault.
   const n = (r && r.updated_count) || 0;
   if (n) toast(`Updated links in ${n} page${n === 1 ? '' : 's'}`);
+  propsChanged();
   const s = openSet(), ns = new Set([...s].map(p => remap(p, from, to)));
   saveOpen(ns);
   try { await loadTree(); } catch (e) { toastErr(e); }
@@ -615,6 +621,7 @@ async function del(n) {
   catch (e) { return toastErr(e); }
   if (affected && cur && inside(cur.path, n.path)) closeNote();
   toast(`Moved “${what}” to the trash`);
+  propsChanged();
   try { await loadTree(); } catch {}
   if (!cur) showEmpty(); else await refsChanged();
 }
@@ -829,7 +836,8 @@ function followLink(href) {
 }
 function followWiki(target) {
   const all = [...S.nodes.values()].filter(n => !n.dir).map(n => n.path);
-  const p = resolveWikilink(target, all.filter(isNotePath)) || resolveAnyWikilink(target, all);
+  const from = cur ? cur.path : '';
+  const p = resolveWikilink(target, all.filter(isNotePath), from) || resolveAnyWikilink(target, all, from);
   const e = !p && S.refs.byRaw.get(cleanRaw(target, 'wiki'));
   if (p) setHash(p); else if (e && e.path) openAttachment(e.path); else toast('That page doesn’t exist anymore.', 'err');
   return true;
@@ -923,7 +931,9 @@ async function doSave() {
   setStatus('Saving…');
   try {
     const r = await api('PUT', '/api/note', { path: c.path, content, version: c.force ? null : c.version });
+    const fmChanged = fmHead(c.saved) !== fmHead(content);
     c.version = r.version; c.force = false; c.saved = content;
+    fmChanged ? propsChanged() : (PROPS.at = 0);
     if (c === cur) refsAfterSave(c);
     if (c.seq === seq) { c.dirty = false; if (c === cur) setStatus('Saved'); }
     else { clearTimeout(saveTimer); saveTimer = setTimeout(save, 700); }
@@ -1040,7 +1050,7 @@ function resolveFromTree(raw, kind) {
   }
   const paths = [];
   for (const n of S.nodes.values()) if (!n.dir) paths.push(n.path);
-  const p = resolveAnyWikilink(raw, paths);
+  const p = resolveAnyWikilink(raw, paths, cur ? cur.path : '');
   return p ? treeFile(p) : null;
 }
 const cleanRaw = (raw, kind) => kind === 'href' ? String(raw).replace(/[?#].*$/s, '') : String(raw).split('|')[0].split('#')[0].trim();
@@ -1088,6 +1098,7 @@ const FILES = {
     openAttachment(p);
   },
   get canUpload() { return !!(S.started && S.canManage && cur && !cur.file); },
+  renderBase(host, o) { mountBase(host, { path: o.path, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true }); },
   refresh() { return cur && !cur.file ? fetchRefs(cur.path) : Promise.resolve(); },
 };
 
@@ -1168,6 +1179,12 @@ function renderViewer() {
     body = el('div.fv-media', {}, el('audio', { src: f.url, controls: true, preload: 'metadata' }));
   } else if (kind === 'video') {
     body = el('div.fv-media', {}, el('video', { src: f.url, controls: true, preload: 'metadata', playsinline: true }));
+  } else if (kind === 'base' && !(f.size != null && f.size > MAX_PREVIEW)) {
+    body = el('div.fv-base');
+    const src = el('button.btn.small.fv-src', { type: 'button', text: 'Source', 'aria-pressed': 'false', title: 'Show the YAML source' });
+    src.onclick = () => { const on = src.getAttribute('aria-pressed') !== 'true'; src.setAttribute('aria-pressed', String(on)); showBase(body, f, on); };
+    head.insertBefore(src, dl);
+    showBase(body, f, false);
   } else if (kind === 'text' || kind === 'base') {
     if (f.size != null && f.size > MAX_PREVIEW) body = fileCard(f, 'This file is too large to preview.');
     else {
@@ -1195,6 +1212,105 @@ function fileCard(f, msg) {
     el('p.fv-card-name', { text: f.name }),
     el('p.muted', { text: msg }),
     el('a.btn.primary', { href: f.url, download: f.name }, el('span', { html: I.download }), 'Download' + (f.size != null ? ' · ' + fmtSize(f.size) : '')));
+}
+
+// ---------- bases: data provider ----------
+// /api/props rows are cached (same array until something changes) and shared by every view.
+const PROPS = { p: null, at: 0, json: '', rows: null, subs: new Set() };
+const fmHead = t => (splitFrontmatter(t || '') || '');
+let basesP = null;
+const basesMod = () => (basesP ??= import('./bases-view.js'));
+function propsRows() {
+  if (S.fileShare) { const e = new Error('not available'); e.status = 403; return Promise.reject(e); }
+  if (!PROPS.p || Date.now() - PROPS.at > 15000) {
+    PROPS.at = Date.now();
+    const p = PROPS.p = api('GET', '/api/props').then(r => {
+      const j = JSON.stringify(r);
+      if (j !== PROPS.json || !PROPS.rows) { PROPS.json = j; PROPS.rows = Array.isArray(r) ? r : []; }
+      return PROPS.rows;
+    }, e => { if (PROPS.p === p) PROPS.p = null; throw e; });
+  }
+  return PROPS.p;
+}
+// something changed on disk: refetch on next use, and redraw the views showing now (notify)
+function propsChanged() {
+  PROPS.at = 0;
+  for (const f of [...PROPS.subs]) f();
+}
+const allPaths = () => S.paths || (S.paths = [...S.nodes.values()].filter(n => !n.dir).map(n => n.path));
+const textVer = new Map();
+async function baseText(path) {
+  const r = await api('GET', '/api/text?path=' + encodeURIComponent(path));
+  textVer.set(path, r.version);
+  return r.content;
+}
+async function updateProp(path, key, value) {
+  if (cur && !cur.file && cur.path === path) await flush();
+  for (let i = 0; ; i++) {
+    const r = await api('GET', '/api/note?path=' + encodeURIComponent(path));
+    const fm = splitFrontmatter(r.content), next = fm ? fmSet(fm, key, value) : fmAdd('', key, value);
+    if (next === fm || !next) throw new Error('This note’s properties use YAML that can’t be edited here.');
+    const content = next + (fm ? r.content.slice(fm.length) : r.content);
+    try { await api('PUT', '/api/note', { path, content, version: r.version }); break; }
+    catch (e) {
+      if (e.status === 409 && e.message !== 'deleted' && i < 2) continue; // changed meanwhile: redo on the new text
+      if (e.status === 409) e.message = e.message === 'deleted' ? 'That note was deleted or moved.' : 'That note keeps changing elsewhere. Try again.';
+      propsChanged(); throw e;
+    }
+  }
+  if (cur && !cur.file && cur.path === path && !cur.dirty) await reloadNote();
+  propsChanged();
+}
+async function createBaseNote(folder, props) {
+  const r = await api('POST', '/api/note', { path: join(folder, 'Untitled.md'), unique: true });
+  const keys = Object.entries(props || {});
+  if (keys.length) await api('PUT', '/api/note', { path: r.path, content: '---\n' + keys.map(([k, v]) => k + ': ' + v).join('\n') + '\n---\n', version: null });
+  try { await loadTree(); } catch {}
+  propsChanged();
+  return r.path;
+}
+const BASE_DATA = {
+  props: propsRows,
+  paths: allPaths,
+  url: p => fileUrl(p),
+  open: p => setHash(p),
+  updateProp,
+  toast: e => toastErr(e),
+  subscribe(f) { PROPS.subs.add(f); return () => PROPS.subs.delete(f); },
+};
+function baseData(path) {
+  return {
+    ...BASE_DATA,
+    createNote: S.canManage ? createBaseNote : null,
+    rename: S.canManage ? async (from, to) => { if (!(await move(from, to))) throw new Error('Couldn’t rename that note.'); } : null,
+    saveBase: S.canEdit ? async text => {
+      try { const r = await api('PUT', '/api/text', { path, content: text, version: textVer.get(path) ?? null }); textVer.set(path, r.version); }
+      catch (e) { if (e.status === 409) e.message = 'This base changed somewhere else. Reopen it and try again.'; throw e; }
+    } : null,
+  };
+}
+// a base view, in the file viewer or in place of an ![[x.base]] embed
+async function mountBase(host, o) {
+  // shared links: a base lists other notes, so it shows as a card (without loading the bases code)
+  if (S.fileShare) {
+    host.classList.add('bv');
+    return host.replaceChildren(el('div.bv-unavail', {}, el('span.bv-state-ic', { html: I.base }),
+      el('span.bv-unavail-tx', {}, el('span.bv-unavail-name', { text: stem(base(String(o.path || ''))).replace(/\.base$/i, '') || 'Base' }), el('span.bv-state-m', { text: 'Bases aren’t shown in shared links.' }))));
+  }
+  // the same bars bases-view draws, shown while its code loads
+  if (!host.firstChild) host.replaceChildren(el('div.bv-skel', { 'aria-busy': 'true', 'aria-label': 'Loading' }, el('span'), el('span'), el('span'), el('span')));
+  const m = await basesMod().catch(e => { host.textContent = 'Couldn’t load bases: ' + e.message; });
+  if (!m) return;
+  let text;
+  try { text = await baseText(o.path); }
+  catch (e) { host.classList.add('bv'); host.replaceChildren(el('p.bv-state.bv-loading', { text: e.status === 404 ? 'This base doesn’t exist anymore.' : 'Couldn’t load this base: ' + e.message })); return; }
+  m.renderBase(host, { ...o, text, readOnly: !S.canEdit, data: baseData(o.path) });
+}
+function showBase(body, f, source) {
+  if (!source) return mountBase(body, { path: f.path, thisPath: f.path, embed: false });
+  const pre = el('pre.fv-text', {}, el('span.muted', { text: 'Loading…' }));
+  body.classList.remove('bv'); body.replaceChildren(pre);
+  baseText(f.path).then(t => { pre.textContent = t || ''; if (!t) pre.replaceChildren(el('span.muted', { text: 'This file is empty.' })); }, e => pre.replaceWith(fileCard(f, e.message)));
 }
 
 // ---------- uploads ----------
@@ -1261,6 +1377,7 @@ async function uploadFiles(files, dir) {
   try { await loadTree(); } catch (e) { toastErr(e); }
   const where = dir ? ` to “${base(dir)}”` : '';
   toast(done.length === 1 ? `Uploaded “${done[0].name}”${where}` : `Uploaded ${done.length} files${where}`);
+  propsChanged();
   const r = done.length === 1 && rowFor(done[0].path);
   if (r) r.scrollIntoView({ block: 'nearest' });
   await refsChanged();

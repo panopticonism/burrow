@@ -7,6 +7,7 @@ mod error;
 mod files;
 mod links;
 mod notes;
+mod props;
 mod shares;
 
 use std::collections::HashMap;
@@ -183,6 +184,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/move", post(api::move_item))
         .route("/api/delete", post(api::delete_item))
         .route("/api/search", get(api::search))
+        .route("/api/props", get(props::get_props))
         .route("/api/file", get(files::get_file))
         .route("/api/refs", get(files::get_refs))
         .route("/api/upload", post(files::upload).layer(DefaultBodyLimit::disable()))

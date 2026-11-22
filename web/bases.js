@@ -1,0 +1,774 @@
+// Bases engine: Obsidian-style .base files (YAML subset), the filter/formula
+// expression language, and view evaluation. Pure ES module, no DOM.
+import { fmParse } from './md.js'
+
+const own = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k)
+const isObj = v => v != null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date) && !(v instanceof Link) && !(v instanceof Dur)
+const arr = v => v == null ? [] : Array.isArray(v) ? v : [v]
+const pairs = o => isObj(o) ? Object.entries(o) : []
+
+// ------------------------------------------------------------ YAML subset
+// Lines become records {n, ind, s} (a "- " prefix becomes its own record, so
+// "- key: v" is a dash at ind plus a key at ind+2). Nodes keep their line spans.
+const KEY = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#'"[\]{},&*!|>%@`](?:[^:]|:(?=\S))*?))[ \t]*:(?:[ \t]+(.*))?$/
+function scalar(v) {
+  if (v === '' || v === '~' || /^null$/i.test(v)) return null
+  if (/^(true|false)$/i.test(v)) return /^t/i.test(v)
+  if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(v)) return Number(v)
+  return v
+}
+function quoted(s, i, bs = s[i] === '"') {
+  const q = s[i], E = { n: '\n', t: '\t', r: '\r', 0: '\0' }
+  let v = ''
+  for (i++; i < s.length; i++) {
+    const c = s[i]
+    if (c === q) { if (q === "'" && s[i + 1] === "'") { v += "'"; i++; continue } return [v, i + 1] }
+    if (c === '\\' && bs) {
+      const e = s[++i]
+      if (e === 'u') { v += String.fromCharCode(parseInt(s.substr(i + 1, 4), 16)); i += 4 } else v += E[e] ?? e
+    } else v += c
+  }
+  return null
+}
+function flow(s, i) {
+  const ws = () => { while (s[i] === ' ' || s[i] === '\t') i++ }
+  const val = () => {
+    ws()
+    const c = s[i]
+    if (c === '[' || c === '{') {
+      const close = c === '[' ? ']' : '}', out = c === '[' ? [] : {}
+      i++; ws()
+      if (s[i] === close) { i++; return out }
+      for (;;) {
+        const k = val(); ws()
+        if (close === '}') { let v = null; if (s[i] === ':') { i++; v = val(); ws() } out[k] = v } else out.push(k)
+        if (s[i] === ',') { i++; ws(); if (s[i] === close) { i++; return out } continue }
+        if (s[i] === close) { i++; return out }
+        throw new Error(`expected "," or "${close}" in an inline ${close === ']' ? 'list' : 'map'}`)
+      }
+    }
+    if (c === '"' || c === "'") { const q = quoted(s, i); if (!q) throw new Error('unterminated quoted string'); i = q[1]; return q[0] }
+    const m = /^(?:[^,[\]{}:]|:(?=\S))*/.exec(s.slice(i))
+    i += m[0].length
+    return scalar(m[0].trim())
+  }
+  const v = val()
+  return [v, i]
+}
+const fold = b => b.reduce((a, l, i) => i === 0 ? l : l === '' ? a + '\n' : a + (b[i - 1] === '' ? '' : ' ') + l, '')
+
+function yaml(text) {
+  const raw = String(text ?? '').split('\n').map(l => l.replace(/\r$/, '')), R = [], errors = []
+  raw.forEach((l, n) => {
+    if (/^\s*(#|$)/.test(l) || /^(---|\.\.\.)\s*$/.test(l)) return
+    let ind = /^ */.exec(l)[0].length, s = l.slice(ind), m
+    if (/^\t/.test(s)) { errors.push(`Line ${n + 1}: tabs can't be used for indentation`); s = s.trimStart() }
+    while ((m = /^-(?:[ \t]+|$)/.exec(s))) { R.push({ n, ind, dash: 1 }); ind += m[0].length; s = s.slice(m[0].length); if (!s) break }
+    if (s && s[0] !== '#') R.push({ n, ind, s })
+  })
+  let p = 0, last = -1
+  const take = () => { const r = R[p++]; last = Math.max(last, r.n); return r }
+  const err = (r, m) => errors.push(`Line ${r.n + 1}: ${m}`)
+  const skipLine = () => { const n = R[p].n; while (R[p] && R[p].n === n) p++ }
+  const rest = (r, s, i) => { if (s.slice(i).trim() && !/^\s+#/.test(s.slice(i))) err(r, 'unexpected text after value') }
+  function inline(r, s, pind) {
+    let m
+    if ((m = /^([|>])([+-]?)\d*[ \t]*(#.*)?$/.exec(s))) {
+      const out = []
+      let bi = -1
+      for (let n = r.n + 1; n < raw.length; n++) {
+        const l = raw[n], i = /^ */.exec(l)[0].length
+        if (!l.trim()) { out.push(''); continue }
+        if (i <= pind || (bi >= 0 && i < bi)) break
+        if (bi < 0) bi = i
+        out.push(l.slice(bi))
+      }
+      let k = out.length
+      while (k && out[k - 1] === '') k--
+      const body = out.slice(0, k), end = r.n + k
+      last = Math.max(last, end)
+      while (R[p] && R[p].n <= end) p++
+      let v = m[1] === '|' ? body.join('\n') : fold(body)
+      if (m[2] === '+') v += '\n'.repeat(out.length - k + 1)
+      else if (m[2] !== '-' && body.length) v += '\n'
+      return v
+    }
+    if (s[0] === '[' || s[0] === '{') {
+      try { const [v, i] = flow(s, 0); rest(r, s, i); return v } catch (e) { err(r, e.message); return null }
+    }
+    if (s[0] === '"' || s[0] === "'") {
+      const q = quoted(s, 0)
+      if (!q) { err(r, 'unterminated quoted string'); return null }
+      rest(r, s, q[1])
+      return q[0]
+    }
+    let v = s.replace(/[ \t]+#.*$/, '').trim()
+    while (R[p] && R[p].n > r.n && R[p].ind > pind) {
+      if (R[p].dash || KEY.test(R[p].s)) { err(R[p], 'unexpected indentation'); skipLine(); continue }
+      const n = R[p].n; v += ' ' + raw[n].trim(); while (R[p] && R[p].n === n) p++; last = Math.max(last, n) }
+    return scalar(v)
+  }
+  function node(ind, pind) {
+    const r = R[p]
+    if (r.dash) return list(ind)
+    if (KEY.test(r.s)) return map(ind)
+    take()
+    return { k: 'scalar', v: inline(r, r.s, pind) }
+  }
+  function map(ind) {
+    const nd = { k: 'map', ind, entries: [], v: {} }
+    while (R[p] && R[p].ind >= ind) {
+      const r = R[p], m = !r.dash && r.ind === ind && KEY.exec(r.s)
+      if (!m) { err(r, r.dash ? 'unexpected list item' : r.ind > ind ? 'unexpected indentation' : 'expected "key: value"'); skipLine(); continue }
+      take()
+      const key = m[1] != null ? quoted('"' + m[1] + '"', 0)[0] : m[2] != null ? m[2].replace(/''/g, "'") : m[3]
+      const val = (m[4] ?? '').trim(), e = { key, line: r.n, ind, node: null }
+      if (!val || val[0] === '#') {
+        if (R[p] && (R[p].ind > ind || (R[p].ind === ind && R[p].dash))) e.node = node(R[p].ind, ind)
+      } else e.node = { k: 'scalar', v: inline(r, val, ind) }
+      e.end = last + 1
+      if (own(nd.v, key)) err(r, `duplicate key "${key}"`)
+      nd.v[key] = e.node ? e.node.v : null
+      nd.entries.push(e)
+    }
+    return nd
+  }
+  function list(ind) {
+    const nd = { k: 'list', ind, items: [], v: [] }
+    while (R[p] && R[p].dash && R[p].ind === ind) {
+      const d = take(), it = { line: d.n, node: null }
+      if (R[p] && R[p].ind > ind) it.node = node(R[p].ind, ind)
+      it.end = last + 1
+      nd.items.push(it)
+      nd.v.push(it.node ? it.node.v : null)
+    }
+    return nd
+  }
+  let doc = null
+  if (R.length) {
+    doc = node(R[0].ind, -1)
+    while (p < R.length) { err(R[p], 'unexpected content'); skipLine() }
+  }
+  return { v: doc ? doc.v : null, doc, errors }
+}
+
+/** .base text -> {config, errors}. config is the parsed YAML map ({} when unusable). */
+export function parseBase(text) {
+  const { v, errors } = yaml(text), config = isObj(v) ? v : {}
+  if (v != null && !isObj(v)) errors.push('A .base file must be a map (filters, formulas, properties, views)')
+  if (config.views != null && !Array.isArray(config.views)) errors.push('"views" must be a list')
+  const chk = (s, where) => { const c = compile(String(s)); if (c.error) errors.push(`${where}: ${c.error}`) }
+  walkFilters(config.filters, s => chk(s, 'filters'))
+  for (const [k, f] of pairs(config.formulas)) chk(f, `formula.${k}`)
+  arr(config.views).forEach((vw, i) => walkFilters(vw?.filters, s => chk(s, `view "${vw?.name ?? i + 1}" filters`)))
+  return { config, errors }
+}
+function walkFilters(f, cb) {
+  if (f == null) return
+  if (Array.isArray(f)) f.forEach(x => walkFilters(x, cb))
+  else if (isObj(f)) ['and', 'or', 'not'].forEach(k => own(f, k) && walkFilters(f[k], cb))
+  else cb(f)
+}
+
+// ------------------------------------------------------------ values
+export class Link {
+  constructor(target, display = null, from = null) {
+    let t = String(target ?? '').trim()
+    const m = /^!?\[\[([^\]]*)\]\]$/.exec(t)
+    if (m) t = m[1]
+    const [a, alias] = t.split('|')
+    this.target = a.trim(); this.display = display ?? alias?.trim() ?? null; this.from = from; this.path = null
+  }
+  get text() { return this.display || this.target.split('#')[0].split('/').pop().replace(/\.md$/i, '') || this.target }
+  toString() { return this.text }
+}
+export class Dur {
+  constructor(ms = 0, mo = 0) { this.ms = ms; this.mo = mo }
+  get total() { return this.ms + this.mo * 2629746000 }
+}
+const DAY = 864e5
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
+const mkDate = (t, dateOnly) => { const d = new Date(t); if (isNaN(d)) return null; if (dateOnly) d.dateOnly = true; return d }
+function parseDate(s) {
+  const m = DATE_RE.exec(String(s).trim())
+  if (!m) { const t = Date.parse(s); return isNaN(t) ? null : new Date(t) }
+  if (m[8]) return mkDate(Date.parse(String(s).trim().replace(' ', 'T')))
+  return mkDate(new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0), Math.round((m[7] || 0) * 1000)), !m[4])
+}
+const UNITS = { y: [0, 12], year: [0, 12], yr: [0, 12], M: [0, 1], mo: [0, 1], month: [0, 1], w: [7 * DAY], week: [7 * DAY], d: [DAY], day: [DAY], h: [36e5], hr: [36e5], hour: [36e5], m: [6e4], min: [6e4], minute: [6e4], s: [1e3], sec: [1e3], second: [1e3], ms: [1], millisecond: [1] }
+function parseDur(s) {
+  if (s instanceof Dur) return s
+  if (typeof s === 'number') return new Dur(s)
+  const str = String(s ?? '').trim(), re = /([-+]?\d*\.?\d+)\s*([a-zA-Z]+)[\s,]*/y
+  let ms = 0, mo = 0, m, i = 0
+  if (!str) return null
+  while ((m = re.exec(str))) {
+    const u = UNITS[m[2]] ?? UNITS[m[2].toLowerCase().replace(/s$/, '')] ?? (m[2].length > 1 ? null : UNITS[m[2].toLowerCase()])
+    if (!u) return null
+    if (u[0]) ms += m[1] * u[0]; else mo += m[1] * u[1]
+    i = re.lastIndex
+  }
+  return i === str.length ? new Dur(ms, mo) : null
+}
+function addDur(d, u, sign) {
+  const r = new Date(d)
+  if (u.mo) r.setMonth(r.getMonth() + sign * u.mo)
+  if (u.ms % DAY === 0) r.setDate(r.getDate() + sign * u.ms / DAY); else r.setTime(r.getTime() + sign * u.ms)
+  if (d.dateOnly && u.ms % DAY === 0) r.dateOnly = true
+  return r
+}
+const pad = (n, w = 2) => String(n).padStart(w, '0')
+const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+const WD = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+function fmtDate(d, f = 'YYYY-MM-DD') {
+  const h = d.getHours(), T = {
+    YYYY: d.getFullYear(), YY: pad(d.getFullYear() % 100), MMMM: MON[d.getMonth()], MMM: MON[d.getMonth()].slice(0, 3), MM: pad(d.getMonth() + 1), M: d.getMonth() + 1,
+    DD: pad(d.getDate()), D: d.getDate(), dddd: WD[d.getDay()], ddd: WD[d.getDay()].slice(0, 3), HH: pad(h), H: h, hh: pad(h % 12 || 12), h: h % 12 || 12,
+    mm: pad(d.getMinutes()), ss: pad(d.getSeconds()), A: h < 12 ? 'AM' : 'PM', a: h < 12 ? 'am' : 'pm',
+  }
+  return String(f).replace(/\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|HH|H|hh|h|mm|ss|A|a/g, (t, lit) => lit ?? String(T[t]))
+}
+function fmtDur(u) {
+  let ms = Math.abs(u.total)
+  const out = [], sign = u.total < 0 ? '-' : ''
+  for (const [n, k] of [[DAY, 'd'], [36e5, 'h'], [6e4, 'm'], [1e3, 's']]) if (ms >= n && out.length < 2) { out.push(Math.floor(ms / n) + k); ms %= n }
+  return out.length ? sign + out.join(' ') : '0s'
+}
+const truthy = v => v == null ? false : Array.isArray(v) ? v.length > 0 : typeof v === 'number' ? v !== 0 && !isNaN(v) : v === '' ? false : !!v
+const isEmpty = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (isObj(v) && !Object.keys(v).length)
+const typeName = v => v == null ? 'null' : Array.isArray(v) ? 'list' : v instanceof Date ? 'date' : v instanceof Link ? 'link' : v instanceof Dur ? 'duration' : v instanceof NS ? v.kind : typeof v
+const str = v => v == null ? '' : formatValue(v).text
+
+// ------------------------------------------------------------ expressions
+const OPS = ['==', '!=', '>=', '<=', '&&', '||', '>', '<', '!', '+', '-', '*', '/', '%', '(', ')', '[', ']', ',', '.']
+const BP = { '||': 1, '&&': 2, '==': 3, '!=': 3, '<': 4, '>': 4, '<=': 4, '>=': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6 }
+function lex(src) {
+  const T = []
+  let i = 0, m
+  while (i < src.length) {
+    const c = src[i], at = i, rest = src.slice(i)
+    if (/\s/.test(c)) { i++; continue }
+    if ((m = /^(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?/.exec(rest)) && !(c === '.' && T.length && /id|\)|\]/.test(T.at(-1).k + T.at(-1).v))) { T.push({ k: 'num', v: +m[0], at }); i += m[0].length; continue }
+    if (c === '"' || c === "'") { const q = quoted(src, i, true); if (!q) throw new SyntaxError(`Unterminated string starting at position ${at + 1}`); T.push({ k: 'str', v: q[0], at }); i = q[1]; continue }
+    if ((m = /^[\p{L}_$][\p{L}\p{N}_$]*/u.exec(rest))) { T.push({ k: 'id', v: m[0], at }); i += m[0].length; continue }
+    const op = OPS.find(o => src.startsWith(o, i))
+    if (!op) throw new SyntaxError(c === '=' ? `Use "==" to compare (position ${at + 1})` : c === '&' || c === '|' ? `Use "${c}${c}" (position ${at + 1})` : `Unexpected character "${c}" at position ${at + 1}`)
+    T.push({ k: 'op', v: op, at }); i += op.length
+  }
+  T.push({ k: 'end', at: src.length })
+  return T
+}
+/** expression source -> AST; throws SyntaxError with a position */
+export function parseExpression(src) {
+  const T = lex(String(src))
+  let p = 0
+  const desc = t => t.k === 'end' ? 'end of expression' : t.k === 'str' ? 'string' : `"${t.v}"`
+  const fail = (msg, t = T[p]) => { throw new SyntaxError(`${msg} at position ${t.at + 1}`) }
+  const is = v => T[p].k === 'op' && T[p].v === v
+  const expect = (v, open) => { if (is(v)) return p++; fail(`Expected "${v}"${open ? ` to close "${open}"` : ''} but found ${desc(T[p])}`) }
+  const args = (close, open) => { const a = []; while (!is(close)) { a.push(expr(0)); if (!is(',')) break; p++ } expect(close, open); return a }
+  function prefix() {
+    const t = T[p++]
+    if (t.k === 'num' || t.k === 'str') return { t: 'lit', v: t.v }
+    if (t.k === 'id') return t.v === 'true' || t.v === 'false' ? { t: 'lit', v: t.v === 'true' } : t.v === 'null' ? { t: 'lit', v: null } : { t: 'id', name: t.v }
+    if (t.v === '(') { const e = expr(0); expect(')', '('); return e }
+    if (t.v === '[') return { t: 'arr', items: args(']', '[') }
+    if (t.v === '!' || t.v === '-') return { t: 'un', op: t.v, a: expr(7) }
+    p--
+    fail(t.k === 'end' ? 'Unexpected end of expression' : `Unexpected ${desc(t)}`)
+  }
+  function expr(min) {
+    let left = prefix()
+    for (;;) {
+      const t = T[p]
+      if (t.k === 'end') break
+      if (t.k !== 'op') fail(`Unexpected ${desc(t)}; expected an operator`)
+      if (t.v === '.') { p++; const id = T[p++]; if (id.k !== 'id') fail('Expected a name after "."', id); left = { t: 'mem', o: left, name: id.v }; continue }
+      if (t.v === '[') { p++; const i = expr(0); expect(']', '['); left = { t: 'idx', o: left, i }; continue }
+      if (t.v === '(') { p++; left = { t: 'call', f: left, args: args(')', '(') }; continue }
+      const bp = BP[t.v]
+      if (!bp || bp <= min) break
+      p++
+      left = { t: 'bin', op: t.v, a: left, b: expr(bp) }
+    }
+    return left
+  }
+  const e = expr(0)
+  if (T[p].k !== 'end') fail(`Unexpected ${desc(T[p])}`)
+  return e
+}
+const CACHE = new Map()
+function compile(src) {
+  let c = CACHE.get(src)
+  if (!c) { try { c = { ast: parseExpression(src) } } catch (e) { c = { error: e.message } } if (CACHE.size > 5000) CACHE.clear(); CACHE.set(src, c) }
+  return c
+}
+
+class NS { constructor(kind, note) { this.kind = kind; this.note = note } }
+const err = (cx, m) => cx.errs.add(m)
+function prop(note, k) {
+  if (!note) return null
+  if (own(note.props, k)) return note.props[k] ?? null
+  const lk = String(k).toLowerCase(), hit = Object.keys(note.props).find(x => x.toLowerCase() === lk)
+  return hit ? note.props[hit] ?? null : null
+}
+function fileTags(note) {
+  const t = prop(note, 'tags') ?? prop(note, 'tag')
+  return (Array.isArray(t) ? t : t == null ? [] : String(t).split(/[\s,]+/)).map(x => String(x).replace(/^#/, '')).filter(Boolean)
+}
+const fileLinks = note => Object.values(note.props).flatMap(v => arr(v)).filter(v => v instanceof Link)
+function fileField(note, k, cx) {
+  if (!note) return null
+  const f = note.file
+  if (k === 'tags') return fileTags(note)
+  if (k === 'links') return fileLinks(note)
+  if (k === 'properties') return note.props
+  if (k === 'file') return new NS('file', note)
+  if (own(f, k)) return f[k] ?? null
+  err(cx, `Unknown file property "file.${k}"`)
+  return null
+}
+function formula(name, cx) {
+  if (cx.fc.has(name)) return cx.fc.get(name)
+  if (!cx.F.has(name)) { err(cx, `Unknown formula "formula.${name}"`); return null }
+  if (cx.fs.includes(name)) { err(cx, `Formula cycle: ${[...cx.fs.slice(cx.fs.indexOf(name)), name].join(' → ')}`); return null }
+  cx.fs.push(name)
+  const v = evalSrc(String(cx.F.get(name)), cx, `formula.${name}`)
+  cx.fs.pop()
+  cx.fc.set(name, v)
+  return v
+}
+function evalSrc(src, cx, where) {
+  const c = compile(src)
+  if (c.error) { err(cx, `${where}: ${c.error}`); return null }
+  try { return ev(c.ast, cx) } catch (e) { err(cx, `${where}: ${e.message}`); return null }
+}
+function ev(n, cx) {
+  switch (n.t) {
+    case 'lit': return n.v
+    case 'arr': return n.items.map(x => ev(x, cx))
+    case 'id': return n.name === 'note' || n.name === 'file' || n.name === 'formula' ? new NS(n.name, cx.note) : n.name === 'this' ? new NS('this', cx.self) : prop(cx.note, n.name)
+    case 'un': { const a = ev(n.a, cx); return n.op === '!' ? !truthy(a) : typeof a === 'number' ? -a : a instanceof Dur ? new Dur(-a.ms, -a.mo) : null }
+    case 'mem': return member(ev(n.o, cx), n.name, cx)
+    case 'idx': {
+      const o = ev(n.o, cx), i = ev(n.i, cx)
+      if (o instanceof NS) return member(o, String(i), cx)
+      if ((Array.isArray(o) || typeof o === 'string') && typeof i === 'number') return o.at(Math.trunc(i)) ?? null
+      return isObj(o) && own(o, i) ? o[i] : null
+    }
+    case 'call': return call(n, cx)
+    case 'bin': {
+      if (n.op === '&&') return truthy(ev(n.a, cx)) && truthy(ev(n.b, cx))
+      if (n.op === '||') return truthy(ev(n.a, cx)) || truthy(ev(n.b, cx))
+      const a = ev(n.a, cx), b = ev(n.b, cx)
+      if (n.op === '==') return eq(a, b, cx)
+      if (n.op === '!=') return !eq(a, b, cx)
+      if (BP[n.op] === 4) { const c = cmp(a, b); return c == null ? false : n.op === '<' ? c < 0 : n.op === '>' ? c > 0 : n.op === '<=' ? c <= 0 : c >= 0 }
+      return arith(n.op, a, b)
+    }
+  }
+}
+function member(o, k, cx) {
+  if (o == null) return null
+  if (o instanceof NS) {
+    if (o.kind === 'note') return prop(o.note, k)
+    if (o.kind === 'file') return fileField(o.note, k, cx)
+    if (o.kind === 'formula') return formula(k, cx)
+    return k === 'file' ? new NS('file', o.note) : k === 'note' ? new NS('note', o.note) : prop(o.note, k)
+  }
+  if (k === 'length' && (typeof o === 'string' || Array.isArray(o))) return o.length
+  if (o instanceof Date) {
+    const D = { year: o.getFullYear(), month: o.getMonth() + 1, day: o.getDate(), hour: o.getHours(), minute: o.getMinutes(), second: o.getSeconds(), millisecond: o.getMilliseconds() }
+    if (own(D, k)) return D[k]
+  }
+  if (o instanceof Dur) { const U = { days: DAY, hours: 36e5, minutes: 6e4, seconds: 1e3, milliseconds: 1 }; if (own(U, k)) return Math.trunc(o.total / U[k]) }
+  if (o instanceof Link && (k === 'path' || k === 'display')) return k === 'path' ? o.path ?? linkPath(o, cx) : o.text
+  if (isObj(o) && own(o, k)) return o[k]
+  err(cx, `Unknown property "${k}" on ${typeName(o)}`)
+  return null
+}
+const FUNCS = {
+  link: (cx, t, d) => t instanceof Link ? t : t == null ? null : new Link(String(t), d == null ? null : str(d), cx.basePath),
+  date: (cx, x) => x instanceof Date ? new Date(x) : typeof x === 'number' ? mkDate(x) : x == null ? null : parseDate(str(x)),
+  now: cx => new Date(cx.now),
+  today: cx => { const d = new Date(cx.now); return mkDate(new Date(d.getFullYear(), d.getMonth(), d.getDate()), true) },
+  number: (cx, x) => typeof x === 'number' ? x : typeof x === 'boolean' ? +x : x instanceof Date ? +x : x instanceof Dur ? x.total : typeof x === 'string' && x.trim() && !isNaN(+x) ? +x : null,
+  list: (cx, x) => arr(x),
+  duration: (cx, x) => parseDur(x),
+  max: (cx, ...a) => extreme(a, 1),
+  min: (cx, ...a) => extreme(a, -1),
+}
+function extreme(a, s) {
+  let best = null
+  for (const v of a.flat()) if (v != null && (best == null || (cmp(v, best) ?? 0) * s > 0)) best = v
+  return best
+}
+function call(n, cx) {
+  const f = n.f, A = () => n.args.map(x => ev(x, cx))
+  if (f.t === 'id') {
+    if (f.name === 'if') return truthy(ev(n.args[0] ?? { t: 'lit', v: null }, cx)) ? (n.args[1] ? ev(n.args[1], cx) : null) : (n.args[2] ? ev(n.args[2], cx) : null)
+    if (own(FUNCS, f.name)) return FUNCS[f.name](cx, ...A())
+    err(cx, `Unknown function "${f.name}()"`)
+    return null
+  }
+  if (f.t !== 'mem') { err(cx, 'That is not a function'); return null }
+  return method(ev(f.o, cx), f.name, A(), cx)
+}
+const tagNorm = t => String(t).replace(/^#/, '').toLowerCase()
+function method(o, k, a, cx) {
+  if (k === 'isEmpty') return isEmpty(o)
+  if (k === 'toString') return str(o)
+  if (o == null) return null
+  if (o instanceof NS && o.kind === 'file') {
+    const note = o.note
+    if (!note) return null
+    if (k === 'inFolder') { const f = str(a[0]).replace(/^\/+|\/+$/g, ''); return !f || note.file.folder === f || note.file.folder.startsWith(f + '/') }
+    if (k === 'hasTag') { const T = fileTags(note).map(tagNorm); return a.flat().some(t => T.some(x => x === tagNorm(t) || x.startsWith(tagNorm(t) + '/'))) }
+    if (k === 'hasLink') { const key = linkKey(toLink(a[0], cx, cx.basePath), cx); return fileLinks(note).some(l => linkKey(l, cx) === key) }
+    if (k === 'hasProperty') return prop(note, str(a[0])) != null || own(note.props, str(a[0]))
+    if (k === 'asLink') { const l = new Link(note.path, a[0] == null ? note.file.basename : str(a[0])); l.path = note.path; return l }
+  }
+  if (Array.isArray(o)) {
+    const has = x => o.some(y => eq(y, x, cx))
+    const L = { contains: () => has(a[0]), containsAll: () => a.flat().every(has), containsAny: () => a.flat().some(has), join: () => o.map(str).join(a[0] == null ? ', ' : str(a[0])),
+      unique: () => o.filter((x, i) => o.findIndex(y => eq(x, y, cx)) === i) }
+    if (own(L, k)) return L[k]()
+  }
+  if (o instanceof Date) {
+    if (k === 'format') return fmtDate(o, a[0] == null ? undefined : str(a[0]))
+    if (k === 'date') return mkDate(new Date(o.getFullYear(), o.getMonth(), o.getDate()), true)
+  }
+  if (typeof o === 'number') {
+    const N = { toFixed: () => o.toFixed(a[0] ?? 0), round: () => { const m = 10 ** (a[0] ?? 0); return Math.round(o * m) / m } }
+    if (own(N, k)) return N[k]()
+  }
+  if (typeof o === 'string' || o instanceof Link) {
+    const s = o instanceof Link ? o.target : o, x = str(a[0])
+    const S = { contains: () => s.includes(x), startsWith: () => s.startsWith(x), endsWith: () => s.endsWith(x), lower: () => s.toLowerCase(), upper: () => s.toUpperCase(),
+      trim: () => s.trim(), split: () => s.split(a[0] == null ? ',' : x), replace: () => s.split(x).join(str(a[1])) }
+    if (own(S, k)) return S[k]()
+  }
+  err(cx, `Unknown method "${k}()" on ${typeName(o)}`)
+  return null
+}
+const toLink = (v, cx, from) => v instanceof Link ? v : new Link(str(v), null, from ?? cx.note?.path ?? null)
+const linkPath = (l, cx) => l.path || (cx.resolve ? cx.resolve(l.target, l.from) : null) || null
+const linkKey = (l, cx) => { const p = linkPath(l, cx); return p ? 'p:' + p : 't:' + l.target.split('#')[0].trim().toLowerCase().split('/').pop().replace(/\.md$/, '') }
+function eq(a, b, cx) {
+  if (a == null || b == null) return a == null && b == null
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => eq(x, b[i], cx))
+  if (a instanceof Link || b instanceof Link) return linkKey(toLink(a, cx), cx) === linkKey(toLink(b, cx), cx)
+  if (a instanceof Date || b instanceof Date || a instanceof Dur || b instanceof Dur || typeof a !== typeof b) { const c = cmp(a, b); if (c != null) return c === 0 }
+  return a === b
+}
+const toDate = x => x instanceof Date ? x : typeof x === 'string' ? parseDate(x) : typeof x === 'number' ? new Date(x) : null
+const numStr = x => typeof x === 'string' && x.trim() !== '' && !isNaN(+x)
+const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+function cmp(a, b) {
+  if (a == null || b == null) return null
+  if (a instanceof Date || b instanceof Date) { const x = toDate(a), y = toDate(b); return x && y ? Math.sign(x - y) : null }
+  if (a instanceof Dur || b instanceof Dur) { const x = parseDur(a), y = parseDur(b); return x && y ? Math.sign(x.total - y.total) : null }
+  if (typeof a === 'number' || typeof b === 'number') { const x = typeof a === 'number' ? a : numStr(a) ? +a : null, y = typeof b === 'number' ? b : numStr(b) ? +b : null; return x == null || y == null ? null : Math.sign(x - y) }
+  if (typeof a === 'boolean' && typeof b === 'boolean') return a - b
+  if ((typeof a === 'string' || a instanceof Link) && (typeof b === 'string' || b instanceof Link)) return Math.sign(coll.compare(str(a), str(b)))
+  return null
+}
+function arith(op, a, b) {
+  if (a == null || b == null) return null
+  if (typeof a === 'number' && typeof b === 'number') return op === '+' ? a + b : op === '-' ? a - b : op === '*' ? a * b : b === 0 ? null : op === '/' ? a / b : a % b
+  if (a instanceof Date && (op === '+' || op === '-')) {
+    if (op === '-' && (b instanceof Date || (typeof b === 'string' && !parseDur(b) && toDate(b)))) return new Dur(a - toDate(b))
+    const u = parseDur(b)
+    return u ? addDur(a, u, op === '+' ? 1 : -1) : null
+  }
+  if (b instanceof Date && op === '+') return arith('+', b, a)
+  if (a instanceof Dur) {
+    const u = parseDur(b)
+    if ((op === '+' || op === '-') && u && !(b instanceof Date)) { const s = op === '+' ? 1 : -1; return new Dur(a.ms + s * u.ms, a.mo + s * u.mo) }
+    if (typeof b === 'number' && (op === '*' || op === '/') && (op === '*' || b)) { const f = op === '*' ? b : 1 / b; return new Dur(a.ms * f, a.mo * f) }
+  }
+  if (op === '+' && Array.isArray(a) && Array.isArray(b)) return [...a, ...b]
+  if (op === '+' && (typeof a === 'string' || typeof b === 'string')) return str(a) + str(b)
+  return null
+}
+
+/** evaluate one expression for one note (handy for tests and previews) */
+export function evaluate(src, note = null, opts = {}) {
+  const cx = context({ formulas: opts.formulas }, [], opts)
+  const v = evalSrc(String(src), { ...cx, note, fc: new Map(), fs: [] }, 'expression')
+  return { value: v, errors: [...cx.errs] }
+}
+function context(config, notes, o) {
+  const self = notes.find(n => n.path === o.thisPath) || (o.thisPath ? { path: o.thisPath, props: {}, file: fileInfo(o.thisPath, {}) } : null)
+  return { self, now: o.now != null ? new Date(o.now) : new Date(), resolve: o.resolve, errs: new Set(), F: new Map(pairs(config.formulas)), basePath: o.basePath ?? o.thisPath ?? null }
+}
+
+// ------------------------------------------------------------ notes
+function fileInfo(path, r) {
+  const name = path.split('/').pop(), dot = name.lastIndexOf('.')
+  return { name, basename: dot > 0 ? name.slice(0, dot) : name, ext: dot > 0 ? name.slice(dot + 1) : '', path, folder: path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '',
+    size: r.size ?? null, ctime: r.ctime != null ? new Date(r.ctime) : null, mtime: r.mtime != null ? new Date(r.mtime) : null }
+}
+const WIKI = /^\[\[[^[\]\n]+\]\]$/
+function retype(v, from) {
+  if (Array.isArray(v)) return v.map(x => retype(x, from))
+  if (typeof v !== 'string') return v
+  if (WIKI.test(v)) return new Link(v, null, from)
+  return DATE_RE.test(v) ? parseDate(v) ?? v : v
+}
+/** /api/props rows [{path, fm, size, mtime, ctime}] -> [{path, props, file}] */
+export function toNotes(rows, resolvePath) {
+  return arr(rows).map(r => {
+    const path = String(r.path), props = {}, fm = r.fm
+    if (typeof fm === 'string') {
+      const nl = fm.includes('\r\n') ? '\r\n' : '\n'
+      const P = fmParse('---' + nl + fm + (fm === '' || fm.endsWith('\n') ? '' : nl) + '---' + nl)
+      if (P.ok) {
+        for (const { key, type, value } of P.props) {
+          props[key] = type === 'number' ? Number(value) : type === 'bool' ? value : type === 'empty' ? null : type === 'date' || type === 'datetime' ? parseDate(value) ?? value
+            : type === 'link' ? new Link(value, null, path) : type === 'list' ? value.map(x => WIKI.test(x) ? new Link(x, null, path) : x) : value
+        }
+      } else {
+        const y = yaml(fm).v
+        if (isObj(y)) for (const k of Object.keys(y)) props[k] = retype(y[k], path)
+      }
+    }
+    if (resolvePath) for (const l of Object.values(props).flatMap(arr)) if (l instanceof Link) l.path = resolvePath(l.target, path) ?? null
+    return { path, props, file: fileInfo(path, r) }
+  })
+}
+/**
+ * Link resolver over every vault path (notes and other files): the name as
+ * written, then as a note (.md); exact path first, then basename/suffix matches
+ * ranked by the folder they share with `from`, then the shortest path.
+ */
+export function makeResolver(paths) {
+  const P = [...paths], exact = new Map(), lower = new Map(), byName = new Map(), memo = new Map()
+  P.forEach(p => { exact.set(p, p); const l = p.toLowerCase(); if (!lower.has(l)) lower.set(l, p); const n = l.split('/').pop(); byName.has(n) ? byName.get(n).push(p) : byName.set(n, [p]) })
+  return (target, from = '') => {
+    const t = String(target ?? '').split('|')[0].split('#')[0].trim().replace(/^\/+/, '')
+    if (!t) return null
+    const dir = String(from || '').split('/').slice(0, -1), key = t + '\0' + dir.join('/')
+    if (memo.has(key)) return memo.get(key)
+    let r = null
+    for (const f of /\.md$/i.test(t) ? [t] : [t, t + '.md']) {
+      const lf = f.toLowerCase()
+      r = exact.get(f) ?? lower.get(lf) ?? null
+      if (r) break
+      const near = p => { const s = p.split('/'); let i = 0; while (i < dir.length && i < s.length - 1 && s[i] === dir[i]) i++; return i }
+      const hits = (byName.get(lf.split('/').pop()) || []).filter(p => p.toLowerCase().endsWith('/' + lf))
+      hits.sort((a, b) => near(b) - near(a) || a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b))
+      if ((r = hits[0] ?? null)) break
+    }
+    memo.set(key, r)
+    return r
+  }
+}
+
+// ------------------------------------------------------------ views
+const VIEW_TYPES = new Set(['table', 'cards', 'list'])
+function testFilter(f, cx) {
+  if (f == null) return true
+  if (Array.isArray(f)) return f.every(x => testFilter(x, cx))
+  if (isObj(f)) {
+    if (own(f, 'and')) return arr(f.and).every(x => testFilter(x, cx))
+    if (own(f, 'or')) return arr(f.or).some(x => testFilter(x, cx))
+    if (own(f, 'not')) return !arr(f.not).some(x => testFilter(x, cx))
+    err(cx, 'Filter groups must use "and", "or" or "not"')
+    return false
+  }
+  return truthy(evalSrc(String(f), cx, `filter "${f}"`))
+}
+const propName = id => { const m = /^note\[(["'])(.*)\1\]$/.exec(id) || /^note\.(.+)$/.exec(id); return m ? m[2] ?? m[1] : id }
+const colKind = id => /^file\./.test(id) ? 'file' : /^formula\./.test(id) ? 'formula' : 'note'
+function colValue(id, cx) {
+  const k = colKind(id)
+  return k === 'file' ? fileField(cx.note, id.slice(5), cx) : k === 'formula' ? formula(id.slice(8), cx) : prop(cx.note, propName(id))
+}
+const FILE_LABEL = { 'file.name': 'Name', 'file.basename': 'Name', 'file.path': 'Path', 'file.folder': 'Folder', 'file.ext': 'Extension', 'file.size': 'Size', 'file.ctime': 'Created', 'file.mtime': 'Modified', 'file.tags': 'Tags', 'file.links': 'Links' }
+function column(id, P) {
+  const kind = colKind(id), pr = kind === 'note' ? propName(id) : null
+  const d = [id, pr && 'note.' + pr, pr].map(k => k && own(P, k) && isObj(P[k]) ? P[k].displayName : null).find(x => x != null)
+  return { id, label: d != null ? String(d) : kind === 'file' ? FILE_LABEL[id] ?? id.slice(5) : kind === 'formula' ? id.slice(8) : pr, kind, prop: pr, editable: kind === 'note' }
+}
+function sortCmp(a, b, dir) {
+  const ea = isEmpty(a), eb = isEmpty(b)
+  if (ea || eb) return ea && eb ? 0 : ea ? 1 : -1
+  const c = cmp(Array.isArray(a) ? str(a) : a, Array.isArray(b) ? str(b) : b)
+  return dir * (c ?? (coll.compare(typeName(a), typeName(b)) || coll.compare(str(a), str(b))))
+}
+const viewList = config => (Array.isArray(config?.views) && config.views.length ? config.views : [{ type: 'table', name: 'Table' }]).map(v => isObj(v) ? v : {})
+function pickView(config, name) {
+  const views = viewList(config), names = views.map((v, i) => v.name != null ? String(v.name) : `View ${i + 1}`)
+  let i = typeof name === 'number' ? name : names.indexOf(name)
+  if (!(i >= 0 && i < views.length)) i = 0
+  return { views, names, i, V: views[i] }
+}
+function attachPaths(v, cx) {
+  for (const l of arr(v)) if (l instanceof Link && !l.path) l.path = linkPath(l, cx)
+  return v
+}
+/** run one view: see the contract for the result shape */
+export function runView(config, notes, opts = {}) {
+  config = isObj(config) ? config : {}
+  notes = arr(notes)
+  const { views, names, i: vi, V } = pickView(config, opts.viewName), base = context(config, notes, opts)
+  const rows = []
+  for (const note of notes) {
+    const cx = { ...base, note, fc: new Map(), fs: [] }
+    if (testFilter(config.filters, cx) && testFilter(V.filters, cx)) rows.push(cx)
+  }
+  const sort = arr(V.sort).map(s => typeof s === 'string' ? { property: s } : s).filter(s => isObj(s) && s.property != null)
+    .map(s => ({ property: String(s.property), direction: /^desc/i.test(s.direction) ? 'DESC' : 'ASC' }))
+  const keyed = rows.map((cx, i) => ({ cx, i, k: sort.map(s => colValue(s.property, cx)) }))
+  keyed.sort((a, b) => { for (let j = 0; j < sort.length; j++) { const c = sortCmp(a.k[j], b.k[j], sort[j].direction === 'DESC' ? -1 : 1); if (c) return c } return a.i - b.i })
+  const limit = typeof V.limit === 'number' && V.limit > 0 ? Math.floor(V.limit) : null, shown = limit ? keyed.slice(0, limit) : keyed
+  let ids = arr(V.order).map(String)
+  if (!ids.length) ids = Object.keys(isObj(config.properties) ? config.properties : {})
+  if (!ids.length) ids = ['file.name']
+  const image = V.image != null ? String(V.image) : null, cellIds = image && !ids.includes(image) ? [...ids, image] : ids
+  const mk = ({ cx }) => ({ path: cx.note.path, cells: Object.fromEntries(cellIds.map(id => {
+    if (id === 'file.name') { const l = new Link(cx.note.path, cx.note.file.basename); l.path = cx.note.path; return [id, l] }
+    return [id, attachPaths(colValue(id, cx), cx)]
+  })) })
+  const g = isObj(V.groupBy) ? V.groupBy : typeof V.groupBy === 'string' ? { property: V.groupBy } : null
+  let groups, groupBy = null
+  if (g && g.property != null) {
+    groupBy = { property: String(g.property), direction: /^desc/i.test(g.direction) ? 'DESC' : 'ASC' }
+    const m = new Map()
+    for (const r of shown) {
+      const v = attachPaths(colValue(groupBy.property, r.cx), r.cx)
+      const k = isEmpty(v) ? '' : v instanceof Link ? linkKey(v, r.cx) : v instanceof Date ? 'd:' + +v : typeName(v) + ':' + str(v).toLowerCase()
+      if (!m.has(k)) m.set(k, { key: k, value: isEmpty(v) ? null : v, rows: [] })
+      m.get(k).rows.push(mk(r))
+    }
+    groups = [...m.values()].sort((a, b) => sortCmp(a.value, b.value, groupBy.direction === 'DESC' ? -1 : 1)).map(x => ({ key: x.key, label: str(x.value), value: x.value, rows: x.rows }))
+  } else groups = [{ key: null, label: '', value: null, rows: shown.map(mk) }]
+  return {
+    views: views.map((v, i) => ({ name: names[i], type: VIEW_TYPES.has(v.type) ? v.type : 'table' })),
+    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => column(id, config.properties)), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy },
+    errors: [...base.errs],
+  }
+}
+
+/** a value -> {text, kind, links?, items?} for display */
+export function formatValue(v) {
+  if (isEmpty(v)) return { text: '', kind: 'empty' }
+  if (typeof v === 'boolean') return { text: String(v), kind: 'bool' }
+  if (typeof v === 'number') return { text: Number.isFinite(v) ? String(Math.round(v * 1e6) / 1e6) : String(v), kind: 'number' }
+  if (v instanceof Date) return isNaN(v) ? { text: '', kind: 'empty' } : { text: fmtDate(v, v.dateOnly ? 'YYYY-MM-DD' : 'YYYY-MM-DD HH:mm'), kind: 'date' }
+  if (v instanceof Link) return { text: v.text, kind: 'link', links: [{ text: v.text, target: v.target, path: v.path }] }
+  if (v instanceof Dur) return { text: fmtDur(v), kind: 'text' }
+  if (Array.isArray(v)) { const items = v.map(formatValue).filter(x => x.kind !== 'empty'); return { text: items.map(x => x.text).join(', '), kind: 'list', items, links: items.flatMap(x => x.links || []) } }
+  if (isObj(v)) return { text: JSON.stringify(v), kind: 'text' }
+  return { text: String(v), kind: 'text' }
+}
+
+// ------------------------------------------------------------ new rows
+const yq = s => { s = String(s); return /^[\p{L}_][\p{L}\p{N} _./()-]*$/u.test(s) && !/\s$/.test(s) && !/^(true|false|null|yes|no|on|off)$/i.test(s) ? s : JSON.stringify(s) }
+const yval = v => typeof v === 'string' ? yq(v) : v == null ? 'null' : String(v)
+/** properties a new note needs to pass the view's equality filters: {key: yamlValueText} */
+export function newNoteProps(config, viewName, thisPath) {
+  const out = {}, { V } = pickView(isObj(config) ? config : {}, viewName)
+  const wiki = t => JSON.stringify(`[[${t}]]`)
+  const selfLink = () => thisPath ? wiki(String(thisPath).split('/').pop().replace(/\.md$/i, '')) : null
+  const isId = (n, name) => n?.t === 'id' && n.name === name
+  const propOf = n => n.t === 'id' && !['note', 'file', 'formula', 'this'].includes(n.name) ? n.name
+    : n.t === 'mem' && isId(n.o, 'note') ? n.name : n.t === 'idx' && isId(n.o, 'note') && n.i.t === 'lit' ? String(n.i.v) : null
+  const yamlOf = n => {
+    if (n.t === 'lit') return n.v == null ? null : yval(n.v)
+    if (n.t === 'call' && isId(n.f, 'link') && n.args[0]?.t === 'lit') return wiki(new Link(String(n.args[0].v)).target + (n.args[1]?.t === 'lit' ? '|' + n.args[1].v : ''))
+    if (isId(n, 'this') || (n.t === 'mem' && isId(n.o, 'this') && n.name === 'file') || (n.t === 'call' && n.f.t === 'mem' && n.f.name === 'asLink' && n.f.o.t === 'mem' && isId(n.f.o.o, 'this'))) return selfLink()
+    if (n.t === 'arr' && n.items.every(x => x.t === 'lit')) return '[' + n.items.map(x => yval(x.v)).join(', ') + ']'
+    return null
+  }
+  const conj = n => {
+    if (n.t === 'bin' && n.op === '&&') { conj(n.a); conj(n.b); return }
+    if (n.t === 'bin' && n.op === '==') {
+      let k = propOf(n.a), v = n.b
+      if (k == null) { k = propOf(n.b); v = n.a }
+      const y = k != null ? yamlOf(v) : null
+      if (y != null) out[k] = y
+      return
+    }
+    if (propOf(n) != null) { out[propOf(n)] = 'true'; return }
+    if (n.t === 'un' && n.op === '!' && propOf(n.a) != null) { out[propOf(n.a)] = 'false'; return }
+    if (n.t === 'call' && n.f.t === 'mem') {
+      const lits = n.args.filter(x => x.t === 'lit' && x.v != null).map(x => yval(String(x.v).replace(/^#/, '')))
+      if (n.f.name === 'hasTag' && isId(n.f.o, 'file') && lits.length) out.tags = '[' + lits.slice(0, 1).join(', ') + ']'
+      const k = propOf(n.f.o)
+      if (n.f.name === 'contains' && k != null && n.args[0]) { const y = yamlOf(n.args[0]); if (y != null) out[k] = '[' + y + ']' }
+    }
+  }
+  const visit = f => {
+    if (Array.isArray(f)) f.forEach(visit)
+    else if (isObj(f)) { if (own(f, 'and')) visit(arr(f.and)) }
+    else if (f != null) { const c = compile(String(f)); if (c.ast) conj(c.ast) }
+  }
+  visit(config?.filters)
+  visit(V.filters)
+  return out
+}
+
+// ------------------------------------------------------------ editing
+function emit(key, v, ind, off = 2) {
+  const head = ' '.repeat(ind) + yqKey(key) + ':'
+  if (Array.isArray(v)) return v.length ? [head, ...v.flatMap(x => emitItem(x, ind + off))] : [head + ' []']
+  if (isObj(v)) { const ks = Object.keys(v); return ks.length ? [head, ...ks.flatMap(k => emit(k, v[k], ind + 2))] : [head + ' {}'] }
+  return [head + (v == null ? '' : ' ' + yval(v))]
+}
+const yqKey = k => /^[^\s#'"[\]{},&*!|>%@`-][^:#]*$/.test(k) && !/\s$/.test(k) ? k : JSON.stringify(k)
+function emitItem(x, ind) {
+  const sp = ' '.repeat(ind)
+  if (isObj(x) && Object.keys(x).length) { const ls = Object.keys(x).flatMap(k => emit(k, x[k], ind + 2)); ls[0] = sp + '- ' + ls[0].slice(ind + 2); return ls }
+  if (Array.isArray(x)) return [sp + '- [' + x.map(yval).join(', ') + ']']
+  return [sp + '- ' + yval(x)]
+}
+/**
+ * Line-preserving edit of .base text. edit is one of
+ *   {type:'sort', view, sort:[{property, direction}]}   (empty list removes it)
+ *   {type:'order', view, order:[ids]}
+ *   {type:'view-rename', view, name}
+ *   {type:'view-add', view:{type, name, order?, ...}}
+ *   {type:'set', view, key, value}                      (value null removes it)
+ * `view` is a view name or index. Unchanged values return the text as is.
+ */
+export function editBase(text, edit) {
+  text = String(text ?? '')
+  const { doc } = yaml(text), L = text.split('\n'), cr = /\r\n/.test(text) ? '\r' : ''
+  const splice = (at, del, add) => {
+    const atEnd = at + del >= L.length && !/\r$/.test(L.at(-1))
+    if (at >= L.length && L.length && L.at(-1) !== '') L[L.length - 1] += cr
+    const lines = add.map(l => l + cr)
+    if (atEnd && lines.length && at + del >= L.length) lines[lines.length - 1] = lines.at(-1).replace(/\r$/, '')
+    L.splice(at, del, ...lines)
+    return L.join('\n')
+  }
+  if (!edit || (doc && doc.k !== 'map')) return text
+  const ve = doc?.entries.find(e => e.key === 'views'), items = ve?.node?.k === 'list' ? ve.node.items : null
+  if (edit.type === 'view-add') {
+    const v = isObj(edit.view) ? { type: 'table', ...edit.view } : { type: edit.viewType || 'table', name: String(edit.name ?? 'View') }
+    if (items) return splice(ve.end, 0, emitItem(v, ve.node.ind))
+    if (ve) return splice(ve.line, ve.end - ve.line, [' '.repeat(ve.ind) + 'views:', ...emitItem(v, ve.ind + 2)])
+    return splice(L.at(-1) === '' ? L.length - 1 : L.length, 0, ['views:', ...emitItem(v, 2)])
+  }
+  if (!items) return text
+  const idx = typeof edit.view === 'number' ? edit.view : items.findIndex(it => it.node?.k === 'map' && String(it.node.v.name) === String(edit.view))
+  const it = items[idx], m = it?.node
+  if (m?.k !== 'map') return text
+  const norm = s => arr(s).map(x => typeof x === 'string' ? { property: x, direction: 'ASC' } : { property: String(x.property), direction: /^desc/i.test(x.direction) ? 'DESC' : 'ASC' })
+  const [key, value] = edit.type === 'sort' ? ['sort', norm(edit.sort)] : edit.type === 'order' ? ['order', arr(edit.order).map(String)]
+    : edit.type === 'view-rename' ? ['name', String(edit.name)] : edit.type === 'set' && edit.key ? [String(edit.key), edit.value ?? null] : []
+  if (!key) return text
+  const remove = value == null || (key === 'sort' && !value.length)
+  const e = m.entries.find(x => x.key === key)
+  if (e ? JSON.stringify(m.v[key]) === JSON.stringify(value) : remove) return text
+  if (!e) return splice(m.entries.at(-1).end, 0, emit(key, value, m.ind))
+  const add = remove ? [] : emit(key, value, e.ind, e.node?.k === 'list' ? e.node.ind - e.ind : 2)
+  if (e.line === it.line) {
+    const pre = L[e.line].replace(/\r$/, '').slice(0, e.ind), nx = m.entries[m.entries.indexOf(e) + 1]
+    if (add.length) add[0] = pre + add[0].slice(e.ind)
+    else if (nx) { L[nx.line] = pre + L[nx.line].slice(nx.ind) } else add.push(pre.trimEnd())
+  }
+  return splice(e.line, e.end - e.line, add)
+}

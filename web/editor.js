@@ -554,6 +554,14 @@ export class Editor {
       if (type === 'audio') x.append(h('span', 'bw-emb-cap', name))
       return
     }
+    // a base renders its view in place; the shell owns data and editing
+    if (r && type === 'base' && files.renderBase) {
+      x.classList.add('bw-emb-basev')
+      const host = h('div', 'bw-base')
+      x.append(host)
+      try { files.renderBase(host, { target: t, path: r.path, sub: d.sub || null, readOnly: this.ro }) } catch (e) { console.error(e) }
+      return
+    }
     const meta = type === 'missing' ? 'Not found' : [KIND_LABEL[type] || (extOf(r?.name || t) || 'file').toUpperCase(), fmtSize(r?.size)].filter(Boolean).join(' · ')
     if (r && type === 'note') x.bwOpen = () => d.embed === 'href' ? this.linkOpts.navigate?.(t) : this.linkOpts.navigateWiki?.(t)
     else if (r && (r.path || r.url) && files.open) x.bwOpen = () => files.open(r.path ?? r.url, r)

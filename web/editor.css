@@ -134,6 +134,10 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-embonly .bw-emb-btn { display: inline-flex; }
 .bw-embonly .bw-emb-frame { display: block; width: 100%; height: 480px; margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color-scheme: light; }
 
+/* a base embed: the view itself, block-sized wherever it sits */
+.md-embed.bw-emb-basev { display: block; width: 100%; margin: 6px 0; line-height: 1.45; vertical-align: baseline; }
+.bw-emb-basev.bw-emb-sel { outline-offset: 4px; }
+
 /* a paragraph of embeds: files as cards, players at full size */
 .bw-embonly { line-height: 1.4; }
 .bw-embonly .bw-emb { margin: 3px 0; }
