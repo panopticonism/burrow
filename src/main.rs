@@ -5,6 +5,7 @@ mod assets;
 mod auth;
 mod error;
 mod files;
+mod history;
 mod links;
 mod migrate;
 mod notes;
@@ -47,6 +48,8 @@ pub struct AppState {
     pub write_lock: Mutex<()>,
     /// Upload size limit in bytes (`BURROW_MAX_UPLOAD_MB`, default 25).
     pub max_upload: u64,
+    /// History retention in days (`BURROW_HISTORY_DAYS`, default 365, 0 = forever).
+    pub history_days: u64,
 }
 
 fn max_upload_from_env() -> u64 {
@@ -56,6 +59,13 @@ fn max_upload_from_env() -> u64 {
             _ => fail(format!("invalid BURROW_MAX_UPLOAD_MB: {v}")),
         },
         _ => 25 * 1024 * 1024,
+    }
+}
+
+fn history_days_from_env() -> u64 {
+    match env::var("BURROW_HISTORY_DAYS") {
+        Ok(v) if !v.trim().is_empty() => v.trim().parse().unwrap_or_else(|_| fail(format!("invalid BURROW_HISTORY_DAYS: {v}"))),
+        _ => 365,
     }
 }
 
@@ -120,6 +130,7 @@ fn build_state() -> AppState {
         auth_lock: tokio::sync::Mutex::new(()),
         write_lock: Mutex::new(()),
         max_upload: max_upload_from_env(),
+        history_days: history_days_from_env(),
     }
 }
 
@@ -139,6 +150,7 @@ pub fn test_state(root: &Path) -> AppState {
         auth_lock: tokio::sync::Mutex::new(()),
         write_lock: Mutex::new(()),
         max_upload: 1024,
+        history_days: 365,
     }
 }
 
@@ -190,6 +202,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/refs", get(files::get_refs))
         .route("/api/upload", post(files::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/text", get(files::get_text).put(files::put_text))
+        .route("/api/history", get(history::list))
+        .route("/api/history/version", get(history::get_version))
+        .route("/api/history/restore", post(history::restore))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(security_headers))

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::auth::{self, SESSION_COOKIE, SESSION_SECS, SessionKind};
 use crate::error::{ApiError, ApiResult, J, Q};
+use crate::history::{self, Writer};
 use crate::notes::{self, basename, clean, parent, resolve, version};
 use crate::shares::{self, Perm, Scope, Share};
 
@@ -287,33 +288,43 @@ pub async fn put_note(State(st): St, headers: HeaderMap, J(b): J<PutNote>) -> Ap
         return Err(ApiError::forbidden("read only"));
     }
     let real = note_real(&scope, &b.path)?;
-    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref())).await?;
+    let w = crate::history::Writer::from_scope(&scope);
+    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)).await?;
     Ok(Json(json!({ "version": v })))
 }
 
 /// Atomic write with optimistic concurrency (shared by notes and text files):
 /// `expected` = version the client last saw (409 "changed"/"deleted" on
 /// mismatch); `None` = unconditional write, creating the file if its folder exists.
-pub(crate) fn write_versioned(st: &AppState, real: &str, content: &str, expected: Option<&str>) -> ApiResult<String> {
+/// The current text is snapshotted into history first when due (see
+/// `history::before_write`); a failed snapshot is logged and does not block the save.
+pub(crate) fn write_versioned(st: &AppState, real: &str, content: &str, expected: Option<&str>, w: &Writer) -> ApiResult<String> {
     let _w = st.write_lock.lock().unwrap();
     let abs = resolve(&st.root, real)?;
     if abs.is_dir() {
         return Err(ApiError::bad("is a folder"));
     }
-    match expected {
-        Some(expected) => match fs::read(&abs) {
-            Ok(cur) if version(&cur) != expected => return Err(ApiError::conflict("changed")),
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(ApiError::conflict("deleted")),
-            Err(e) => return Err(e.into()),
-        },
-        None => {
-            if !abs.parent().is_some_and(|p| p.is_dir()) {
-                return Err(ApiError::not_found("folder not found"));
-            }
+    let cur = match fs::read(&abs) {
+        Ok(cur) => Some(cur),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    match (expected, &cur) {
+        (Some(expected), Some(cur)) if version(cur) != expected => return Err(ApiError::conflict("changed")),
+        (Some(_), None) => return Err(ApiError::conflict("deleted")),
+        (None, None) if !abs.parent().is_some_and(|p| p.is_dir()) => return Err(ApiError::not_found("folder not found")),
+        _ => {}
+    }
+    if let Some(cur) = &cur {
+        let now = history::now_ms();
+        if let Err(e) = history::before_write(&st.root, real, cur, content.as_bytes(), w, now, st.history_days) {
+            eprintln!("history: snapshot of {real} failed: {e}");
         }
     }
     notes::atomic_write(&abs, content.as_bytes())?;
+    if let Err(e) = history::set_author(&st.root, real, w) {
+        eprintln!("history: {real}: {e}");
+    }
     Ok(version(content.as_bytes()))
 }
 
@@ -427,7 +438,9 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
     }
     fs::rename(&af, &at)?;
     update_shares(st, |v| shares::rewrite_moved(v, from, to))?;
-    Ok(crate::links::after_move(&st.root, from, to))
+    let updated = crate::links::after_move(&st.root, from, to);
+    history::moved(&st.root, from, to);
+    Ok(updated)
 }
 
 #[derive(Deserialize)]
@@ -458,11 +471,13 @@ pub(crate) fn delete_real(st: &AppState, real: &str) -> ApiResult<std::path::Pat
     let name = basename(real);
     let mut dest = st.trash.join(format!("{stamp}-{name}"));
     let mut n = 2;
-    while fs::symlink_metadata(&dest).is_ok() {
+    // The history goes to `<dest>.history`, so that name must be free too.
+    while fs::symlink_metadata(&dest).is_ok() || fs::symlink_metadata(history::trash_sibling(&dest)).is_ok() {
         dest = st.trash.join(format!("{stamp}-{n}-{name}"));
         n += 1;
     }
     fs::rename(&abs, &dest)?;
+    history::trashed(&st.root, real, &dest);
     update_shares(st, |v| shares::drop_under(v, real))?;
     Ok(dest)
 }
@@ -549,12 +564,12 @@ mod tests {
     fn versioned_text_writes() {
         let (d, st) = vault("txt");
         let v0 = version(b"views: []");
-        let v1 = write_versioned(&st, "A/Books.base", "views: [1]", Some(&v0)).unwrap();
+        let v1 = write_versioned(&st, "A/Books.base", "views: [1]", Some(&v0), &Writer::owner()).unwrap();
         assert_eq!(fs::read_to_string(d.join("A/Books.base")).unwrap(), "views: [1]");
-        assert_eq!(write_versioned(&st, "A/Books.base", "x", Some(&v0)).unwrap_err().msg, "changed");
-        assert_eq!(write_versioned(&st, "A/gone.csv", "x", Some(&v1)).unwrap_err().msg, "deleted");
-        write_versioned(&st, "A/new.csv", "a,b", None).unwrap();
-        assert_eq!(write_versioned(&st, "Z/new.csv", "a,b", None).unwrap_err().status, 404);
+        assert_eq!(write_versioned(&st, "A/Books.base", "x", Some(&v0), &Writer::owner()).unwrap_err().msg, "changed");
+        assert_eq!(write_versioned(&st, "A/gone.csv", "x", Some(&v1), &Writer::owner()).unwrap_err().msg, "deleted");
+        write_versioned(&st, "A/new.csv", "a,b", None, &Writer::owner()).unwrap();
+        assert_eq!(write_versioned(&st, "Z/new.csv", "a,b", None, &Writer::owner()).unwrap_err().status, 404);
         let _ = fs::remove_dir_all(&d);
     }
 }

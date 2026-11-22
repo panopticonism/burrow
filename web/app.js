@@ -48,6 +48,8 @@ const I = {
   search: svg('<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25L13.5 13.5"/>'),
   lock: svg('<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.25"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
+  clock: svg('<circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/>'),
+  back: svg('<path d="M10 4L6 8l4 4"/>'),
   link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
   upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
   download: svg('<path d="M8 2.75v7.75M4.75 7.25L8 10.5l3.25-3.25"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
@@ -216,6 +218,7 @@ function teardown() {
   S.timers.forEach(clearInterval); S.timers = [];
   clearTimeout(saveTimer);
   cur = null; editor = null; saveP = null;
+  histCall('close');
   closePop();
   document.querySelectorAll('dialog').forEach(d => d.remove());
 }
@@ -325,6 +328,9 @@ function buildShell() {
   U.page = el('article.page', { hidden: true }, U.title, U.host);
   U.empty = el('div.empty', { hidden: true });
   U.viewer = el('article.viewer', { hidden: true });
+  // Version history: the owner and edit folder shares (read and page shares get 403).
+  U.histBtn = S.canManage ? iconBtn('clock', 'Version history', toggleHistory, '.hist-btn') : null;
+  if (U.histBtn) { U.histBtn.hidden = true; U.histBtn.setAttribute('aria-expanded', 'false'); }
   U.shareBtn = share ? null : el('button.btn.small', { type: 'button', text: 'Share', disabled: true, onclick: () => cur && shareDialog(cur.path, false) });
 
   const side = el('aside.side', {},
@@ -343,7 +349,7 @@ function buildShell() {
   U.helpBtn.textContent = '?';
   const top = el('header.top', {},
     !S.fileShare && iconBtn('menu', 'Toggle sidebar', () => U.shell.classList.toggle('side-open'), '.menu-btn'),
-    U.crumbs, el('span.grow'), U.status, U.shareBtn, U.helpBtn);
+    U.crumbs, el('span.grow'), U.status, U.histBtn, U.shareBtn, U.helpBtn);
 
   const shareBar = share && el('div.sharebar', {}, el('span', { html: S.canEdit ? I.link : I.lock }),
     el('span', { text: 'Shared with you · ' }), el('strong', { text: S.canEdit ? 'Can edit' : 'View only' }));
@@ -403,6 +409,7 @@ function showEmpty() {
   U.page.hidden = true; U.viewer.hidden = true; U.empty.hidden = false;
   if (U.viewer) U.viewer.replaceChildren();
   if (U.shareBtn) U.shareBtn.disabled = true;
+  if (U.histBtn) U.histBtn.hidden = true;
   U.crumbs.replaceChildren(); setStatus('');
   const has = S.tree.length > 0;
   fill(U.empty, 
@@ -629,12 +636,72 @@ async function del(n) {
 function closeNote() {
   clearTimeout(saveTimer);
   cur = null; openSeq++;
+  if (U.histBtn) U.histBtn.hidden = true;
+  histCall('close');
   hideBanner();
   history.replaceState(null, '', location.pathname + location.search);
   showEmpty(); markActive();
 }
 
 // ---------- popovers / menus ----------
+// Dropdown in our menu style, replacing <select>: on macOS the native list is a system menu laid
+// over the field, which CSS can't align or style. Exposes .value and fires 'change' like a select.
+// The list lives inside the nearest <dialog> (a modal makes everything else inert) and is shown
+// with the popover API so it renders above the dialog.
+const CHECK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+let ddSeq = 0;
+function dropdown(options, { value = options[0][0], label, disabled } = {}) {
+  let val = value, list = null;
+  const id = 'dd' + (++ddSeq), txt = el('span.dd-text');
+  const btn = el('button.dd', { type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-label': label, disabled: !!disabled }, txt);
+  const set = v => { val = v; txt.textContent = (options.find(o => o[0] === v) || options[0])[1]; };
+  Object.defineProperty(btn, 'value', { get: () => val, set });
+  set(val);
+  const items = () => [...list.querySelectorAll('.dd-item')];
+  const outside = e => { if (list && !list.contains(e.target) && !btn.contains(e.target)) close(false); };
+  function close(focus) {
+    if (!list) return;
+    try { list.hidePopover?.(); } catch {}
+    list.remove(); list = null;
+    btn.setAttribute('aria-expanded', 'false'); btn.removeAttribute('aria-controls');
+    document.removeEventListener('pointerdown', outside, true);
+    if (focus) btn.focus();
+  }
+  function pick(v) {
+    const changed = v !== val;
+    set(v); close(true);
+    if (changed) btn.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  function open() {
+    if (list) return close(true);
+    list = el('div.menu.dd-menu', { id, role: 'listbox', 'aria-label': label, popover: 'manual' },
+      ...options.map(([v, t]) => el('button.menu-item.dd-item', { type: 'button', role: 'option', 'aria-selected': String(v === val), tabindex: '-1', onclick: () => pick(v) },
+        el('span', { text: t }), el('span.dd-check', { html: v === val ? CHECK : '' }))));
+    list.addEventListener('keydown', e => {
+      const all = items(), i = all.indexOf(document.activeElement);
+      const go = k => { e.preventDefault(); all[(k + all.length) % all.length].focus(); };
+      if (e.key === 'ArrowDown') go(i + 1);
+      else if (e.key === 'ArrowUp') go(i - 1);
+      else if (e.key === 'Home') go(0);
+      else if (e.key === 'End') go(all.length - 1);
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
+      else if (e.key === 'Tab') close(false);
+    });
+    (btn.closest('dialog') || document.body).append(list);
+    try { list.showPopover(); } catch {}
+    const r = btn.getBoundingClientRect(), h = list.offsetHeight;
+    list.style.minWidth = r.width + 'px';
+    list.style.left = Math.max(8, Math.min(r.left, innerWidth - list.offsetWidth - 8)) + 'px';
+    list.style.top = (r.bottom + 4 + h > innerHeight - 8 ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
+    btn.setAttribute('aria-expanded', 'true'); btn.setAttribute('aria-controls', id);
+    document.addEventListener('pointerdown', outside, true);
+    (items().find(b => b.getAttribute('aria-selected') === 'true') || items()[0]).focus();
+  }
+  btn.addEventListener('click', open);
+  btn.addEventListener('keydown', e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!list) open(); } });
+  return btn;
+}
+
 let pop = null;
 function closePop() { if (pop) { pop.el.remove(); pop.anchor && pop.anchor.classList.remove('pressed'); pop = null; } }
 function placePop(node, anchor) {
@@ -755,8 +822,8 @@ function shareDialog(path, isDir) {
   const what = isDir ? 'folder' : isNotePath(path) ? 'page' : 'file';
   const list = el('div.links', {}, el('p.muted', { text: 'Loading…' }));
   // Attachments are view-only: there's nothing to edit in a shared file.
-  const perm = el('select', { 'aria-label': 'Permission', disabled: what === 'file' }, el('option', { value: 'read', text: 'Can view' }), what !== 'file' && el('option', { value: 'edit', text: 'Can edit' }));
-  const exp = el('select', { 'aria-label': 'Expiry' }, [['0', 'Never expires'], ['1', 'Expires in 1 day'], ['7', 'Expires in 7 days'], ['30', 'Expires in 30 days']].map(([v, t]) => el('option', { value: v, text: t })));
+  const perm = dropdown([['read', 'Can view'], ...(what !== 'file' ? [['edit', 'Can edit']] : [])], { label: 'Permission', disabled: what === 'file' });
+  const exp = dropdown([['0', 'Never expires'], ['1', 'Expires in 1 day'], ['7', 'Expires in 7 days'], ['30', 'Expires in 30 days']], { label: 'Expiry' });
   const pw = el('input', { type: 'password', placeholder: 'Password (optional)', autocomplete: 'new-password', 'aria-label': 'Link password (optional)' });
   const btn = el('button.btn.primary', { type: 'submit', text: 'Create link' });
   const refresh = async () => {
@@ -880,6 +947,7 @@ async function openNote(path, opt = {}) {
   setHash(path, opt.replace); lsSet('last', path);
   expandTo(path); markActive(); closeSide();
   U.scroll.scrollTop = 0;
+  histCall('noteChanged');
 }
 
 function updateHeader() {
@@ -888,6 +956,7 @@ function updateHeader() {
   if (!cur.file && document.activeElement !== U.title) U.title.value = t;
   document.title = S.fileShare && (S.rootFile || !cur.file) ? t : t + ' · ' + (S.token ? S.info.name : 'Burrow');
   if (U.shareBtn) U.shareBtn.disabled = false;
+  if (U.histBtn) U.histBtn.hidden = !!cur.file;
   const parts = cur.path.split('/');
   const crumbs = [];
   if (S.token && !S.fileShare) crumbs.push(S.info.name);
@@ -934,7 +1003,7 @@ async function doSave() {
     const fmChanged = fmHead(c.saved) !== fmHead(content);
     c.version = r.version; c.force = false; c.saved = content;
     fmChanged ? propsChanged() : (PROPS.at = 0);
-    if (c === cur) refsAfterSave(c);
+    if (c === cur) { refsAfterSave(c); histCall('saved'); }
     if (c.seq === seq) { c.dirty = false; if (c === cur) setStatus('Saved'); }
     else { clearTimeout(saveTimer); saveTimer = setTimeout(save, 700); }
   } catch (e) {
@@ -973,6 +1042,7 @@ async function reloadNote() {
   Object.assign(c, { version: r.version, dirty: false, conflict: false, force: false });
   hideBanner(); setStatus('');
   U.scroll.scrollTop = top;
+  histCall('noteChanged');
 }
 
 function banner(kind) {
@@ -1138,6 +1208,7 @@ async function openFile(path, opt = {}) {
   hideBanner(); setStatus('');
   renderViewer();
   updateHeader();
+  histCall('noteChanged');
   setHash(path, opt.replace); lsSet('last', path);
   expandTo(path); markActive(); closeSide();
   U.scroll.scrollTop = 0;
@@ -1431,6 +1502,28 @@ async function runSearch() {
       el('span.r-title', { text: x.title || stem(base(x.path)) }),
       parentOf(x.path) && el('span.r-path', { text: parentOf(x.path) }),
       x.snippet && el('span.r-snip', { text: x.snippet }))));
+}
+
+// ---------- version history (history.js + .css, loaded on first open) ----------
+let histP = null, histM = null;
+function cssOnce(href) {
+  return new Promise(res => {
+    if (document.querySelector('link[href="' + href + '"]')) return res();
+    const l = el('link', { rel: 'stylesheet', href });
+    l.onload = l.onerror = res; document.head.append(l);
+  });
+}
+const HIST = {
+  el, I, api, toast, toastErr, flush,
+  cur: () => cur, text: () => (editor && cur && !cur.file ? editor.markdown() : ''),
+  reload: reloadNote, btn: () => U.histBtn, mount: () => U.shell,
+  makeViewer: host => new Editor(host, { readOnly: true, files: FILES, links: { navigate: followLink, navigateWiki: followWiki } }),
+};
+function histCall(fn) { if (histM && histM.isOpen()) histM[fn](); }
+function toggleHistory() {
+  if (!cur || cur.file) return;
+  histP ??= Promise.all([import('./history.js'), cssOnce('/assets/history.css')]).then(([m]) => (histM = m));
+  histP.then(m => m.toggle(HIST), e => { histP = null; toastErr(e, 'Couldn’t open history.'); });
 }
 
 // ---------- global ----------

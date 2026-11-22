@@ -8,13 +8,17 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 ## Features
 
-- Block editor with a `/` menu and markdown shortcuts: headings, bullet and numbered lists, checkboxes, toggles, quotes, code blocks, dividers, tables and [mermaid](https://mermaid.js.org) diagrams.
-- Select text across blocks, copy it as markdown, and undo/redo every change, including block moves and type changes.
-- Inline **bold**, *italic*, ~~strike~~, `code` and links.
-- Folder tree with drag & drop, rename (or edit the page title), new page/folder and search.
-- Autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
-- Deleted items go to `notes/.burrow/trash/`, never erased outright.
-- Light and dark themes, and a mobile layout.
+- **Editor:** block editor with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, Obsidian's `> [!tip]+ Title`), code blocks, dividers, tables (fit, full width or extra wide) and [mermaid](https://mermaid.js.org) diagrams.
+- **Selection and undo:** select text across blocks, copy it as markdown, and undo/redo every change, including block moves and type changes.
+- **Links:** inline **bold**, *italic*, ~~strike~~, `code` and links. Link to pages with `[[` or ⌘K; `[[wikilinks]]` resolve like Obsidian, and renaming or moving a page rewrites every link to it.
+- **Images and files:** paste or drop files to upload them. `![[image.png]]` shows the image, PDFs get a preview card, and the sidebar lists every attachment with a viewer.
+- **Properties and Bases:** front matter shows as an editable properties panel. Obsidian `.base` files render as table, card and list views of your notes, with inline editing.
+- **Dashboards:** live blocks computed from the page's tables (see below).
+- **Obsidian vaults:** point burrow at an existing vault and untouched notes stay byte-for-byte identical.
+- **Sidebar:** folder tree with drag & drop, rename (or edit the page title), new page/folder, upload and search.
+- **Saving:** autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
+- **Trash:** deleted items go to `notes/.burrow/trash/`, never erased outright.
+- **Look:** light and dark themes, and a mobile layout.
 
 ### Editor shortcuts
 
@@ -60,6 +64,8 @@ BURROW_PASSWORD=change-me ./target/release/burrow
 | `BURROW_NOTES_DIR` | `./notes` | Where your markdown files live. |
 | `BURROW_ADDR` | `127.0.0.1:8080` | Listen address (`0.0.0.0:8080` in Docker). |
 | `BURROW_SECURE_COOKIES` | `false` | Set to `true` when serving over HTTPS. |
+| `BURROW_MAX_UPLOAD_MB` | `25` | Largest file you can upload. |
+| `BURROW_HISTORY_DAYS` | `365` | How long page history is kept (`0` = forever). Recent versions are kept in full, older ones thinned to hourly, daily, then weekly. |
 
 Put burrow behind a reverse proxy with HTTPS (Caddy, nginx, Traefik) before sharing links publicly. Share links carry their access token in the URL.
 
@@ -124,6 +130,6 @@ node tests/md.test.mjs      # markdown parser/serializer tests
 
 ## Not yet
 
-- Image uploads
-- Version history
+- Version history (in progress)
 - Live co-editing: when two people edit the same page, the second save is asked to reload or overwrite
+- Bases: reordering columns and renaming views from the UI; bases inside single-page share links

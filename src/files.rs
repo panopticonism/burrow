@@ -531,7 +531,7 @@ pub async fn upload(State(st): St, headers: HeaderMap, Q(q): Q<UploadQuery>, bod
 
 // ---------- plain-text files (.base, .txt, .csv, .json) ----------
 
-fn is_text_file(real: &str) -> bool {
+pub(crate) fn is_text_file(real: &str) -> bool {
     TEXT_EXTS.contains(&ext_lower(real).as_str())
 }
 
@@ -582,7 +582,8 @@ pub async fn put_text(State(st): St, headers: HeaderMap, J(b): J<PutText>) -> Ap
     if !is_text_file(&real) {
         return Err(ApiError::bad("not a text file"));
     }
-    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref())).await?;
+    let w = crate::history::Writer::from_scope(&scope);
+    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)).await?;
     Ok(Json(json!({ "version": v })))
 }
 
