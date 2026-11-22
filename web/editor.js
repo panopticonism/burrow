@@ -1,12 +1,17 @@
-// burrow block editor. One contenteditable per text block; structural edits
-// re-render the list, plain typing only syncs the block's text.
-import { parse, serialize, inlineToHtml, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, LIST, TEXT } from './md.js'
+// burrow block editor. The root is the single contenteditable host so native
+// selection spans blocks; gutters, code, tables and rules are non-editable
+// islands. Native editing is only allowed inside one block's text; anything
+// that crosses blocks is applied to the model and re-rendered. The editor keeps
+// its own undo history (native undo never runs).
+import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, LIST, TEXT } from './md.js'
+import { attachSlashMenu } from './slash.js'
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
   ul: 'List', ol: 'List', todo: 'To-do', quote: 'Quote', toggle: 'Toggle',
 }
 const SHORT = { '#': 'h1', '##': 'h2', '###': 'h3', '-': 'ul', '*': 'ul', '1.': 'ol', '[]': 'todo', '[ ]': 'todo', '[x]': 'todo', '>': 'toggle', '"': 'quote', '“': 'quote' }
+const HIST_MAX = 200
 
 const h = (tag, cls, text) => {
   const e = document.createElement(tag)
@@ -15,6 +20,7 @@ const h = (tag, cls, text) => {
   return e
 }
 const sel = () => getSelection()
+const elOf = n => n && (n.nodeType === 1 ? n : n.parentNode)
 
 // ---- caret helpers: plain-text offset <-> DOM position (<br> counts as 1)
 function plainLen(node, dropTrailingBr = true) {
@@ -23,17 +29,23 @@ function plainLen(node, dropTrailingBr = true) {
   rec(node)
   return n - (dropTrailingBr && last?.nodeName === 'BR' ? 1 : 0)
 }
-function caretOffset(el, end = false) {
-  const s = sel()
-  if (!s.rangeCount) return 0
-  const r = s.getRangeAt(0), pre = document.createRange()
+// plain offset of DOM point (node, off) inside el
+function offsetIn(el, node, off) {
+  const pre = document.createRange()
   pre.selectNodeContents(el)
-  try { pre.setEnd(end ? r.endContainer : r.startContainer, end ? r.endOffset : r.startOffset) } catch { return 0 }
+  try { pre.setEnd(node, off) } catch { return 0 }
   const tmp = h('div')
   tmp.append(pre.cloneContents())
   return plainLen(tmp, false)
 }
-function setCaret(el, off) {
+function caretOffset(el, end = false) {
+  const s = sel()
+  if (!s.rangeCount) return 0
+  const r = s.getRangeAt(0)
+  return offsetIn(el, end ? r.endContainer : r.startContainer, end ? r.endOffset : r.startOffset)
+}
+// DOM point for a plain offset inside el
+function posAt(el, off) {
   let node = el, pos = el.childNodes.length
   const rec = x => {
     for (let i = 0; i < x.childNodes.length; i++) {
@@ -43,12 +55,11 @@ function setCaret(el, off) {
     return false
   }
   rec(el)
-  const r = document.createRange()
-  r.setStart(node, pos)
-  r.collapse(true)
-  const s = sel()
-  s.removeAllRanges()
-  s.addRange(r)
+  return [node, pos]
+}
+function setCaret(el, off) {
+  const [n, p] = posAt(el, off)
+  sel().setBaseAndExtent(n, p, n, p)
 }
 function removeLeading(el, n) {
   const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
@@ -59,9 +70,38 @@ const tmpDiv = html => { const d = h('div'); d.innerHTML = html; return d }
 const lenOf = md => plainLen(tmpDiv(inlineToHtml(md)))
 const htmlNoTrail = md => { const x = inlineToHtml(md); return md.endsWith('\n') ? x.slice(0, -4) : x }
 const joinInline = (a, b) => htmlToInline(tmpDiv(htmlNoTrail(a) + inlineToHtml(b)))
+function rangeIn(el, from, to) {
+  const r = document.createRange()
+  r.setStart(...posAt(el, from))
+  if (to == null) r.setEnd(el, el.childNodes.length); else r.setEnd(...posAt(el, Math.max(from, to)))
+  return r
+}
+// inline markdown of the plain-text range [from, to) (to = null: to the end), formatting kept
+function sliceInline(md, from, to = null) {
+  const r = rangeIn(tmpDiv(htmlNoTrail(md)), from, to), o = h('div')
+  o.append(r.cloneContents())
+  return htmlToInline(o)
+}
+function cutInline(md, from, to) {
+  const d = tmpDiv(htmlNoTrail(md))
+  rangeIn(d, from, to).deleteContents()
+  return htmlToInline(d)
+}
 const collapsed = () => { const s = sel(); return !s.rangeCount || s.getRangeAt(0).collapsed }
+const fillText = (t, md) => { t.innerHTML = inlineToHtml(md) || '<br>'; markEmpty(t) }
+const markEmpty = t => t.classList.toggle('bw-empty', !plainLen(t) && !t.querySelector('img'))
+const cloneBlocks = bs => bs.map(b => {
+  const c = { ...b }
+  if (b.rows) c.rows = b.rows.map(r => [...r])
+  if (b.align) c.align = [...b.align]
+  return c
+})
+function reveal(el) {
+  const r = el.getBoundingClientRect()
+  if (r.top < 0 || r.bottom > innerHeight) el.scrollIntoView({ block: 'nearest' })
+}
 
-function caretRect(el) {
+function rectAt(el) {
   const s = sel()
   if (!s.rangeCount || !el.textContent) return null
   const r = s.getRangeAt(0).cloneRange()
@@ -81,15 +121,10 @@ function caretRect(el) {
   return rect
 }
 function onEdgeLine(el, top) {
-  const r = caretRect(el)
+  const r = rectAt(el)
   if (!r) return true
   const b = el.getBoundingClientRect(), lh = parseFloat(getComputedStyle(el).lineHeight) || 24
   return top ? r.top < b.top + lh * 0.75 : r.bottom > b.bottom - lh * 0.75
-}
-function caretFromPoint(x, y) {
-  if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); return p && [p.offsetNode, p.offset] }
-  const r = document.caretRangeFromPoint?.(x, y)
-  return r && [r.startContainer, r.startOffset]
 }
 const autosize = ta => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px' }
 
@@ -142,28 +177,310 @@ export class Editor {
     this.mtok = new Map()
     this.timers = new Map()
     this.lastCell = null
+    this.undoStack = []
+    this.redoStack = []
+    this.pending = null // snapshot taken before a change, committed on changed()
+    this.group = null // current typing run
+    this.cmd = false // inside our own execCommand
     rootEl.classList.add('bw-editor')
-    for (const t of ['input', 'keydown', 'paste', 'click', 'mousedown', 'change', 'focusin', 'focusout']) rootEl.addEventListener(t, this)
+    for (const t of ['input', 'beforeinput', 'keydown', 'paste', 'copy', 'cut', 'click', 'mousedown', 'change', 'focusin', 'focusout', 'dragstart', 'drop', 'compositionstart']) rootEl.addEventListener(t, this)
+    this.onsel = () => this.selChanged()
+    document.addEventListener('selectionchange', this.onsel)
     try { document.execCommand('styleWithCSS', false, false) } catch {}
-    matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => this.redrawDiagrams())
+    this.onscheme = () => this.redrawDiagrams()
+    matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', this.onscheme)
     this.render()
+    this.slash = attachSlashMenu(this)
   }
 
   // ---------------------------------------------------------- public API
   load(markdown) {
     this.blocks = parse(markdown)
     if (!this.blocks.length) this.blocks.push(mk('p'))
+    this.clearHistory()
     this.render()
   }
   markdown() { return serialize(this.blocks) }
-  setReadOnly(v) { this.ro = !!v; this.render() }
+  setReadOnly(v) { this.ro = !!v; this.pending = this.group = null; this.slash?.close(); this.render() }
+  get readOnly() { return this.ro }
   focusStart() {
     const i = this.visible().find(() => true)
     if (i != null) this.focus(this.blocks[i].id, 'start')
   }
+  destroy() {
+    this.slash?.destroy()
+    document.removeEventListener('selectionchange', this.onsel)
+    matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', this.onscheme)
+  }
+
+  // collapsed caret in a text block -> {id, offset}
+  caret() {
+    const s = sel()
+    if (!s.rangeCount || !s.isCollapsed) return null
+    const c = this.textCtx()
+    return c ? { id: c.b.id, offset: offsetIn(c.t, s.focusNode, s.focusOffset) } : null
+  }
+  getBlock(id) { const b = this.get(id); return b ? cloneBlocks([b])[0] : null }
+  caretRect() {
+    const s = sel()
+    if (!s.rangeCount) return null
+    const a = document.activeElement
+    const el = this.textCtx()?.t || (a?.classList?.contains('bw-cell') && this.root.contains(a) && a.contains(s.focusNode) ? a : null)
+    if (!el) return null
+    if (!el.textContent) {
+      const r = el.getBoundingClientRect(), cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight) || 24
+      return new DOMRect(r.left + (parseFloat(cs.paddingLeft) || 0), r.top, 0, Math.min(lh, r.height))
+    }
+    return rectAt(el)
+  }
+  // remove plain-text range [from, to) from a text block
+  deleteText(id, from, to) {
+    const b = this.get(id)
+    if (!b || !TEXT.has(b.type) || this.ro || !(to > from)) return
+    this.apiRecord()
+    const c = this.caret()
+    b.text = cutInline(b.text, from, to)
+    const t = this.els.get(id)?.querySelector('.bw-t')
+    if (t) {
+      fillText(t, b.text)
+      if (c && c.id === id) setCaret(t, c.offset <= from ? c.offset : c.offset >= to ? c.offset - (to - from) : from)
+    }
+    this.changed()
+  }
+  replaceBlock(id, props = {}) {
+    const b = this.get(id)
+    if (!b || this.ro) return id
+    this.apiRecord()
+    const type = props.type || b.type, wasText = TEXT.has(b.type), isText = TEXT.has(type)
+    const c = this.caret(), off = c?.id === id ? c.offset : null
+    const text = props.text ?? (isText ? (wasText ? b.text : '') : type === 'code' && wasText ? inlineToText(b.text) : '')
+    const nb = mk(type, text, b.indent, props)
+    Object.assign(nb, { id: b.id, type, text, indent: props.indent ?? b.indent })
+    if (type === 'toggle' && props.open == null) nb.open = b.type === 'toggle' ? b.open : true
+    if (type === 'todo' && props.checked == null) nb.checked = b.type === 'todo' ? b.checked : false
+    if (type === 'code' && props.lang == null) nb.lang = b.type === 'code' ? b.lang : ''
+    if (type === 'table') {
+      nb.rows = (props.rows || nb.rows).map(r => [...r])
+      nb.align = props.align ? [...props.align] : Array(Math.max(1, ...nb.rows.map(r => r.length))).fill(null)
+    }
+    this.blocks[this.idx(b)] = nb
+    this.render()
+    if (isText) this.focus(id, off != null && wasText ? off : 'end')
+    else if (type === 'table') this.focus(id, { r: 0, c: 0 })
+    else if (type === 'code') this.focus(id, 'start')
+    else this.focus(id)
+    this.changed()
+    return id
+  }
+  insertAfter(id, props = {}) {
+    const b = this.get(id)
+    if (!b || this.ro) return null
+    this.apiRecord()
+    const type = props.type || 'p', nb = mk(type, props.text ?? '', b.indent, props)
+    Object.assign(nb, { type, text: props.text ?? '', indent: props.indent ?? b.indent })
+    if (type === 'toggle' && props.open == null) nb.open = true
+    if (type === 'table') {
+      nb.rows = nb.rows.map(r => [...r])
+      nb.align = props.align ? [...props.align] : Array(Math.max(1, ...nb.rows.map(r => r.length))).fill(null)
+    }
+    this.blocks.splice(this.subtreeEnd(this.idx(b)), 0, nb)
+    this.render()
+    this.focus(nb.id, type === 'table' ? { r: 0, c: 0 } : 'start')
+    this.changed()
+    return nb.id
+  }
+
+  // ------------------------------------------------------------- history
+  clearHistory() { this.undoStack = []; this.redoStack = []; this.pending = null; this.group = null }
+  snap(st = this.selState()) { return { blocks: cloneBlocks(this.blocks), sel: st } }
+  commit() {
+    const p = this.pending
+    this.pending = null
+    if (!p || JSON.stringify(p.blocks) === JSON.stringify(this.blocks)) return
+    this.undoStack.push(p)
+    if (this.undoStack.length > HIST_MAX) this.undoStack.shift()
+    this.redoStack.length = 0
+  }
+  // call before a structural change; the step is committed by changed()
+  record() {
+    if (this.ro) return
+    this.commit()
+    this.group = null
+    this.pending = this.snap()
+  }
+  // public API calls made in one go (e.g. the slash menu's delete + convert) form one step
+  apiRecord() {
+    if (this.apiBatch) return
+    this.record()
+    this.apiBatch = true
+    queueMicrotask(() => { this.apiBatch = false })
+  }
+  // called from beforeinput for native typing; groups runs of typing
+  typing(it, data) {
+    if (this.ro) return
+    const now = Date.now(), st = this.selState(), key = JSON.stringify(st)
+    const kind = it.startsWith('delete') ? 'd' : 'i', g = this.group
+    const once = /Paste|Drop|Replacement|Yank|Transpose/.test(it)
+    let fresh = !g || once || g.kind !== kind || now - g.t > 1000
+    if (!fresh && it !== 'insertCompositionText' && g.key !== key) fresh = true
+    if (!fresh && kind === 'i' && now - g.t > 300 && /[\s.,;:!?)]$/.test(g.last) && !/^[\s.,;:!?)]/.test(data || '')) fresh = true
+    if (fresh) { this.commit(); this.pending = this.snap(st) }
+    this.group = once ? null : { kind, key, t: now, last: data || (g && !fresh ? g.last : '') }
+  }
+  afterInput() { if (this.group) this.group.key = JSON.stringify(this.selState()) }
+  undo() { this.travel(this.undoStack, this.redoStack) }
+  redo() { this.travel(this.redoStack, this.undoStack) }
+  travel(from, to) {
+    if (this.ro) return
+    this.commit()
+    this.group = null
+    const st = from.pop()
+    if (!st) return
+    to.push(this.snap())
+    this.blocks = cloneBlocks(st.blocks)
+    this.slash?.close()
+    this.render()
+    this.restoreSel(st.sel)
+    this.onChange()
+  }
+
+  // ----------------------------------------------------------- selection
+  // map a DOM boundary point to {i, off} (off = plain offset, null for non-text blocks)
+  point(node, off, end) {
+    const root = this.root
+    if (!node || !root.contains(node)) return null
+    let w = null
+    if (node !== root) {
+      w = elOf(node).closest('.bw-b, .bw-hint')
+      if (!w || !root.contains(w)) return null
+      if (w.classList.contains('bw-hint')) { off = [...root.childNodes].indexOf(w) + (end ? 0 : 1); node = root; w = null }
+    }
+    if (!w) {
+      const kids = root.childNodes, ok = k => kids[k]?.classList?.contains('bw-b') && !kids[k].hidden
+      let k = end ? off - 1 : off
+      while (k >= 0 && k < kids.length && !ok(k)) k += end ? -1 : 1
+      if (!ok(k)) { k = end ? off : off - 1; while (k >= 0 && k < kids.length && !ok(k)) k += end ? 1 : -1 }
+      if (!ok(k)) return null
+      const b = this.get(kids[k].dataset.id), i = this.idx(b), atEnd = k < off
+      if (!TEXT.has(b.type)) return { i, off: null, side: atEnd }
+      return { i, off: atEnd ? plainLen(kids[k].querySelector('.bw-t')) : 0 }
+    }
+    const b = this.get(w.dataset.id)
+    if (!b) return null
+    const i = this.idx(b)
+    if (!TEXT.has(b.type)) return { i, off: null, side: end }
+    const t = w.querySelector('.bw-t')
+    if (t.contains(node)) return { i, off: offsetIn(t, node, off) }
+    const r = document.createRange()
+    r.selectNodeContents(t)
+    return { i, off: r.comparePoint(node, off) < 0 ? 0 : plainLen(t) }
+  }
+  textEl(i) { return this.els.get(this.blocks[i].id)?.querySelector('.bw-t') }
+  // the document selection in model terms
+  selRange() {
+    const s = sel()
+    if (!s.rangeCount) return null
+    const r = s.getRangeAt(0)
+    if (!this.root.contains(r.startContainer) || !this.root.contains(r.endContainer)) return null
+    const a = this.point(r.startContainer, r.startOffset, false)
+    let e = r.collapsed ? a : this.point(r.endContainer, r.endOffset, true)
+    if (!a || !e) return null
+    // an end at the very start of a later block does not select that block
+    if (!r.collapsed && e.i > a.i && e.off === 0) {
+      const p = this.prevVisible(e.i)
+      if (p >= a.i) e = TEXT.has(this.blocks[p].type) ? { i: p, off: plainLen(this.textEl(p)) } : { i: p, off: null, side: true }
+    }
+    const host = n => elOf(n).closest('.bw-t, .bw-cell')
+    const hs = host(r.startContainer)
+    return { s: a, e, collapsed: r.collapsed, cross: a.i !== e.i, native: !!hs && hs === host(r.endContainer) }
+  }
+  textCtx() {
+    const s = sel()
+    if (!s.rangeCount) return null
+    const t = elOf(s.focusNode)?.closest?.('.bw-t')
+    if (!t || !this.root.contains(t)) return null
+    const w = t.closest('.bw-b'), b = w && this.get(w.dataset.id)
+    return b ? { w, b, i: this.idx(b), t } : null
+  }
+  selState() {
+    const a = document.activeElement, root = this.root
+    if (a && a !== root && root.contains(a)) {
+      const id = a.closest('.bw-b')?.dataset.id
+      if (!id) return null
+      if (a.matches('textarea, input')) return { id, k: a.classList.contains('bw-lang') ? 'lang' : 'ta', s: a.selectionStart, e: a.selectionEnd }
+      if (a.classList.contains('bw-cell')) return { id, k: 'cell', r: +a.dataset.r, c: +a.dataset.c, s: caretOffset(a), e: caretOffset(a, true) }
+      return { id, k: 'el' }
+    }
+    const s = sel()
+    if (!s.rangeCount || !root.contains(s.anchorNode) || !root.contains(s.focusNode)) return null
+    const r = s.getRangeAt(0), back = !s.isCollapsed && !(r.startContainer === s.anchorNode && r.startOffset === s.anchorOffset)
+    const A = this.point(s.anchorNode, s.anchorOffset, back), F = s.isCollapsed ? A : this.point(s.focusNode, s.focusOffset, !back)
+    if (!A || !F) return null
+    const p = x => ({ id: this.blocks[x.i].id, off: x.off, side: x.side })
+    return { k: 'text', a: p(A), f: p(F) }
+  }
+  domPoint(x) {
+    const el = this.els.get(x.id), b = this.get(x.id)
+    if (!el || !b || el.hidden) return null
+    if (TEXT.has(b.type)) { const t = el.querySelector('.bw-t'); return posAt(t, Math.min(x.off ?? 0, plainLen(t))) }
+    return [this.root, [...this.root.childNodes].indexOf(el) + (x.side ? 1 : 0)]
+  }
+  restoreSel(st) {
+    if (this.ro) return
+    const el = st && this.els.get(st.id ?? st.a?.id)
+    if (st?.k === 'ta' || st?.k === 'lang') {
+      const x = el?.querySelector(st.k === 'ta' ? 'textarea' : '.bw-lang')
+      if (x) {
+        if (st.k === 'ta') el.classList.add('bw-editing')
+        x.focus()
+        if (st.k === 'ta') autosize(x)
+        x.setSelectionRange(st.s, st.e)
+        return
+      }
+    } else if (st?.k === 'cell') {
+      const cell = el?.querySelector(`.bw-cell[data-r="${st.r}"][data-c="${st.c}"]`)
+      if (cell) {
+        cell.focus()
+        const len = plainLen(cell), [n, p] = posAt(cell, Math.min(st.s, len)), [n2, p2] = posAt(cell, Math.min(st.e, len))
+        sel().setBaseAndExtent(n, p, n2, p2)
+        return
+      }
+    } else if (st?.k === 'el' && el) return el.focus()
+    else if (st?.k === 'text') {
+      const A = this.domPoint(st.a), F = this.domPoint(st.f)
+      if (A && F) {
+        if (document.activeElement !== this.root) this.root.focus({ preventScroll: true })
+        sel().setBaseAndExtent(A[0], A[1], F[0], F[1])
+        if (F[0] !== this.root) reveal(elOf(F[0]))
+        return
+      }
+    }
+    const id = st?.id ?? st?.f?.id
+    if (id && this.get(id)) this.focus(id, 'end')
+  }
+  selChanged() {
+    if (!this.root.isConnected) return
+    const s = sel(), root = this.root
+    const inRoot = s.rangeCount && root.contains(s.anchorNode) && root.contains(s.focusNode)
+    const cur = inRoot && !this.ro && document.activeElement === root && s.isCollapsed ? s.anchorNode : null
+    // keep a collapsed caret inside a block's text
+    if (cur && !elOf(cur).closest('.bw-t')) {
+      const p = this.point(cur, s.anchorOffset, false)
+      if (p && p.off != null) return setCaret(this.textEl(p.i), p.off)
+    }
+    const w = cur ? elOf(cur).closest('.bw-b') : null
+    if (w !== this.curW) { this.curW?.classList.remove('bw-cur'); w?.classList.add('bw-cur'); this.curW = w }
+    // highlight non-text blocks covered by a cross-block selection
+    const R = inRoot && !s.isCollapsed ? this.selRange() : null
+    const on = new Set()
+    if (R && !R.native) for (let k = R.s.i; k <= R.e.i; k++) if (!TEXT.has(this.blocks[k].type)) on.add(this.blocks[k].id)
+    for (const x of root.querySelectorAll(':scope > .bw-sel')) if (!on.has(x.dataset.id)) x.classList.remove('bw-sel')
+    for (const id of on) this.els.get(id)?.classList.add('bw-sel')
+  }
 
   // ------------------------------------------------------------- helpers
-  changed() { this.onChange() }
+  changed() { this.commit(); this.onChange() }
+  exec(cmd, val = null) { this.cmd = true; try { document.execCommand(cmd, false, val) } finally { this.cmd = false } }
   get(id) { return this.blocks.find(b => b.id === id) }
   idx(b) { return this.blocks.indexOf(b) }
   hiddenFlags() {
@@ -184,13 +501,16 @@ export class Editor {
     if (d < 0 && b.indent === 0) return false
     const end = this.subtreeEnd(i)
     for (let k = i; k < end; k++) this.blocks[k].indent = Math.max(0, this.blocks[k].indent + d)
-    // indenting into a collapsed toggle opens it
-    let min = b.indent
+    this.openAncestors(i)
+    return true
+  }
+  // indenting into a collapsed toggle opens it
+  openAncestors(i) {
+    let min = this.blocks[i].indent
     for (let k = i - 1; k >= 0 && min > 0; k--) {
       const a = this.blocks[k]
       if (a.indent < min) { min = a.indent; if (a.type === 'toggle') a.open = true }
     }
-    return true
   }
   // index of the block after i, creating an empty paragraph if there is none
   after(i) {
@@ -206,6 +526,7 @@ export class Editor {
     const { root, ro } = this
     root.textContent = ''
     this.els.clear()
+    this.curW = null
     const nums = olNumbers(this.blocks), hidden = this.hiddenFlags()
     this.blocks.forEach((b, i) => {
       const el = this.renderBlock(b, nums[i])
@@ -214,11 +535,18 @@ export class Editor {
       this.els.set(b.id, el)
       if (!ro && !hidden[i] && b.type === 'toggle' && b.open && !(this.blocks[i + 1]?.indent > b.indent)) {
         const hint = h('div', 'bw-hint', 'Empty toggle. Click to add a block.')
+        hint.contentEditable = 'false'
         hint.dataset.for = b.id
         hint.style.setProperty('--indent', b.indent + 1)
         root.append(hint)
       }
     })
+    if (ro) { root.removeAttribute('contenteditable'); root.removeAttribute('role'); root.removeAttribute('aria-multiline') } else {
+      root.contentEditable = 'true'
+      root.spellcheck = true
+      root.setAttribute('role', 'textbox')
+      root.setAttribute('aria-multiline', 'true')
+    }
     root.classList.toggle('bw-ro', ro)
     root.classList.toggle('bw-blank', this.blocks.length === 1 && this.blocks[0].type === 'p' && !this.blocks[0].text)
     for (const ta of root.querySelectorAll('textarea')) autosize(ta)
@@ -230,32 +558,36 @@ export class Editor {
     w.dataset.id = b.id
     w.style.setProperty('--indent', b.indent)
     if (TEXT.has(b.type)) {
-      if (b.type === 'ul') { w.dataset.d = b.indent % 3; w.append(h('span', 'bw-mark bw-bullet')) }
-      if (b.type === 'ol') w.append(h('span', 'bw-mark bw-num', (num || 1) + '.'))
+      let g = null
+      if (b.type === 'ul') { w.dataset.d = b.indent % 3; g = h('span', 'bw-mark bw-bullet') }
+      if (b.type === 'ol') g = h('span', 'bw-mark bw-num', (num || 1) + '.')
       if (b.type === 'todo') {
+        g = h('span', 'bw-cw')
         const c = h('input', 'bw-check')
         c.type = 'checkbox'
         c.checked = !!b.checked
         c.disabled = ro
         c.setAttribute('aria-label', 'Done')
-        w.append(c)
+        g.append(c)
         w.classList.toggle('bw-done', !!b.checked)
       }
       if (b.type === 'toggle') {
-        const t = h('button', 'bw-mark bw-tog')
-        t.type = 'button'
-        t.tabIndex = -1
-        t.setAttribute('aria-expanded', String(!!b.open))
-        t.setAttribute('aria-label', b.open ? 'Collapse' : 'Expand')
+        g = h('button', 'bw-mark bw-tog')
+        g.type = 'button'
+        g.tabIndex = -1
+        g.setAttribute('aria-expanded', String(!!b.open))
+        g.setAttribute('aria-label', b.open ? 'Collapse' : 'Expand')
         w.classList.toggle('bw-open', !!b.open)
-        w.append(t)
       }
+      if (g) { g.contentEditable = 'false'; w.append(g) }
       const t = h('div', 'bw-t')
-      t.innerHTML = inlineToHtml(b.text)
+      fillText(t, b.text)
       t.dataset.ph = PH[b.type]
-      if (!ro) { t.contentEditable = 'true'; t.spellcheck = true }
       w.append(t)
-    } else if (b.type === 'code') this.renderCode(w, b)
+      return w
+    }
+    w.contentEditable = 'false'
+    if (b.type === 'code') this.renderCode(w, b)
     else if (b.type === 'table') this.renderTable(w, b)
     else if (b.type === 'hr') { if (!ro) w.tabIndex = 0; w.append(h('hr')) }
     return w
@@ -345,8 +677,9 @@ export class Editor {
     if (!el || !b) return
     if (TEXT.has(b.type)) {
       const t = el.querySelector('.bw-t')
-      t.focus()
-      setCaret(t, at === 'end' ? plainLen(t) : at === 'start' ? 0 : at)
+      if (document.activeElement !== this.root) this.root.focus({ preventScroll: true })
+      setCaret(t, at === 'end' ? plainLen(t) : typeof at === 'number' ? at : 0)
+      reveal(t)
     } else if (b.type === 'code') {
       if (at === 'lang') return el.querySelector('.bw-lang').focus()
       const ta = el.querySelector('textarea')
@@ -357,31 +690,18 @@ export class Editor {
       ta.setSelectionRange(p, p)
     } else if (b.type === 'table') {
       const cells = el.querySelectorAll('.bw-cell')
-      const cell = typeof at === 'object' ? el.querySelector(`.bw-cell[data-r="${at.r}"][data-c="${at.c}"]`) : at === 'end' ? cells[cells.length - 1] : cells[0]
+      const cell = at && typeof at === 'object' ? el.querySelector(`.bw-cell[data-r="${at.r}"][data-c="${at.c}"]`) : at === 'end' ? cells[cells.length - 1] : cells[0]
       if (!cell) return
       cell.focus()
       setCaret(cell, at === 'start' ? 0 : plainLen(cell))
     } else el.focus()
   }
   focusIdx(i, at) { if (i >= 0) this.focus(this.blocks[i].id, at) }
-  // vertical navigation keeps the caret's x position when possible
-  focusVert(i, x, up) {
-    const b = this.blocks[i]
-    if (!TEXT.has(b.type)) return this.focus(b.id, up ? 'end' : 'start')
-    const t = this.els.get(b.id).querySelector('.bw-t'), r = t.getBoundingClientRect()
-    t.focus()
-    const p = caretFromPoint(x, up ? r.bottom - 6 : r.top + 6)
-    if (p && t.contains(p[0])) {
-      const rg = document.createRange()
-      rg.setStart(p[0], p[1])
-      sel().removeAllRanges()
-      sel().addRange(rg)
-    } else setCaret(t, up ? plainLen(t) : 0)
-  }
 
   // -------------------------------------------------------------- events
   handleEvent(e) { this['on' + e.type]?.(e) }
 
+  // block of an event target (for clicks, changes, focus, inputs in islands)
   ctx(e) {
     const w = e.target.closest?.('.bw-b')
     if (!w || !this.root.contains(w)) return null
@@ -389,20 +709,80 @@ export class Editor {
     return b ? { w, b, i: this.idx(b), t: e.target } : null
   }
 
+  onbeforeinput(e) {
+    if (this.cmd) return
+    const it = e.inputType || ''
+    if (this.ro) return e.preventDefault()
+    if (it === 'historyUndo' || it === 'historyRedo') { e.preventDefault(); return it === 'historyUndo' ? this.undo() : this.redo() }
+    if (it === 'insertFromDrop' || it === 'deleteByDrag') return e.preventDefault()
+    const tg = e.target
+    if (tg !== this.root) {
+      // textarea, language input, table cell: native editing, recorded as typing
+      if (this.root.contains(tg) && tg.closest?.('.bw-b')) { if (it.startsWith('format')) this.record(); else this.typing(it, e.data) }
+      return
+    }
+    const R = this.selRange()
+    if (!R) return e.preventDefault()
+    if (!R.native) {
+      e.preventDefault()
+      if (it.startsWith('delete')) { if (!R.collapsed) this.replaceSel(R, 'delete') }
+      else if (it === 'insertParagraph') this.replaceSel(R, 'insertParagraph')
+      else if (it === 'insertLineBreak') this.replaceSel(R, 'insert', '\n')
+      else if (it.startsWith('insert') && it !== 'insertCompositionText') {
+        const d = e.data ?? e.dataTransfer?.getData('text/plain') ?? ''
+        if (d) this.replaceSel(R, 'insert', d)
+      }
+      return
+    }
+    const c = this.textCtx()
+    if (!c) return e.preventDefault()
+    if (it.startsWith('delete') && R.collapsed) {
+      // a deletion that would reach outside the block (word/line delete at an edge) is structural
+      const tr = e.getTargetRanges?.()[0]
+      if (tr && !(c.t.contains(tr.startContainer) && c.t.contains(tr.endContainer))) {
+        e.preventDefault()
+        this.record()
+        return /Backward/.test(it) ? this.backspace(c.b, c.i) : this.del(c.b, c.i, c.t)
+      }
+    }
+    if (it === 'insertParagraph') { e.preventDefault(); this.record(); return this.enter(c.b, c.i, c.t) }
+    if (it.startsWith('format')) return this.record()
+    this.typing(it, e.data)
+  }
+
+  oncompositionstart() {
+    const R = !this.ro && this.selRange()
+    if (R && !R.native && !R.collapsed) this.replaceSel(R, 'delete')
+  }
+
   oninput(e) {
-    const c = this.ctx(e)
-    if (!c || this.ro) return
-    const { b, t } = c
-    if (t.classList.contains('bw-t')) {
-      if (t.innerHTML === '<br>') t.textContent = ''
+    if (this.ro) return
+    const tg = e.target
+    if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+      // native undo slipped through (e.g. execCommand): discard it and use ours
+      this.render()
+      return e.inputType === 'historyUndo' ? this.undo() : this.redo()
+    }
+    if (tg === this.root) {
+      const c = this.textCtx()
+      if (!c) return
+      const { b, t } = c
+      if (!t.firstChild) { t.append(h('br')); setCaret(t, 0) }
       b.text = htmlToInline(t)
+      markEmpty(t)
+      this.afterInput()
       if (b.type === 'p' && this.shortcut(b, t)) return
       this.root.classList.remove('bw-blank')
-    } else if (t.classList.contains('bw-cell')) {
-      b.rows[+t.dataset.r][+t.dataset.c] = htmlToInline(t).replace(/\n/g, ' ')
-    } else if (t.classList.contains('bw-src')) {
-      b.text = t.value
-      autosize(t)
+      return this.changed()
+    }
+    const c = this.ctx(e)
+    if (!c) return
+    const { b } = c
+    if (tg.classList.contains('bw-cell')) {
+      b.rows[+tg.dataset.r][+tg.dataset.c] = htmlToInline(tg).replace(/\n/g, ' ')
+    } else if (tg.classList.contains('bw-src')) {
+      b.text = tg.value
+      autosize(tg)
       if (b.lang === 'mermaid') {
         clearTimeout(this.timers.get(b.id))
         this.timers.set(b.id, setTimeout(() => {
@@ -410,18 +790,20 @@ export class Editor {
           if (d) this.drawMermaid(b, d)
         }, 400))
       }
-    } else if (t.classList.contains('bw-lang')) {
+    } else if (tg.classList.contains('bw-lang')) {
       const was = b.lang === 'mermaid'
-      b.lang = t.value.trim().replace(/[\s`]/g, '')
+      b.lang = tg.value.trim().replace(/[\s`]/g, '')
       if (was !== (b.lang === 'mermaid')) this.render({ id: b.id, at: 'lang' })
     } else return
+    this.afterInput()
     this.changed()
   }
 
   shortcut(b, t) {
-    const plain = t.textContent.replace(/ /g, ' ')
+    const plain = t.textContent.replace(/ /g, ' ')
     const m = /^(#{1,3}|[-*]|1\.|\[ ?\]|\[x\]|>|"|“|---|```) /i.exec(plain)
     if (!m || caretOffset(t) !== m[0].length) return false
+    this.record()
     removeLeading(t, m[0].length)
     const k = m[1].toLowerCase(), rest = htmlToInline(t)
     if (k === '---') {
@@ -445,18 +827,128 @@ export class Editor {
   }
 
   onkeydown(e) {
-    if (this.ro || e.isComposing) return
+    if (e.defaultPrevented || e.isComposing) return
+    const mod = e.metaKey || e.ctrlKey, k = e.key.length === 1 ? e.key.toLowerCase() : e.key
+    if (mod && !e.altKey && (k === 'z' || (k === 'y' && e.ctrlKey && !e.metaKey))) {
+      if (this.ro) return
+      e.preventDefault()
+      return k === 'y' || e.shiftKey ? this.redo() : this.undo()
+    }
+    const t = e.target
+    if (mod && k === 'a' && !e.shiftKey && !e.altKey && t === this.root) { e.preventDefault(); return this.selectAll() }
+    if (this.ro) return
     const c = this.ctx(e)
-    if (!c) return
-    const t = c.t
-    if (t.classList.contains('bw-t')) return this.keyText(e, c)
-    if (t.classList.contains('bw-cell')) return this.keyCell(e, c)
-    if (t.classList.contains('bw-src')) return this.keyCode(e, c)
-    if (t.classList.contains('bw-lang')) {
+    if (t.classList?.contains('bw-cell')) return c && this.keyCell(e, c)
+    if (t.classList?.contains('bw-src')) return c && this.keyCode(e, c)
+    if (t.classList?.contains('bw-lang')) {
       if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); this.focus(c.b.id, 'start') }
       return
     }
-    if (c.b.type === 'hr' && t === c.w) this.keyHr(e, c)
+    if (c?.b.type === 'hr' && t === c.w) return this.keyHr(e, c)
+    if (t !== this.root) return
+    const R = this.selRange()
+    if (R && !R.native && !R.collapsed) return this.keyMulti(e, R)
+    const tc = this.textCtx()
+    if (tc) this.keyText(e, tc)
+  }
+
+  // ⌘A: first the block's text, then everything
+  selectAll() {
+    const c = this.textCtx(), R = this.selRange()
+    if (c && R && !R.cross) {
+      const len = plainLen(c.t)
+      if (!(R.s.off === 0 && R.e.off === len)) {
+        const r = rangeIn(c.t, 0, len)
+        return sel().setBaseAndExtent(r.startContainer, r.startOffset, r.endContainer, r.endOffset)
+      }
+    }
+    sel().setBaseAndExtent(this.root, 0, this.root, this.root.childNodes.length)
+  }
+
+  // keys while the selection spans blocks
+  keyMulti(e, R) {
+    const mod = e.metaKey || e.ctrlKey, k = e.key
+    if (k === 'Tab' && !mod && !e.altKey) { e.preventDefault(); return this.indentRange(R, e.shiftKey ? -1 : 1) }
+    if (k === 'Enter' && !mod) { e.preventDefault(); return e.shiftKey ? this.replaceSel(R, 'insert', '\n') : this.replaceSel(R, 'insertParagraph') }
+    if (k === 'Backspace' || k === 'Delete') { e.preventDefault(); return this.replaceSel(R, 'delete') }
+    if (mod && !e.altKey) {
+      const kk = k.toLowerCase()
+      const cmd = kk === 'b' && !e.shiftKey ? 'bold' : kk === 'i' && !e.shiftKey ? 'italic' : kk === 's' && e.shiftKey ? 'strikeThrough' : null
+      if (cmd) { e.preventDefault(); return this.formatMulti(cmd, R) }
+      if (kk === 'e' || kk === 'k' || k === 'Enter') e.preventDefault()
+    }
+  }
+
+  indentRange(R, d) {
+    const B = this.blocks
+    let end = R.e.i + 1
+    for (let k = R.s.i; k < end; k++) end = Math.max(end, this.subtreeEnd(k))
+    if (d > 0 && (R.s.i === 0 || B[R.s.i].indent > B[R.s.i - 1].indent)) return
+    if (d < 0 && !B.slice(R.s.i, end).some(b => b.indent > 0)) return
+    this.record()
+    const st = this.selState()
+    for (let k = R.s.i; k < end; k++) B[k].indent = Math.max(0, B[k].indent + d)
+    if (d > 0) this.openAncestors(R.s.i)
+    this.render()
+    this.restoreSel(st)
+    this.changed()
+  }
+
+  formatMulti(cmd, R) {
+    this.record()
+    this.exec(cmd)
+    for (let k = R.s.i; k <= R.e.i; k++) {
+      const b = this.blocks[k], t = TEXT.has(b.type) && this.textEl(k)
+      if (t) b.text = htmlToInline(t)
+    }
+    const st = this.selState()
+    this.render()
+    this.restoreSel(st)
+    this.changed()
+  }
+
+  // delete a model range; returns the caret {id, at}
+  deleteRange({ s, e }) {
+    const B = this.blocks, first = B[s.i], last = B[e.i]
+    const ft = s.off != null, lt = e.off != null
+    if (ft) {
+      if (s.i === e.i) first.text = cutInline(first.text, s.off, e.off)
+      else {
+        first.text = joinInline(sliceInline(first.text, 0, s.off), lt ? sliceInline(last.text, e.off) : '')
+        B.splice(s.i + 1, e.i - s.i)
+      }
+      return { id: first.id, at: s.off }
+    }
+    if (lt && e.i > s.i) {
+      last.text = sliceInline(last.text, e.off)
+      B.splice(s.i, e.i - s.i)
+      return { id: last.id, at: 0 }
+    }
+    const nb = mk('p', '', first.indent)
+    B.splice(s.i, e.i - s.i + 1, nb)
+    return { id: nb.id, at: 0 }
+  }
+
+  // replace the selection (any shape) with nothing, a paragraph split, or text
+  replaceSel(R, kind, data = '') {
+    if (R.collapsed && R.s.off == null) return
+    this.record()
+    this.slash?.close()
+    const pos = R.collapsed ? { id: this.blocks[R.s.i].id, at: R.s.off } : this.deleteRange(R)
+    this.render(pos)
+    if (kind === 'insertParagraph') { const c = this.textCtx(); if (c) return this.enter(c.b, c.i, c.t) }
+    if (kind === 'insert' && data) return this.insertPlain(data)
+    this.changed()
+  }
+
+  // insert plain text at the caret and report it like native typing
+  insertPlain(data) {
+    const s = sel()
+    if (!s.rangeCount || !this.textCtx()) return this.changed()
+    const r = s.getRangeAt(0), tn = document.createTextNode(data)
+    r.insertNode(tn)
+    s.setBaseAndExtent(tn, data.length, tn, data.length)
+    this.root.dispatchEvent(new InputEvent('input', { bubbles: true, data, inputType: 'insertText' }))
   }
 
   // formatting shortcuts shared by text blocks and table cells
@@ -464,7 +956,7 @@ export class Editor {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return false
     const k = e.key.toLowerCase()
     const cmd = k === 'b' && !e.shiftKey ? 'bold' : k === 'i' && !e.shiftKey ? 'italic' : k === 's' && e.shiftKey ? 'strikeThrough' : null
-    if (cmd) { e.preventDefault(); document.execCommand(cmd, false, null); this.sync(t); return true }
+    if (cmd) { e.preventDefault(); this.record(); this.exec(cmd); this.sync(t); return true }
     if (k === 'e') { e.preventDefault(); this.inlineCode(t); return true }
     if (k === 'k') { e.preventDefault(); this.link(t); return true }
     return false
@@ -474,7 +966,7 @@ export class Editor {
     const w = t.closest('.bw-b'), b = w && this.get(w.dataset.id)
     if (!b) return
     if (t.classList.contains('bw-cell')) b.rows[+t.dataset.r][+t.dataset.c] = htmlToInline(t).replace(/\n/g, ' ')
-    else b.text = htmlToInline(t)
+    else { b.text = htmlToInline(t); markEmpty(t) }
     this.changed()
   }
 
@@ -486,6 +978,7 @@ export class Editor {
     const start = caretOffset(t), end = caretOffset(t, true)
     let n = r.commonAncestorContainer
     while (n && n !== t && n.nodeName !== 'CODE') n = n.parentNode
+    this.record()
     if (n && n !== t) n.replaceWith(document.createTextNode(n.textContent))
     else {
       if (r.collapsed) return
@@ -494,7 +987,7 @@ export class Editor {
       r.insertNode(code)
     }
     this.sync(t)
-    t.innerHTML = inlineToHtml(htmlToInline(t))
+    t.innerHTML = inlineToHtml(htmlToInline(t)) || '<br>'
     setCaret(t, end > start ? end : start)
   }
 
@@ -507,70 +1000,76 @@ export class Editor {
     while (a && a !== t && a.nodeName !== 'A') a = a.parentNode
     if (a && a !== t) {
       const off = caretOffset(t)
+      this.record()
       a.replaceWith(...a.childNodes)
       this.sync(t)
       setCaret(t, off)
       return
     }
-    const saved = r.cloneRange()
+    const saved = r.cloneRange(), host = t.isContentEditable && t.classList.contains('bw-cell') ? t : this.root
     let url = (prompt('Link URL') || '').trim()
-    if (!url) return t.focus()
+    if (!url) return host.focus()
     if (!/^([a-z][a-z0-9+.-]*:|[/#.?])/i.test(url)) url = (/^[^\s@]+@[^\s@]+$/.test(url) ? 'mailto:' : 'https://') + url
-    t.focus()
+    host.focus({ preventScroll: true })
     s.removeAllRanges()
     s.addRange(saved)
     if (!sanitizeHref(url)) return
+    this.record()
     if (saved.collapsed) {
       const el = h('a', null, url)
       el.href = url
       saved.insertNode(el)
       setCaret(t, caretOffset(t) + url.length)
-    } else document.execCommand('createLink', false, url)
+    } else this.exec('createLink', url)
     this.sync(t)
   }
 
   keyText(e, { b, i, t }) {
     if (this.keyFormat(e, t)) return
-    const mod = e.metaKey || e.ctrlKey
+    const mod = e.metaKey || e.ctrlKey, coll = collapsed()
+    if (e.key === 'Backspace' && coll && !e.shiftKey && caretOffset(t) === 0) { e.preventDefault(); this.record(); return this.backspace(b, i) }
+    if (e.key === 'Delete' && coll && !e.shiftKey && caretOffset(t) >= plainLen(t)) { e.preventDefault(); this.record(); return this.del(b, i, t) }
     if (mod && e.key === 'Enter') {
       e.preventDefault()
       const off = caretOffset(t)
+      this.record()
       if (b.type === 'todo') b.checked = !b.checked
       else { b.type = 'todo'; b.checked = false }
       this.render({ id: b.id, at: off })
       return this.changed()
     }
     if (e.altKey || mod) return
-    const s = sel(), coll = collapsed()
     switch (e.key) {
       case 'Enter':
         if (e.shiftKey) { if (/^h|toggle/.test(b.type)) e.preventDefault(); return }
         e.preventDefault()
+        this.record()
         return this.enter(b, i, t)
-      case 'Backspace':
-        if (coll && caretOffset(t) === 0) { e.preventDefault(); this.backspace(b, i) }
-        return
-      case 'Delete':
-        if (coll && caretOffset(t) >= plainLen(t)) { e.preventDefault(); this.del(b, i, t) }
-        return
       case 'Tab': {
         e.preventDefault()
-        const off = caretOffset(t)
-        if (this.shift(i, e.shiftKey ? -1 : 1)) { this.render({ id: b.id, at: off }); this.changed() }
+        const off = caretOffset(t), end = caretOffset(t, true)
+        this.record()
+        if (this.shift(i, e.shiftKey ? -1 : 1)) {
+          this.render()
+          const nt = this.textEl(this.idx(b))
+          this.root.focus({ preventScroll: true })
+          sel().setBaseAndExtent(...posAt(nt, off), ...posAt(nt, end))
+          this.changed()
+        }
         return
       }
       case 'ArrowUp': case 'ArrowDown': {
+        // native movement between text blocks; step into code, tables and rules ourselves
         if (e.shiftKey || !coll) return
         const up = e.key === 'ArrowUp'
         if (!onEdgeLine(t, up)) return
         const j = up ? this.prevVisible(i) : this.nextVisible(i)
-        if (j < 0) return
+        if (j < 0 || TEXT.has(this.blocks[j].type)) return
         e.preventDefault()
-        const x = caretRect(t)?.left ?? t.getBoundingClientRect().left
-        return this.focusVert(j, x, up)
+        return this.focusIdx(j, up ? 'end' : 'start')
       }
       case 'ArrowLeft': case 'ArrowRight': {
-        if (e.shiftKey || !coll || !s.rangeCount) return
+        if (e.shiftKey || !coll) return
         const left = e.key === 'ArrowLeft'
         if (left ? caretOffset(t) !== 0 : caretOffset(t) < plainLen(t)) return
         const j = left ? this.prevVisible(i) : this.nextVisible(i)
@@ -582,7 +1081,7 @@ export class Editor {
   }
 
   enter(b, i, t) {
-    const plain = t.textContent.replace(/ /g, ' ').trim()
+    const plain = t.textContent.replace(/ /g, ' ').trim()
     let m
     if (b.type === 'p' && (m = /^```([\w+#.-]*)$/.exec(plain))) {
       Object.assign(b, { type: 'code', lang: m[1], text: '' })
@@ -606,6 +1105,7 @@ export class Editor {
     if (s.rangeCount && !s.getRangeAt(0).collapsed) s.getRangeAt(0).deleteContents()
     if (!empty && caretOffset(t) === 0) {
       const nb = mk(LIST.has(b.type) ? b.type : 'p', '', b.indent)
+      b.text = htmlToInline(t)
       this.blocks.splice(i, 0, nb)
       this.render({ id: b.id, at: 0 })
       return this.changed()
@@ -624,6 +1124,7 @@ export class Editor {
       else { type = 'toggle'; at = this.subtreeEnd(i) }
     } else if (hasKids) indent++
     const nb = mk(type, rest, indent)
+    if (type === 'toggle') nb.open = false
     this.blocks.splice(at, 0, nb)
     this.render({ id: nb.id, at: 'start' })
     this.changed()
@@ -673,6 +1174,7 @@ export class Editor {
     const mod = e.metaKey || e.ctrlKey
     if (e.key === 'Tab' && !mod) {
       e.preventDefault()
+      this.record()
       if (!e.shiftKey) t.setRangeText('  ', t.selectionStart, t.selectionEnd, 'end')
       else {
         const ls = t.value.lastIndexOf('\n', t.selectionStart - 1) + 1, n = /^ {0,2}/.exec(t.value.slice(ls))[0].length
@@ -685,6 +1187,7 @@ export class Editor {
       this.render({ id: this.blocks[n].id, at: 'start' })
     } else if (e.key === 'Backspace' && !t.value) {
       e.preventDefault()
+      this.record()
       Object.assign(b, { type: 'p', text: '' })
       delete b.lang
       this.render({ id: b.id, at: 0 })
@@ -702,7 +1205,7 @@ export class Editor {
     if (this.keyFormat(e, t)) return
     const r = +t.dataset.r, c = +t.dataset.c, nr = b.rows.length, nc = b.rows[0].length
     const go = (rr, cc) => this.focus(b.id, { r: rr, c: cc })
-    const addRow = () => { b.rows.push(Array(nc).fill('')); this.render(); this.changed() }
+    const addRow = () => { this.record(); b.rows.push(Array(nc).fill('')); this.render(); this.changed() }
     if (e.key === 'Tab') {
       e.preventDefault()
       if (e.shiftKey) {
@@ -723,7 +1226,7 @@ export class Editor {
       else {
         const n = this.nextVisible(i)
         if (n >= 0) this.focusIdx(n, 'start')
-        else { const j = this.after(i); this.render({ id: this.blocks[j].id, at: 'start' }) }
+        else { this.record(); const j = this.after(i); this.render({ id: this.blocks[j].id, at: 'start' }); this.changed() }
       }
     }
   }
@@ -732,6 +1235,7 @@ export class Editor {
     const k = e.key
     if (k === 'Backspace' || k === 'Delete') {
       e.preventDefault()
+      this.record()
       const p = this.prevVisible(i), n = this.nextVisible(i)
       const target = p >= 0 ? [this.blocks[p].id, 'end'] : n >= 0 ? [this.blocks[n].id, 'start'] : null
       this.blocks.splice(i, 1)
@@ -740,6 +1244,7 @@ export class Editor {
       this.changed()
     } else if (k === 'Enter') {
       e.preventDefault()
+      this.record()
       const nb = mk('p', '', this.blocks[i].indent)
       this.blocks.splice(i + 1, 0, nb)
       this.render({ id: nb.id })
@@ -753,20 +1258,65 @@ export class Editor {
     }
   }
 
+  // ------------------------------------------------------ clipboard, drag
+  // markdown of a cross-block selection, clipped to the selected text
+  selMarkdown(R) {
+    if (!R || R.native || R.collapsed) return null
+    const out = []
+    for (let k = R.s.i; k <= R.e.i; k++) {
+      const b = cloneBlocks([this.blocks[k]])[0]
+      if (TEXT.has(b.type)) {
+        const from = k === R.s.i ? R.s.off ?? 0 : 0, to = k === R.e.i ? R.e.off : null
+        if (from || to != null) b.text = sliceInline(b.text, from, to)
+      }
+      out.push(b)
+    }
+    const min = Math.min(...out.map(b => b.indent))
+    for (const b of out) b.indent -= min
+    return serialize(out)
+  }
+  oncopy(e) {
+    const md = this.selMarkdown(this.selRange())
+    if (md == null) return
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', md)
+  }
+  oncut(e) {
+    if (this.ro) return
+    const R = this.selRange(), md = this.selMarkdown(R)
+    if (md == null) return
+    e.preventDefault()
+    e.clipboardData.setData('text/plain', md)
+    this.replaceSel(R, 'delete')
+  }
+  ondragstart(e) { if (!this.ro) e.preventDefault() }
+  ondrop(e) { if (!this.ro) e.preventDefault() }
+
   onpaste(e) {
     if (this.ro) return
-    const t = e.target.closest?.('.bw-t, .bw-cell')
-    if (!t || !this.root.contains(t)) return
+    const a = document.activeElement
+    if (a?.matches?.('textarea, input')) return // native; recorded via beforeinput
+    const cell = a?.classList?.contains('bw-cell') && this.root.contains(a) ? a : null
+    const R = !cell && this.selRange()
+    if (!cell && !R) return
     e.preventDefault()
     const text = (e.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n')
     if (!text) return
+    this.record()
+    this.slash?.close()
+    if (R && !R.native) {
+      if (R.collapsed && R.s.off == null) return
+      this.render(R.collapsed ? { id: this.blocks[R.s.i].id, at: R.s.off } : this.deleteRange(R))
+    }
+    const t = cell || this.textCtx()?.t
+    if (!t) return this.changed()
     const s = sel(), r = s.rangeCount ? s.getRangeAt(0) : null
     if (r && !r.collapsed && /^(https?:\/\/|mailto:)\S+$/i.test(text.trim())) {
-      document.execCommand('createLink', false, text.trim())
+      this.exec('createLink', text.trim())
       return this.sync(t)
     }
-    if (t.classList.contains('bw-cell') || !text.trim().includes('\n')) {
-      document.execCommand('insertText', false, text.replace(/\s*\n\s*/g, ' '))
+    if (cell || !text.trim().includes('\n')) {
+      this.exec('insertText', text.replace(/\s*\n\s*/g, ' '))
       return this.sync(t)
     }
     this.pasteBlocks(t, text)
@@ -777,7 +1327,7 @@ export class Editor {
     const s = sel()
     if (s.rangeCount) s.getRangeAt(0).deleteContents()
     const items = parse(text)
-    if (!items.length) return
+    if (!items.length) return this.changed()
     const rg = document.createRange()
     rg.selectNodeContents(t)
     if (s.rangeCount) rg.setStart(s.getRangeAt(0).startContainer, s.getRangeAt(0).startOffset)
@@ -800,10 +1350,12 @@ export class Editor {
         pos = 0
       }
     }
+    if (!this.blocks.length) this.blocks.push(last = mk('p'))
     this.render({ id: last.id, at: pos })
     this.changed()
   }
 
+  // --------------------------------------------------------------- mouse
   onmousedown(e) {
     // keep focus in the table cell when using the table buttons
     if (e.target.closest?.('.bw-tbtn, .bw-tog')) e.preventDefault()
@@ -820,6 +1372,7 @@ export class Editor {
     if (a && this.ro) return // default: opens in a new tab
     const hint = tgt.closest?.('.bw-hint')
     if (hint && !this.ro) {
+      this.record()
       const tb = this.get(hint.dataset.for), nb = mk('p', '', tb.indent + 1)
       this.blocks.splice(this.idx(tb) + 1, 0, nb)
       this.render({ id: nb.id })
@@ -827,9 +1380,15 @@ export class Editor {
     }
     const c = this.ctx(e)
     if (c?.b.type === 'toggle' && tgt.closest('.bw-tog')) {
+      const st = this.selState()
+      this.record()
       c.b.open = !c.b.open
-      const f = document.activeElement?.closest?.('.bw-b')
-      this.render(f && this.root.contains(f) ? { id: f.dataset.id, at: 'end' } : null)
+      this.render()
+      // keep the caret, unless it was inside the part that just collapsed
+      if (st && !this.ro) {
+        const id = st.id ?? st.f?.id, el = id && this.els.get(id)
+        if (el && !el.hidden) this.restoreSel(st); else this.focus(c.b.id, 'end')
+      }
       if (!this.ro) this.changed()
       return
     }
@@ -838,7 +1397,9 @@ export class Editor {
     if (tgt === this.root && !this.ro) {
       const last = this.blocks.at(-1), el = this.els.get(last.id)
       if (el && e.clientY < el.getBoundingClientRect().bottom) return
+      if (!collapsed()) return
       if (last.type === 'p' && !last.text && !last.indent) return this.focus(last.id)
+      this.record()
       const nb = mk('p')
       this.blocks.push(nb)
       this.render({ id: nb.id })
@@ -849,12 +1410,14 @@ export class Editor {
   onchange(e) {
     const c = this.ctx(e)
     if (!c || this.ro || !e.target.classList.contains('bw-check')) return
+    this.record()
     c.b.checked = e.target.checked
     c.w.classList.toggle('bw-done', c.b.checked)
     this.changed()
   }
 
   tableAct(b, act) {
+    this.record()
     const nc = b.rows[0].length, cur = this.lastCell?.id === b.id ? this.lastCell : null
     let r = cur ? Math.min(cur.r, b.rows.length - 1) : b.rows.length - 1, c = cur ? Math.min(cur.c, nc - 1) : nc - 1
     if (act === 'addRow') { b.rows.splice(r + 1, 0, Array(nc).fill('')); r++ }
@@ -884,6 +1447,7 @@ export class Editor {
   }
 
   onfocusout(e) {
+    if (e.target === this.root && this.curW) { this.curW.classList.remove('bw-cur'); this.curW = null }
     const c = this.ctx(e)
     if (c?.b.type === 'code' && !c.w.contains(e.relatedTarget)) c.w.classList.remove('bw-editing')
   }

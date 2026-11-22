@@ -1,14 +1,16 @@
 /* burrow editor — uses shell tokens: --bg --fg --muted --border --accent --hover --code-bg --radius */
-.bw-editor { font-size: 16px; line-height: 1.6; color: var(--fg); padding-bottom: 30vh; cursor: text; outline: none; }
+.bw-editor { font-size: 16px; line-height: 1.6; color: var(--fg); padding-bottom: 30vh; cursor: text; outline: none; caret-color: var(--fg); }
+.bw-editor:focus, .bw-editor:focus-visible { outline: none; }
+.bw-editor ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 .bw-b { position: relative; display: flex; align-items: flex-start; gap: 4px; margin: 1px 0;
   padding: 3px 2px 3px calc(var(--indent, 0) * 1.6em + 2px); min-width: 0; cursor: auto; }
 .bw-b[hidden] { display: none; }
-.bw-t { flex: 1; min-width: 0; min-height: 1.6em; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; caret-color: var(--fg); }
-.bw-t:empty::before { content: ''; }
-.bw-t:empty:focus::before, .bw-blank .bw-t:empty::before,
-.bw-h1 .bw-t:empty::before, .bw-h2 .bw-t:empty::before, .bw-h3 .bw-t:empty::before {
-  content: attr(data-ph); color: var(--muted); opacity: .7; pointer-events: none; }
-.bw-ro .bw-t:empty::before { content: none; }
+.bw-t { position: relative; flex: 1; min-width: 0; min-height: 1.6em; outline: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* placeholders: empty text holds a <br>; the hint floats so the caret stays at the start */
+.bw-cur > .bw-t.bw-empty::before, .bw-blank .bw-t.bw-empty::before,
+.bw-h1 > .bw-t.bw-empty::before, .bw-h2 > .bw-t.bw-empty::before, .bw-h3 > .bw-t.bw-empty::before {
+  content: attr(data-ph); position: absolute; color: var(--muted); opacity: .7; pointer-events: none; user-select: none; }
+.bw-ro .bw-t.bw-empty::before { content: none; }
 
 /* headings */
 .bw-h1, .bw-h2, .bw-h3 { font-weight: 650; line-height: 1.3; letter-spacing: -.01em; }
@@ -24,6 +26,7 @@
 .bw-ul[data-d="1"] .bw-bullet::before { content: '◦'; }
 .bw-ul[data-d="2"] .bw-bullet::before { content: '▪'; font-size: .9em; }
 .bw-num { justify-content: flex-end; padding-right: .2em; font-variant-numeric: tabular-nums; }
+.bw-cw { flex: none; display: flex; min-height: 1.6em; }
 .bw-check { flex: none; width: 1em; height: 1em; margin: .3em .3em 0 .25em; accent-color: var(--accent); cursor: pointer; }
 .bw-done .bw-t { text-decoration: line-through; color: var(--muted); }
 
@@ -43,6 +46,9 @@
 .bw-hr { padding-top: 10px; padding-bottom: 10px; border-radius: var(--radius); outline: none; }
 .bw-hr hr { flex: 1; border: 0; border-top: 1px solid var(--border); margin: 0; }
 .bw-hr:focus { background: var(--hover); }
+/* non-text blocks inside a cross-block selection */
+.bw-sel.bw-hr, .bw-sel.bw-code, .bw-sel.bw-table { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: var(--radius); }
+.bw-sel ::selection { background: transparent; }
 
 /* inline */
 .bw-t code, .bw-cell code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85em;

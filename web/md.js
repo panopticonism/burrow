@@ -203,22 +203,29 @@ export function serialize(blocks) {
   return L.length ? L.join('\n') + '\n' : ''
 }
 
-function ser(bs, i, end, shift, L, nums) {
+// Content column width of a block's marker: children nest under it (3 for "1. ", 4 for "10. ").
+const markWidth = (b, num) => b.type === 'ol' ? String(num || 1).length + 2 : 2
+
+function ser(bs, i, end, shift, L, nums, base = '') {
   let prev = null, empties = 0
+  const kids = [] // kids[r] = pad for children of the last block at relative level r
   while (i < end) {
     const b = bs[i]
     if (isEmpty(b)) { empties++; i++; continue }
     const n = prev ? (LIST.has(prev.type) && LIST.has(b.type) && !empties ? 0 : empties + 1) : empties
     for (let k = 0; k < n; k++) L.push('')
     empties = 0
-    const pad = '  '.repeat(Math.max(0, b.indent - shift))
+    const r = Math.max(0, b.indent - shift)
+    const pad = r === 0 ? base : (kids[r - 1] ?? kids.at(-1) ?? base) + '  '.repeat(Math.max(0, r - kids.length))
+    kids.length = r
+    kids[r] = pad + ' '.repeat(markWidth(b, nums[i]))
     if (b.type === 'toggle') {
       let j = i + 1
       while (j < end && bs[j].indent > b.indent) j++
       const title = oneLine(b.text).replace(/<(?=\/?(summary|details))/gi, '\\<')
       L.push(pad + (b.open ? '<details open>' : '<details>'), pad + '<summary>' + title + '</summary>', '')
       const sub = []
-      ser(bs, i + 1, j, shift + 1, sub, nums)
+      ser(bs, i + 1, j, b.indent + 1, sub, nums, pad)
       if (sub.length) L.push(...sub, '')
       L.push(pad + '</details>')
       prev = b
@@ -275,7 +282,7 @@ function blockLines(b, pad, num) {
   else if (b.type === 'todo') mark = b.checked ? '- [x] ' : '- [ ] '
   const first = mark && b.type !== 'todo' && /^\[[ xX]\](\s|$)/.test(lines[0]) ? '\\' + lines[0] : escapeLine(lines[0])
   const out = [(pad + mark + first).trimEnd()]
-  for (const l of lines.slice(1)) out.push(pad + (mark ? '  ' : '') + escapeLine(l))
+  for (const l of lines.slice(1)) out.push(pad + ' '.repeat(mark ? markWidth(b, num) : 0) + escapeLine(l))
   return out
 }
 

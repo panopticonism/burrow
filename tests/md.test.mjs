@@ -90,8 +90,18 @@ last
 
 test('ordered lists are numbered sequentially per run', () => {
   const bs = [mk('ol', 'a'), mk('ol', 'b'), mk('ol', 'x', 1), mk('ol', 'c'), mk('p', 'break'), mk('ol', 'd')]
-  assert.equal(serialize(bs), '1. a\n2. b\n  1. x\n3. c\n\nbreak\n\n1. d\n')
+  assert.equal(serialize(bs), '1. a\n2. b\n   1. x\n3. c\n\nbreak\n\n1. d\n')
   assert.deepEqual(shape('3. a\n7. b\n'), [['ol', 0, 'a'], ['ol', 0, 'b']])
+})
+
+test('children of numbered items nest at the marker width (GitHub-compatible)', () => {
+  const md = '1. First\n   - child bullet\n   - [ ] child todo\n     1. grandchild\n        more\n2. Second\n'
+  assert.equal(serialize(parse(md)), md)
+  // old 2-space files still nest, and are rewritten at 3 spaces
+  assert.equal(serialize(parse('1. a\n  - kid\n2. b\n')), '1. a\n   - kid\n2. b\n')
+  // two-digit markers push children to 4 spaces
+  const ten = Array.from({ length: 10 }, (_, i) => `${i + 1}. n`).join('\n') + '\n    - under ten\n'
+  assert.equal(serialize(parse(ten)), ten)
 })
 
 test('nesting: lists and toggles inside toggles inside lists', () => {

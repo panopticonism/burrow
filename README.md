@@ -8,7 +8,8 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 ## Features
 
-- Block editor with markdown shortcuts: headings, bullet and numbered lists, checkboxes, toggles, quotes, code blocks, dividers, tables and [mermaid](https://mermaid.js.org) diagrams.
+- Block editor with a `/` menu and markdown shortcuts: headings, bullet and numbered lists, checkboxes, toggles, quotes, code blocks, dividers, tables and [mermaid](https://mermaid.js.org) diagrams.
+- Select text across blocks, copy it as markdown, and undo/redo every change, including block moves and type changes.
 - Inline **bold**, *italic*, ~~strike~~, `code` and links.
 - Folder tree with drag & drop, rename (or edit the page title), new page/folder and search.
 - Autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
@@ -17,7 +18,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 ### Editor shortcuts
 
-Type these at the start of a line:
+Type `/` to pick a block type from a menu, or type these at the start of a line:
 
 | Type | Get |
 |---|---|
@@ -32,7 +33,7 @@ Type these at the start of a line:
 | ```` ```mermaid ```` + Enter | Diagram |
 | `\| a \| b \|` + Enter | Table with headers a, b |
 
-Keys: **Tab** / **Shift+Tab** indent and outdent. **⌘/Ctrl+B / I / E / K** make text bold, italic, inline code or a link; **⌘/Ctrl+Shift+S** strikes it through. **⌘/Ctrl+Enter** ticks a checkbox. **⌘/Ctrl+S** saves now. Press `?` in the app for the full list.
+Keys: **Tab** / **Shift+Tab** indent and outdent. **⌘/Ctrl+B / I / E / K** make text bold, italic, inline code or a link; **⌘/Ctrl+Shift+S** strikes it through. **⌘/Ctrl+Enter** ticks a checkbox. **⌘/Ctrl+Z** undoes and **⌘/Ctrl+Shift+Z** redoes. **⌘/Ctrl+S** saves now. Press `?` in the app for the full list.
 
 ## Run with Docker
 
@@ -43,8 +44,7 @@ mkdir notes               # so the folder is owned by you, not root
 docker compose up -d
 ```
 
-Open http://localhost:8080. The image is built `FROM scratch` and contains only the static binary.
-
+Open http://localhost:8080. The image is built `FROM scratch` and contains only the static binary (~2 MB).
 ## Run without Docker
 
 ```sh
@@ -104,9 +104,6 @@ node tests/md.test.mjs      # markdown parser/serializer tests
 
 ## Not yet
 
-- A `/` command menu
-- Undo for block-level changes (the browser undo covers typing)
-- Selecting text across several blocks
 - Image uploads
 - Version history
 - Live co-editing: when two people edit the same page, the second save is asked to reload or overwrite
