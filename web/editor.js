@@ -298,6 +298,15 @@ function dashboardHtml(blocks) {
   ).join('')
 }
 
+// nearest ancestor that scrolls vertically (the app's main area), else the document
+function scrollParent(el) {
+  for (let p = el?.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY
+    if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p
+  }
+  return document.scrollingElement
+}
+
 export class Editor {
   constructor(rootEl, opts = {}) {
     const { readOnly = false, onChange = () => {} } = opts
@@ -1619,7 +1628,8 @@ export class Editor {
     })
     wrap.append(t)
     w.append(wrap)
-    w.classList.toggle('bw-wide', !!b.wide)
+    w.classList.toggle('bw-wide', b.wide === true)
+    w.classList.toggle('bw-xwide', b.wide === 'extra')
     if (!this.ro) {
       const ctl = h('div', 'bw-table-ctl')
       for (const [label, act] of [['+ Row', 'addRow'], ['+ Column', 'addCol'], ['− Row', 'delRow'], ['− Column', 'delCol']]) {
@@ -1633,9 +1643,11 @@ export class Editor {
       wb.type = 'button'
       wb.tabIndex = -1
       wb.dataset.act = 'wide'
+      // cycles Fit to content -> Full width (text column) -> Extra wide (main area) -> Fit to content
       wb.setAttribute('aria-pressed', String(!!b.wide))
-      wb.innerHTML = (b.wide ? WIDE_ICON.off : WIDE_ICON.on) + '<span></span>'
-      wb.lastChild.textContent = b.wide ? 'Fit to content' : 'Full width'
+      wb.innerHTML = (b.wide === 'extra' ? WIDE_ICON.off : WIDE_ICON.on) + '<span></span>'
+      wb.lastChild.textContent = !b.wide ? 'Full width' : b.wide === 'extra' ? 'Fit to content' : 'Extra wide'
+      wb.title = !b.wide ? 'Stretch to the text width' : b.wide === 'extra' ? 'Shrink to fit the content' : 'Use the whole page width'
       ctl.append(wb)
       w.append(ctl)
     }
@@ -2530,6 +2542,13 @@ export class Editor {
   }
 
   tableAct(b, act) {
+    // The re-render below rebuilds the page and focuses a cell, which would scroll it.
+    // Keep the table at the same spot on screen instead.
+    const sc = scrollParent(this.root), el0 = this.els.get(b.id), top0 = el0?.getBoundingClientRect().top
+    const keep = () => {
+      const t = this.els.get(b.id)
+      if (sc && t && top0 != null) sc.scrollTop += t.getBoundingClientRect().top - top0
+    }
     this.record()
     const nc = b.rows[0].length, cur = this.lastCell?.id === b.id ? this.lastCell : null
     let r = cur ? Math.min(cur.r, b.rows.length - 1) : b.rows.length - 1, c = cur ? Math.min(cur.c, nc - 1) : nc - 1
@@ -2537,7 +2556,7 @@ export class Editor {
     if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); c++ }
     if (act === 'delRow') { b.rows.splice(r, 1); r = Math.max(0, r - 1) }
     if (act === 'delCol') { for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); c = Math.max(0, c - 1) }
-    if (act === 'wide') { if (b.wide) { delete b.wide; delete b.wideSep } else b.wide = true }
+    if (act === 'wide') { if (!b.wide) b.wide = true; else if (b.wide === true) b.wide = 'extra'; else { delete b.wide; delete b.wideSep } }
     if (!b.rows.length || !b.rows[0].length) {
       Object.assign(b, { type: 'p', text: '' })
       for (const k of ['rows', 'align', 'wide', 'wideSep']) delete b[k]
@@ -2546,6 +2565,7 @@ export class Editor {
       this.lastCell = { id: b.id, r, c }
       this.render({ id: b.id, at: { r, c } })
     }
+    keep()
     this.changed()
   }
 

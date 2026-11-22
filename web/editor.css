@@ -214,6 +214,15 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-wide .bw-table-wrap { width: 100%; }
 .bw-wide table { width: 100%; }
 .bw-wide .bw-cell { overflow-wrap: break-word; }
+/* Full width = the text column (centred, like before). Extra wide = the main area's width like dashboards,
+   min(1700px, 96%), centred on the column. Both override the rightward growth of data tables on dashboard pages. */
+.bw-has-dash .bw-table.bw-wide { width: 100%; max-width: 100%; }
+.bw-table.bw-xwide, .bw-has-dash .bw-table.bw-xwide {
+  --wide-w: max(100%, min(1700px, 96cqw));
+  width: var(--wide-w); max-width: none; margin-left: calc((100% - var(--wide-w)) / 2);
+}
+.bw-xwide .bw-table-wrap, .bw-xwide table { width: 100%; }
+.bw-xwide .bw-cell { overflow-wrap: break-word; }
 
 @media (hover: none) { .bw-table-ctl { opacity: 1; } }
 @media (max-width: 760px) { .bw-b { padding-left: calc(var(--indent, 0) * 1.2em + 2px); } }

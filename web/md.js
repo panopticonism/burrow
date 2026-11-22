@@ -30,7 +30,8 @@ export const calloutKind = raw => {
 }
 // first line of a quote that makes it a callout: [!kind], optional fold marker, optional title
 export const CALLOUT = /^[ \t]*\[!([A-Za-z][\w-]*)\]([+-]?)(?:[ \t]+(.*?))?[ \t]*$/
-export const WIDE = '<!-- burrow:wide -->'
+export const WIDE = '<!-- burrow:wide -->' // table stretched to the text column
+export const XWIDE = '<!-- burrow:extra-wide -->' // table using the main area's width, past the column
 
 export function mk(type = 'p', text = '', indent = 0, extra) {
   const b = { id: uid(), type, text, indent }
@@ -176,10 +177,10 @@ function region(lines, raws, base, out) {
     const blanks = blank.length
     const col = lead(raw), line = dedent(raw, col).trimEnd()
     const next = i + 1 < lines.length ? lines[i + 1].trim() : undefined
-    // <!-- burrow:wide --> right before a table (one blank line allowed) marks it full width
-    if (line === WIDE) {
+    // <!-- burrow:wide --> / <!-- burrow:extra-wide --> right before a table (one blank line allowed)
+    if (line === WIDE || line === XWIDE) {
       const j = lines[i + 1]?.trim() ? i + 1 : i + 2
-      if (j < lines.length && lines[j].trim() && tableStart(lines[j].trim(), lines[j + 1]?.trim())) { wide = { sep: j > i + 1, s: i }; i = j; continue }
+      if (j < lines.length && lines[j].trim() && tableStart(lines[j].trim(), lines[j + 1]?.trim())) { wide = { sep: j > i + 1, s: i, kind: line === XWIDE ? 'extra' : true }; i = j; continue }
     }
     if (prev && !blanks && prev.type === 'p' && !prev.text.includes('\n') && /^(=+|-+)$/.test(line)) {
       prev.type = line[0] === '=' ? 'h1' : 'h2'
@@ -269,8 +270,8 @@ function region(lines, raws, base, out) {
       while (i < lines.length && lines[i].trim() && lines[i].includes('|')) { rowRaw.push(raws[i]); rows.push(cells(lines[i++])) }
       for (const r of rows) { r.length = align.length; for (let c = 0; c < r.length; c++) r[c] ??= '' }
       b = mk('table', '', indent, { rows, align })
-      if (wide) { b.wide = true; if (wide.sep) b.wideSep = true }
-      style = { rowRaw, rowSig: rows.map(r => JSON.stringify(r)), delimRaw: raws[h + 1], alignSig: JSON.stringify(align), wideLines: wide ? raws.slice(wide.s, h) : null }
+      if (wide) { b.wide = wide.kind; if (wide.sep) b.wideSep = true }
+      style = { rowRaw, rowSig: rows.map(r => JSON.stringify(r)), delimRaw: raws[h + 1], alignSig: JSON.stringify(align), wideLines: wide ? raws.slice(wide.s, h) : null, wideKind: wide ? wide.kind : null }
     } else {
       b = mk('p', line, indent); i++
     }
@@ -401,7 +402,7 @@ function ser(bs, i, end, shift, L, ctx, base) {
     if (same) L.push(...src.lines)
     else L.push(...blockLines(b, pad, num, src && src.type === b.type && src.pad === pad ? src : null))
     // a paragraph that reads as the wide marker must not turn the next table wide
-    if (b.type === 'p' && i + 1 < end && bs[i + 1].type === 'table' && L.at(-1) === pad + WIDE) L[L.length - 1] = pad + '\\' + WIDE
+    if (b.type === 'p' && i + 1 < end && bs[i + 1].type === 'table' && (L.at(-1) === pad + WIDE || L.at(-1) === pad + XWIDE)) L[L.length - 1] = pad + '\\' + L.at(-1).slice(pad.length)
     prev = b
     i++
   }
@@ -464,7 +465,7 @@ function blockLines(b, pad, num, st) {
       }
       const align = cols.map(c => b.align?.[c] || null)
       const a = st && st.alignSig === JSON.stringify(align) ? st.delimRaw : pad + '| ' + align.map(x => ({ left: ':---', center: ':---:', right: '---:' })[x] || '---').join(' | ') + ' |'
-      const wide = !b.wide ? [] : st?.wideLines && !!st.wideLines.length && (st.wideLines.length > 1) === !!b.wideSep ? st.wideLines : [pad + WIDE, ...(b.wideSep ? [''] : [])]
+      const wide = !b.wide ? [] : st?.wideLines && !!st.wideLines.length && st.wideKind === b.wide && (st.wideLines.length > 1) === !!b.wideSep ? st.wideLines : [pad + (b.wide === 'extra' ? XWIDE : WIDE), ...(b.wideSep ? [''] : [])]
       const head = row(rows[0])
       return [...wide, head, a, ...rows.slice(1).map(row)]
     }
