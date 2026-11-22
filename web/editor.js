@@ -2042,7 +2042,30 @@ export class Editor {
     setCaret(t, end > start ? end : start)
   }
 
-  link(t) {
+  // Small in-app URL box at the caret (instead of the browser's prompt()). Resolves the text, or null.
+  askUrl(rect) {
+    return new Promise(res => {
+      const box = h('div', 'menu bw-url-pop'), inp = h('input')
+      inp.type = 'text'; inp.placeholder = 'Paste or type a link…'; inp.setAttribute('aria-label', 'Link URL')
+      box.append(inp)
+      document.body.append(box)
+      const w = box.offsetWidth, hgt = box.offsetHeight
+      box.style.left = Math.max(8, Math.min(rect.left, innerWidth - w - 8)) + 'px'
+      box.style.top = (rect.bottom + 6 + hgt > innerHeight - 8 ? Math.max(8, rect.top - hgt - 6) : rect.bottom + 6) + 'px'
+      let done = false
+      const finish = v => { if (done) return; done = true; box.remove(); document.removeEventListener('pointerdown', outside, true); res(v) }
+      const outside = e => { if (!box.contains(e.target)) finish(null) }
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); finish(inp.value.trim() || null) }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null) }
+      })
+      inp.addEventListener('blur', () => setTimeout(() => finish(null), 0))
+      document.addEventListener('pointerdown', outside, true)
+      inp.focus()
+    })
+  }
+
+  async link(t) {
     const s = sel()
     if (!s.rangeCount) return
     const r = s.getRangeAt(0)
@@ -2058,8 +2081,9 @@ export class Editor {
       return
     }
     const saved = r.cloneRange(), host = t.isContentEditable && t.matches('.bw-cell, .bw-co-title') ? t : this.root
-    let url = (prompt('Link URL') || '').trim()
-    if (!url) return host.focus()
+    const rc = r.getBoundingClientRect(), at = rc.width || rc.height ? rc : t.getBoundingClientRect()
+    let url = (await this.askUrl(at)) || ''
+    if (!url) { host.focus({ preventScroll: true }); s.removeAllRanges(); s.addRange(saved); return }
     if (!/^([a-z][a-z0-9+.-]*:|[/#.?])/i.test(url)) url = (/^[^\s@]+@[^\s@]+$/.test(url) ? 'mailto:' : 'https://') + url
     host.focus({ preventScroll: true })
     s.removeAllRanges()

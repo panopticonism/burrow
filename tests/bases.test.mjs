@@ -3,7 +3,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link } from '../web/bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType } from '../web/bases.js'
+import { fmSet } from '../web/md.js'
 
 const NOW = new Date(2026, 10, 22, 12, 0, 0)
 const row = (path, fm, extra = {}) => ({ path, fm, size: 100, mtime: +new Date(2026, 10, 20), ctime: +new Date(2026, 0, 1), ...extra })
@@ -556,3 +557,220 @@ test('editBase: vault bases round-trip unchanged', { skip: !process.env.BASES_VA
     })
   }
 })
+
+// ------------------------------------------------------------ select / multi-select
+const fnotes = list => toNotes(list.map((fm, i) => row(`n${i}.md`, fm)))
+const fieldOf = (list, id, cfg = {}) => propertyField(cfg, fnotes(list), id)
+
+test('optionColor: stable, from the palette, case and space insensitive', () => {
+  const pal = COLORS.slice(1)
+  for (const v of ['Done', 'In progress', 'sci-fi', '', '日本語', 'a'.repeat(200)]) assert.ok(pal.includes(optionColor(v)), v)
+  assert.equal(optionColor('Done'), optionColor('Done'))
+  assert.equal(optionColor(' done '), optionColor('Done'))
+  // a known value pins the hash, so colours don't shift between releases
+  assert.equal(optionColor('Done'), optionColor('DONE'))
+  const spread = new Set(['Planned', 'In progress', 'Done', 'Blocked', 'Idea', 'Review', 'fiction', 'design', 'programming', 'science', 'web', 'home'].map(optionColor))
+  assert.ok(spread.size >= 5, 'hashes spread over the palette: ' + [...spread])
+  assert.ok(!pal.includes('gray'), 'gray is only for explicit colours')
+})
+
+test('propertyField: options by frequency then name; lists are multi-select', () => {
+  const f = fieldOf(['status: Done', 'status: Planned', 'status: Done', 'status: In progress', 'status: Planned', 'status: Done', 'other: 1'], 'status')
+  assert.equal(f.type, 'select'); assert.equal(f.inferred, 'select'); assert.equal(f.configured, false)
+  assert.deepEqual(f.options.map(o => [o.value, o.count]), [['Done', 3], ['Planned', 2], ['In progress', 1]])
+  assert.equal(f.options[0].color, optionColor('Done'))
+  const t = fieldOf(['tags:\n  - b\n  - a', 'tags: [a, c]', 'tags: [a]', 'tags:\n  - c'], 'tags')
+  assert.equal(t.type, 'multiselect')
+  assert.deepEqual(t.options.map(o => o.value), ['a', 'c', 'b'])
+  // a scalar in a mostly-list column still counts as one option
+  assert.equal(fieldOf(['tags: [a, b]', 'tags: a', 'tags: [b]'], 'tags').type, 'multiselect')
+  // ties: name order (numeric aware)
+  assert.deepEqual(fieldOf(['k: b', 'k: a', 'k: a', 'k: b', 'k: c'], 'k').options.map(o => o.value), ['a', 'b', 'c'])
+  // note.x and note["x"] ids
+  assert.equal(fieldOf(['status: A', 'status: A', 'status: A'], 'note.status').type, 'select')
+  assert.equal(fieldOf(['status: A', 'status: A', 'status: A'], 'note["status"]').type, 'select')
+})
+
+test('propertyField inference: conservative negatives', () => {
+  const rep = (k, vals) => vals.map(v => `${k}: ${v}`)
+  // too few repeats
+  assert.equal(fieldOf(rep('author', ['Ann', 'Bob', 'Cy', 'Dee']), 'author').type, 'text')
+  assert.equal(fieldOf(rep('author', ['Ann', 'Ann', 'Bob']), 'author').type, 'text')
+  assert.equal(fieldOf(rep('owner', ['Ann', 'Ann', 'Bob', 'Bob']), 'owner').type, 'select')
+  // titles and other names never become selects
+  for (const k of ['title', 'Title', 'name', 'description', 'url', 'cover', 'aliases']) assert.notEqual(fieldOf(rep(k, ['A', 'A', 'A', 'B']), k).type, 'select', k)
+  assert.equal(propertyField({}, fnotes(['x: 1']), 'file.name').type, null)
+  assert.equal(propertyField({}, fnotes(['x: 1']), 'formula.x').type, null)
+  // URLs
+  assert.equal(fieldOf(rep('site', ['https://a.com', 'https://a.com', 'https://a.com']), 'site').type, 'text')
+  assert.equal(fieldOf(rep('site', ['www.a.com', 'www.a.com', 'www.a.com']), 'site').type, 'text')
+  // numbers, dates, booleans keep their types
+  assert.equal(fieldOf(rep('rating', [4, 5, 5, 4, 5]), 'rating').type, 'number')
+  assert.equal(fieldOf(rep('due', ['2026-01-01', '2026-01-01', '2026-01-01']), 'due').type, 'date')
+  assert.equal(fieldOf(rep('done', ['true', 'false', 'true', 'true']), 'done').type, 'checkbox')
+  // mixed numbers and text
+  assert.equal(fieldOf(rep('k', ['a', 'a', 'a', 3]), 'k').type, 'text')
+  // long text
+  const long = 'This is a sentence that is clearly prose and far too long for a pill'
+  assert.equal(fieldOf(rep('summary2', [long, long, long]), 'summary2').type, 'text')
+  // more than 12 distinct values
+  const many = Array.from({ length: 13 }, (_, i) => 'v' + i)
+  assert.equal(fieldOf(rep('k', [...many, ...many]), 'k').type, 'text')
+  assert.equal(fieldOf(rep('k', [...many.slice(0, 12), ...many.slice(0, 12)]), 'k').type, 'select')
+  // lists of links stay links
+  assert.equal(fieldOf(['rel:\n  - "[[A]]"\n  - "[[B]]"', 'rel: ["[[A]]"]'], 'rel').type, 'link')
+  // empty column
+  assert.equal(fieldOf(['x: 1'], 'nothing').type, 'text')
+})
+
+test('propertyField: configured type and options win; colours validated', () => {
+  const cfg = parseBase(`properties:
+  status:
+    displayName: Status
+    type: select
+    options:
+      - value: Planned
+        color: gray
+      - value: Done
+        color: GREEN
+      - value: Wild
+        color: chartreuse
+      - Plain
+  note.author:
+    type: multi-select
+  rating:
+    type: Select
+`).config
+  const notes = fnotes(['status: Done\nauthor: Ann\nrating: 4', 'status: Blocked\nauthor: Bob\nrating: 5'])
+  const f = propertyField(cfg, notes, 'status')
+  assert.equal(f.type, 'select'); assert.equal(f.configured, true)
+  assert.deepEqual(f.options.map(o => [o.value, o.color, o.count, o.configured]), [
+    ['Planned', 'gray', 0, true], ['Done', 'green', 1, true], ['Wild', optionColor('Wild'), 0, true], ['Plain', optionColor('Plain'), 0, true], ['Blocked', optionColor('Blocked'), 1, false]])
+  assert.equal(propertyField(cfg, notes, 'author').type, 'multiselect')
+  const r = propertyField(cfg, notes, 'rating')
+  assert.equal(r.type, 'select'); assert.equal(r.inferred, 'number')
+  assert.deepEqual(r.options.map(o => o.value), ['4', '5'])
+  assert.deepEqual(['multiselect', 'Multi-select', 'multi_select', 'select', 'CHECKBOX', 'date', 'number', 'text', 'nope'].map(normType),
+    ['multiselect', 'multiselect', 'multiselect', 'select', 'checkbox', 'date', 'number', 'text', null])
+})
+
+test('runView: columns carry fields; options come from every note the base sees', () => {
+  const B = `filters: 'base == "x"'\nviews:\n  - type: table\n    name: T\n    filters: 'status == "Done"'\n    order: [file.name, status, tags]\n    groupBy: status\n    cardSize: 180\n`
+  const ns = fnotes(['base: x\nstatus: Done\ntags: [a]', 'base: x\nstatus: Done\ntags: [a, b]', 'base: x\nstatus: Planned', 'base: x\nstatus: Planned', 'status: Other\nbase: y'])
+  const r = runView(parseBase(B).config, ns, { viewName: 'T' })
+  assert.deepEqual(rows(r), ['n0.md', 'n1.md'])
+  const st = r.view.columns.find(c => c.id === 'status').field
+  assert.equal(st.type, 'select')
+  assert.deepEqual(st.options.map(o => o.value), ['Done', 'Planned'])
+  assert.equal(r.view.columns.find(c => c.id === 'tags').field.type, 'multiselect')
+  assert.equal(r.view.columns[0].field.type, null)
+  assert.equal(r.view.groupField.type, 'select')
+  assert.equal(r.view.cardSize, 180)
+})
+
+const PSRC = `filters:
+  and:
+    - note["base"] == link("P.base")
+properties:
+  file.name:
+    displayName: Project   # keep me
+  status:
+    displayName: Status
+views:
+  - type: table
+    name: All
+`
+const diffLines = (a, b) => { const x = a.split('\n'), y = b.split('\n'); let i = 0; while (i < x.length && x[i] === y[i]) i++; let j = 0; while (j < x.length - i && j < y.length - i && x.at(-1 - j) === y.at(-1 - j)) j++; return { del: x.slice(i, x.length - j), add: y.slice(i, y.length - j) } }
+
+test('editBase property: type and options, line-preserving and reversible', () => {
+  const a = editBase(PSRC, { type: 'property', id: 'status', key: 'type', value: 'select' })
+  assert.deepEqual(diffLines(PSRC, a), { del: [], add: ['    type: select'] })
+  assert.ok(parseBase(a).errors.length === 0)
+  assert.equal(parseBase(a).config.properties.status.type, 'select')
+  const b = editBase(a, { type: 'property', id: 'status', key: 'type', value: 'multiselect' })
+  assert.deepEqual(diffLines(a, b), { del: ['    type: select'], add: ['    type: multiselect'] })
+  const opts = [{ value: 'Done', color: 'green' }, { value: 'In progress', color: 'blue' }, { value: '2026', color: 'red' }]
+  const c = editBase(b, { type: 'property', id: 'status', key: 'options', value: opts })
+  assert.deepEqual(diffLines(b, c).del, [])
+  assert.deepEqual(diffLines(b, c).add, ['    options:', '      - value: Done', '        color: green', '      - value: In progress', '        color: blue', '      - value: "2026"', '        color: red'])
+  assert.deepEqual(parseBase(c).config.properties.status.options, [{ value: 'Done', color: 'green' }, { value: 'In progress', color: 'blue' }, { value: '2026', color: 'red' }])
+  // replacing options only touches the options block
+  const d = editBase(c, { type: 'property', id: 'status', key: 'options', value: [{ value: 'Done', color: 'purple' }] })
+  assert.deepEqual(diffLines(c, d), { del: ['        color: green', '      - value: In progress', '        color: blue', '      - value: "2026"', '        color: red'], add: ['        color: purple'] })
+  // removing returns the original text
+  assert.equal(editBase(editBase(d, { type: 'property', id: 'status', key: 'options', value: null }), { type: 'property', id: 'status', key: 'type', value: null }), PSRC)
+  // no-ops
+  assert.equal(editBase(a, { type: 'property', id: 'status', key: 'type', value: 'select' }), a)
+  assert.equal(editBase(PSRC, { type: 'property', id: 'status', key: 'type', value: null }), PSRC)
+  assert.equal(editBase(PSRC, { type: 'property', id: 'nope', key: 'type', value: null }), PSRC)
+  assert.equal(editBase(PSRC, { type: 'property', id: '', key: 'type', value: 'x' }), PSRC)
+})
+
+test('editBase property: new entries, note.x ids, flow maps, missing properties, CRLF', () => {
+  const a = editBase(PSRC, { type: 'property', id: 'tags', key: 'type', value: 'multiselect' })
+  assert.deepEqual(diffLines(PSRC, a), { del: [], add: ['  tags:', '    type: multiselect'] })
+  // removing the only key drops the entry again
+  assert.equal(editBase(a, { type: 'property', id: 'tags', key: 'type', value: null }), PSRC)
+  // note.status finds the bare "status" entry
+  const n = editBase(PSRC, { type: 'property', id: 'note.status', key: 'type', value: 'select' })
+  assert.equal(n, editBase(PSRC, { type: 'property', id: 'status', key: 'type', value: 'select' }))
+  // flow maps are rewritten as blocks for that entry only
+  const flow = 'properties:\n  status: { displayName: Status }\n  owner: {displayName: Owner}\nviews: []\n'
+  assert.equal(editBase(flow, { type: 'property', id: 'status', key: 'type', value: 'select' }), 'properties:\n  status:\n    displayName: Status\n    type: select\n  owner: {displayName: Owner}\nviews: []\n')
+  const flow2 = 'properties: {status: {displayName: S}}\nviews: []\n'
+  assert.equal(editBase(flow2, { type: 'property', id: 'status', key: 'type', value: 'select' }), 'properties:\n  status:\n    displayName: S\n    type: select\nviews: []\n')
+  // no properties: inserted before views, or at the end
+  assert.equal(editBase('filters: x\nviews:\n  - type: table\n', { type: 'property', id: 'k', key: 'type', value: 'select' }), 'filters: x\nproperties:\n  k:\n    type: select\nviews:\n  - type: table\n')
+  assert.equal(editBase('filters: x', { type: 'property', id: 'k', key: 'type', value: 'select' }), 'filters: x\nproperties:\n  k:\n    type: select')
+  assert.equal(editBase('', { type: 'property', id: 'k', key: 'type', value: 'select' }), 'properties:\n  k:\n    type: select\n')
+  assert.equal(editBase('properties:\nviews: []\n', { type: 'property', id: 'k', key: 'type', value: 'select' }), 'properties:\n  k:\n    type: select\nviews: []\n')
+  // CRLF stays CRLF
+  const crlf = PSRC.replace(/\n/g, '\r\n'), c = editBase(crlf, { type: 'property', id: 'status', key: 'type', value: 'select' })
+  assert.equal(c, editBase(PSRC, { type: 'property', id: 'status', key: 'type', value: 'select' }).replace(/\n/g, '\r\n'))
+  // comments on other lines survive
+  assert.ok(editBase(PSRC, { type: 'property', id: 'file.name', key: 'type', value: 'text' }).includes('    displayName: Project   # keep me\n    type: text\n'))
+})
+
+test('editBase set cardSize on a view', () => {
+  const a = editBase(PSRC, { type: 'set', view: 'All', key: 'cardSize', value: 240 })
+  assert.deepEqual(diffLines(PSRC, a), { del: [], add: ['    cardSize: 240'] })
+  const b = editBase(a, { type: 'set', view: 'All', key: 'cardSize', value: 320 })
+  assert.deepEqual(diffLines(a, b), { del: ['    cardSize: 240'], add: ['    cardSize: 320'] })
+})
+
+test('multi-select values are written as YAML block lists, like Tags', () => {
+  const fm = '---\nbase: "[[P.base]]"\nstatus: Done\ntags:\n  - app\n  - release\nowner: Sam\n---\n'
+  // add one: only the list grows
+  const a = fmSet(fm, 'tags', ['app', 'release', 'web'])
+  assert.equal(a, fm.replace('  - release\n', '  - release\n  - web\n'))
+  // remove one
+  assert.equal(fmSet(fm, 'tags', ['release']), fm.replace('  - app\n', ''))
+  // a new multi-select property is a block list
+  assert.equal(fmSet(fm, 'genres', ['fiction', 'sci-fi']), fm.replace(/---\n$/, 'genres:\n  - fiction\n  - sci-fi\n---\n'))
+  // a scalar becomes a block list
+  assert.equal(fmSet(fm, 'status', ['Done', 'Planned']), fm.replace('status: Done\n', 'status:\n  - Done\n  - Planned\n'))
+  // flow lists stay flow
+  assert.equal(fmSet('---\ntags: [a]\n---\n', 'tags', ['a', 'b']), '---\ntags: [a, b]\n---\n')
+  // select: a plain string
+  assert.equal(fmSet(fm, 'status', 'In progress'), fm.replace('status: Done', 'status: In progress'))
+  // values that need quotes get them
+  assert.equal(fmSet(fm, 'status', 'a: b'), fm.replace('status: Done', 'status: "a: b"'))
+})
+
+test('view width: set, change and remove only the width line; runView normalises it', () => {
+  const a = editBase(PSRC, { type: 'set', view: 'All', key: 'width', value: 'extra' })
+  assert.deepEqual(diffLines(PSRC, a), { del: [], add: ['    width: extra'] })
+  const b = editBase(a, { type: 'set', view: 'All', key: 'width', value: 'fit' })
+  assert.deepEqual(diffLines(a, b), { del: ['    width: extra'], add: ['    width: fit'] })
+  assert.equal(editBase(b, { type: 'set', view: 'All', key: 'width', value: null }), PSRC)
+  assert.equal(editBase(PSRC, { type: 'set', view: 'All', key: 'width', value: null }), PSRC)
+  assert.equal(editBase(a, { type: 'set', view: 'All', key: 'width', value: 'extra' }), a)
+  // the first key on the dash line, CRLF
+  const t = 'views:\n  - name: T\n    type: table\n'
+  assert.equal(editBase(t, { type: 'set', view: 'T', key: 'width', value: 'fit' }), t + '    width: fit\n')
+  assert.equal(editBase(PSRC.replace(/\n/g, '\r\n'), { type: 'set', view: 0, key: 'width', value: 'extra' }), a.replace(/\n/g, '\r\n'))
+  const w = x => runView(parseBase(x).config, [], {}).view.width
+  assert.equal(w(a), 'extra'); assert.equal(w(b), 'fit'); assert.equal(w(PSRC), null)
+  assert.equal(w(editBase(PSRC, { type: 'set', view: 0, key: 'width', value: 'huge' })), null)
+})
+

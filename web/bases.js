@@ -565,6 +565,84 @@ export function makeResolver(paths) {
   }
 }
 
+// ------------------------------------------------------------ property types and options
+// A burrow extension Obsidian ignores: properties: {id: {type, options: [{value, color}]}}.
+export const COLORS = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red']
+const HASHED = COLORS.slice(1)
+/** a stable colour for an option value (FNV-1a of the trimmed, lowercased text) */
+export function optionColor(value) {
+  let h = 0x811c9dc5
+  for (const c of String(value ?? '').trim().toLowerCase()) { h ^= c.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0 }
+  return HASHED[h % HASHED.length]
+}
+export const PROP_TYPES = ['text', 'select', 'multiselect', 'checkbox', 'date', 'number']
+export function normType(t) {
+  const s = String(t ?? '').toLowerCase().replace(/[-_\s]/g, '')
+  return s === 'multiselect' || s === 'multi' ? 'multiselect' : s === 'select' ? 'select' : s === 'checkbox' || s === 'bool' || s === 'boolean' ? 'checkbox'
+    : s === 'date' || s === 'datetime' ? 'date' : s === 'number' ? 'number' : s === 'text' || s === 'string' ? 'text' : null
+}
+function propConfig(P, id) {
+  if (!isObj(P)) return null
+  const pr = colKind(id) === 'note' ? propName(id) : null
+  for (const k of [id, pr && 'note.' + pr, pr]) if (k && own(P, k) && isObj(P[k])) return P[k]
+  return null
+}
+// never offered as selects without config: names, prose, links, media
+const NOT_SELECT = /^(title|name|aliases?|description|summary|notes?|comment|url|link|source|href|cover|image|banner|thumbnail|icon|base)$/i
+const MAX_SELECT = 12, MAX_OPT_LEN = 40
+const optText = v => typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : null
+/**
+ * A property column's field: {type, inferred, configured, options:[{value, color, count}]}.
+ * type is the configured type, else the inferred one: select, multiselect, checkbox,
+ * date, number, link, text (null for file.* and formula columns). Options come from the
+ * configured list first, then every value seen, by frequency then name.
+ */
+export function propertyField(config, notes, id) {
+  id = String(id)
+  if (colKind(id) !== 'note') return { type: null, inferred: null, configured: false, options: [] }
+  const pr = propName(id), pc = propConfig(config?.properties, id), cfg = normType(pc?.type)
+  const counts = new Map(), n = { list: 0, str: 0, num: 0, bool: 0, date: 0, link: 0, other: 0 }
+  let linkItems = false, wild = false
+  const count = s => { if (!s) return; const c = counts.get(s); c ? c.count++ : counts.set(s, { value: s, count: 1 }) }
+  for (const note of arr(notes)) {
+    const v = prop(note, pr)
+    if (isEmpty(v)) continue
+    if (Array.isArray(v)) { n.list++; for (const x of v) { if (x instanceof Link) linkItems = true; else count(optText(x)) } continue }
+    if (typeof v === 'string') {
+      n.str++
+      const s = v.trim()
+      if (s.length > MAX_OPT_LEN || /\n/.test(s) || /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^www\./i.test(s)) wild = true
+      count(s)
+    } else if (typeof v === 'number') { n.num++; count(optText(v)) }
+    else if (typeof v === 'boolean') n.bool++
+    else if (v instanceof Date) n.date++
+    else if (v instanceof Link) n.link++
+    else n.other++
+  }
+  const scalars = n.num + n.bool + n.date + n.link + n.other
+  let inferred
+  if (n.list && !linkItems && n.list >= n.str && !scalars) inferred = 'multiselect'
+  else if (n.list) inferred = linkItems ? 'link' : 'text'
+  else if (n.str && !scalars && !wild && !NOT_SELECT.test(pr) && counts.size <= MAX_SELECT && n.str - counts.size >= 2) inferred = 'select'
+  else {
+    const top = [['text', n.str], ['number', n.num], ['checkbox', n.bool], ['date', n.date], ['link', n.link]].sort((a, b) => b[1] - a[1])[0]
+    inferred = top[1] ? top[0] : 'text'
+  }
+  const type = cfg || inferred, opts = [], seen = new Set()
+  if (type === 'select' || type === 'multiselect') {
+    for (const o of arr(pc?.options)) {
+      const value = optText(isObj(o) ? o.value ?? o.name : o)
+      if (!value || seen.has(value)) continue
+      seen.add(value)
+      const color = isObj(o) && COLORS.includes(String(o.color).toLowerCase()) ? String(o.color).toLowerCase() : optionColor(value)
+      opts.push({ value, color, count: counts.get(value)?.count || 0, configured: true })
+    }
+    const rest = [...counts.values()].filter(c => !seen.has(c.value)).sort((a, b) => b.count - a.count || coll.compare(a.value, b.value))
+    for (const c of rest) opts.push({ value: c.value, color: optionColor(c.value), count: c.count, configured: false })
+  }
+  return { type, inferred, configured: !!cfg, options: opts }
+}
+
 // ------------------------------------------------------------ views
 const VIEW_TYPES = new Set(['table', 'cards', 'list'])
 function testFilter(f, cx) {
@@ -613,11 +691,14 @@ export function runView(config, notes, opts = {}) {
   config = isObj(config) ? config : {}
   notes = arr(notes)
   const { views, names, i: vi, V } = pickView(config, opts.viewName), base = context(config, notes, opts)
-  const rows = []
+  const rows = [], seen = []
   for (const note of notes) {
     const cx = { ...base, note, fc: new Map(), fs: [] }
-    if (testFilter(config.filters, cx) && testFilter(V.filters, cx)) rows.push(cx)
+    if (!testFilter(config.filters, cx)) continue
+    seen.push(note)
+    if (testFilter(V.filters, cx)) rows.push(cx)
   }
+  const fields = new Map(), field = id => fields.get(id) ?? fields.set(id, propertyField(config, seen, id)).get(id)
   const sort = arr(V.sort).map(s => typeof s === 'string' ? { property: s } : s).filter(s => isObj(s) && s.property != null)
     .map(s => ({ property: String(s.property), direction: /^desc/i.test(s.direction) ? 'DESC' : 'ASC' }))
   const keyed = rows.map((cx, i) => ({ cx, i, k: sort.map(s => colValue(s.property, cx)) }))
@@ -646,7 +727,7 @@ export function runView(config, notes, opts = {}) {
   } else groups = [{ key: null, label: '', value: null, rows: shown.map(mk) }]
   return {
     views: views.map((v, i) => ({ name: names[i], type: VIEW_TYPES.has(v.type) ? v.type : 'table' })),
-    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => column(id, config.properties)), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy },
+    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null },
     errors: [...base.errs],
   }
 }
@@ -731,6 +812,7 @@ function emitItem(x, ind) {
  *   {type:'view-rename', view, name}
  *   {type:'view-add', view:{type, name, order?, ...}}
  *   {type:'set', view, key, value}                      (value null removes it)
+ *   {type:'property', id, key, value}                   (properties[id][key]; null removes it)
  * `view` is a view name or index. Unchanged values return the text as is.
  */
 export function editBase(text, edit) {
@@ -746,6 +828,7 @@ export function editBase(text, edit) {
   }
   if (!edit || (doc && doc.k !== 'map')) return text
   const ve = doc?.entries.find(e => e.key === 'views'), items = ve?.node?.k === 'list' ? ve.node.items : null
+  if (edit.type === 'property') return editProperty(text, doc, ve, splice, edit, L)
   if (edit.type === 'view-add') {
     const v = isObj(edit.view) ? { type: 'table', ...edit.view } : { type: edit.viewType || 'table', name: String(edit.name ?? 'View') }
     if (items) return splice(ve.end, 0, emitItem(v, ve.node.ind))
@@ -771,4 +854,41 @@ export function editBase(text, edit) {
     else if (nx) { L[nx.line] = pre + L[nx.line].slice(nx.ind) } else add.push(pre.trimEnd())
   }
   return splice(e.line, e.end - e.line, add)
+}
+// properties[id][key] = value. Block maps are edited in place; a flow map ({…}) or an
+// empty entry on the way is rewritten as a block, so only that entry's lines change.
+function editProperty(text, doc, ve, splice, edit, L) {
+  const id = String(edit.id ?? ''), key = String(edit.key ?? ''), value = edit.value ?? null
+  if (!id || !key) return text
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+  const clone = v => isObj(v) ? JSON.parse(JSON.stringify(v)) : {}
+  const rewrite = (e, v) => splice(e.line, e.end - e.line, emit(e.key, v, e.ind))
+  const pe = doc?.entries.find(e => e.key === 'properties')
+  if (!pe) {
+    if (value == null) return text
+    const add = emit('properties', { [id]: { [key]: value } }, 0)
+    return ve ? splice(ve.line, 0, add) : splice(L.at(-1) === '' ? L.length - 1 : L.length, 0, add)
+  }
+  if (pe.node?.k !== 'map') {
+    const P = clone(doc.v.properties), cur = clone(P[id])
+    if (same(cur[key], value)) return text
+    if (value == null) delete cur[key]; else cur[key] = value
+    P[id] = cur
+    return rewrite(pe, P)
+  }
+  const P = pe.node, pr = colKind(id) === 'note' ? propName(id) : null
+  const ie = P.entries.find(e => e.key === id) || (pr && P.entries.find(e => e.key === 'note.' + pr || e.key === pr))
+  if (!ie) return value == null ? text : splice(P.entries.at(-1).end, 0, emit(id, { [key]: value }, P.ind))
+  const M = ie.node
+  if (M?.k !== 'map') {
+    const cur = clone(P.v[ie.key])
+    if (same(cur[key], value)) return text
+    if (value == null) delete cur[key]; else cur[key] = value
+    return rewrite(ie, Object.keys(cur).length ? cur : null)
+  }
+  const ke = M.entries.find(e => e.key === key)
+  if (!ke) return value == null ? text : splice(M.entries.at(-1).end, 0, emit(key, value, M.ind))
+  if (same(M.v[key], value)) return text
+  if (value == null && M.entries.length === 1 && P.entries.length > 1) return splice(ie.line, ie.end - ie.line, [])
+  return splice(ke.line, ke.end - ke.line, value == null ? [] : emit(key, value, ke.ind, ke.node?.k === 'list' ? ke.node.ind - ke.ind : 2))
 }

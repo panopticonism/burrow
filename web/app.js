@@ -489,6 +489,15 @@ function bindTree() {
     if (e.target.closest('.more')) { e.stopPropagation(); return itemMenu(n, e.target.closest('.more')); }
     n.dir ? toggleDir(n.path) : openPath(n.path);
   });
+  // Right-click (or the context-menu key) on a row opens the same menu as its ⋯ button.
+  t.addEventListener('contextmenu', e => {
+    const row = e.target.closest('.row[data-path]');
+    if (!row || e.target.closest('input')) return;
+    const n = S.nodes.get(row.dataset.path); if (!n) return;
+    e.preventDefault();
+    const byKey = !e.clientX && !e.clientY;
+    itemMenu(n, row.querySelector('.more') || row, byKey ? null : { x: e.clientX, y: e.clientY });
+  });
   t.addEventListener('keydown', e => {
     const row = e.target.closest('.row[data-path]');
     if (!row || e.target !== row) return;
@@ -621,7 +630,7 @@ async function move(from, to) {
 
 async function del(n) {
   const what = label(n.path, n.dir);
-  if (!confirm(`Move “${what}” to the trash?${n.dir ? ' Everything inside it goes too.' : ''}`)) return;
+  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + 'You can get it back from notes/.burrow/trash on the server.', ok: 'Move to trash', danger: true })) return;
   const affected = cur && inside(cur.path, n.path);
   if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
   try { await api('POST', '/api/delete', { path: n.path }); }
@@ -704,10 +713,11 @@ function dropdown(options, { value = options[0][0], label, disabled } = {}) {
 
 let pop = null;
 function closePop() { if (pop) { pop.el.remove(); pop.anchor && pop.anchor.classList.remove('pressed'); pop = null; } }
-function placePop(node, anchor) {
+function placePop(node, anchor, at) {
   node.style.visibility = 'hidden';
   document.body.append(node);
-  const r = anchor.getBoundingClientRect(), w = node.offsetWidth, h = node.offsetHeight;
+  // `at` ({x, y}) opens the menu at a point, e.g. where the user right-clicked
+  const r = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y - 4 } : anchor.getBoundingClientRect(), w = node.offsetWidth, h = node.offsetHeight;
   let x = Math.min(r.left, innerWidth - w - 8), y = r.bottom + 4;
   if (y + h > innerHeight - 8) y = Math.max(8, r.top - h - 4);
   node.style.left = Math.max(8, x) + 'px'; node.style.top = y + 'px';
@@ -718,8 +728,8 @@ function placePop(node, anchor) {
 document.addEventListener('mousedown', e => { if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target)) closePop(); });
 window.addEventListener('resize', closePop);
 
-function itemMenu(n, anchor) {
-  if (pop && pop.anchor === anchor) return closePop();
+function itemMenu(n, anchor, at) {
+  if (pop && pop.anchor === anchor && !at) return closePop();
   closePop();
   const items = [];
   if (n.dir && S.canManage) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
@@ -738,7 +748,8 @@ function itemMenu(n, anchor) {
     else return;
     e.preventDefault();
   });
-  placePop(m, anchor);
+  if (!items.length) return;
+  placePop(m, anchor, at);
   m.querySelector('button').focus();
 }
 
@@ -779,6 +790,20 @@ function modal(title, ...body) {
   return d;
 }
 
+// In-app confirm (instead of the browser's confirm()): says what the button does,
+// Enter confirms, Esc or Cancel declines. Resolves true/false.
+function askConfirm({ title, body, ok, danger = false }) {
+  return new Promise(res => {
+    let yes = false;
+    const okBtn = el('button.btn' + (danger ? '.danger-solid' : '.primary'), { type: 'button', text: ok, onclick: () => { yes = true; d.close(); } });
+    const d = modal(title, el('p.confirm-text', { text: body }),
+      el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), okBtn));
+    d.classList.add('dlg-confirm');
+    d.addEventListener('close', () => res(yes));
+    okBtn.focus();
+  });
+}
+
 function expiryText(s) {
   if (!s.expires_at) return 'No expiry';
   const ms = s.expires_at * 1000;
@@ -804,7 +829,7 @@ function linkRow(s, refresh, withPath) {
   const copy = el('button.btn.small', { type: 'button', text: 'Copy', onclick: () => copyLink(inp, copy) });
   const revoke = el('button.btn.small.ghost.danger', {
     type: 'button', text: 'Revoke', onclick: async () => {
-      if (!confirm('Revoke this link? Anyone using it loses access.')) return;
+      if (!await askConfirm({ title: 'Revoke this link?', body: 'Anyone using it loses access straight away. This can’t be undone, but you can create a new link.', ok: 'Revoke link', danger: true })) return;
       try { await api('POST', '/api/shares/delete', { token: s.token }); refresh(); } catch (e) { toastErr(e); }
     },
   });
@@ -925,7 +950,7 @@ async function openNote(path, opt = {}) {
   const seq = ++openSeq;
   await flush();
   if (seq !== openSeq) return;
-  if (cur && cur.dirty && !confirm('Your latest changes couldn’t be saved. Discard them and open another page?')) { setHash(cur.path, true); return; }
+  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
   let r;
   // Embeds resolve from /api/refs, so fetch them alongside the note and fill
   // the cache before editor.load().
@@ -1195,7 +1220,7 @@ async function openFile(path, opt = {}) {
   const seq = ++openSeq;
   await flush();
   if (seq !== openSeq) return;
-  if (cur && cur.dirty && !confirm('Your latest changes couldn’t be saved. Discard them and open another page?')) { setHash(cur.path, true); return; }
+  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
   const n = S.nodes.get(path), ref = refByPath(path);
   if ((!n || n.dir) && !ref) {
     toast('That file doesn’t exist anymore.', 'err');
