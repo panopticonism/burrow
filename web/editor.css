@@ -285,3 +285,19 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
   .bw-ro .bw-prop { grid-template-columns: minmax(5.5rem, 34%) minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { .bw-props-head svg, .bw-prop-del, .bw-props-none .bw-prop-add { transition: none; } }
+
+/* ```dashboard <name>: computed, read-only tables (source shows while editing, like diagrams) */
+.bw-dashw .bw-dashboard { display: block; padding: 14px 16px 6px; cursor: pointer; background: var(--bg); }
+.bw-ro .bw-dashw .bw-dashboard { cursor: auto; }
+.bw-dash-cap { font-size: .78em; color: var(--muted); margin-bottom: 10px; letter-spacing: .01em; }
+.bw-dash-headline { font-size: 1.05em; margin-bottom: 12px; }
+.bw-dash-sub { color: var(--muted); font-size: .9em; margin-top: 2px; }
+.bw-dashboard h4 { font-size: .95em; margin: 18px 0 6px; }
+.bw-dashboard p { margin: 6px 0; font-size: .92em; }
+.bw-dash-scroll { overflow-x: auto; margin: 4px 0 10px; }
+.bw-dashboard table { border-collapse: collapse; font-size: .88em; min-width: 100%; }
+.bw-dashboard th, .bw-dashboard td { border-bottom: 1px solid var(--border); padding: 5px 10px 5px 0; text-align: left; white-space: nowrap; }
+.bw-dashboard th { color: var(--muted); font-weight: 600; }
+.bw-dashboard .num { text-align: right; font-variant-numeric: tabular-nums; padding-left: 14px; }
+.bw-dash-msg { color: var(--muted); }
+.bw-dash-err { color: var(--danger, #b3261e); }

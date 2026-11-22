@@ -76,6 +76,26 @@ People with the link see only what you shared:
 
 Manage all links under **Shared links** in the sidebar. Links follow the item they point to when you rename or move it.
 
+## Dashboards
+
+A ` ```dashboard <name> ` block is a live, read-only view that burrow calculates in the browser from the tables on the same page. The file stores only your data and the empty block. Calculators live in `web/dashboard-<name>.js` and must be listed in `web/dashboards.js`, so a note can never load arbitrary code.
+
+- `finance`: balances, growth, pension and ASK tables computed from the page's Balances, Salary, Personfradrag, ASK deposits, Expenses, Accounts, Pay and Deposits tables. See **Getting started → Dashboard demo** in the sample notes.
+
+## Migrations
+
+One-off changes to an existing notes folder are built into the binary, so they run inside the Docker image:
+
+```sh
+docker exec burrow /burrow migrate                          # list migrations
+docker exec burrow /burrow migrate <name>                   # dry run: shows the changes, writes nothing
+docker exec burrow /burrow migrate <name> --apply           # writes; originals go to notes/.burrow/migrations/
+```
+
+Migrations are idempotent. `--dir <folder>` points at a folder other than `$BURROW_NOTES_DIR`.
+
+- `dashboard-block`: replaces an earlier app's `<!-- finance-dashboard -->` marker with a ` ```dashboard finance ` block.
+
 ## Storage layout
 
 ```

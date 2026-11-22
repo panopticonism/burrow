@@ -7,6 +7,7 @@ import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInlin
   fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd } from './md.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachLinks } from './links.js'
+import { loadDashboard, DASHBOARDS } from './dashboards.js'
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
@@ -283,6 +284,22 @@ function renderMermaid(src, theme) {
   const p = mermaidQ.then(job, job)
   mermaidQ = p.catch(() => {})
   return p
+}
+
+// Render a dashboard calculator's blocks: ['headline', line, sub] | ['h', text] | ['p', text] | ['t', headers, rows].
+const NUMERIC = /^[-+−]?[\d\s.,\u00a0]+(%|kr\.?|x)?$/i
+function dashboardHtml(blocks) {
+  const cell = (tag, c) => {
+    const t = String(c ?? ''), plain = t.replace(/\*\*/g, '').trim()
+    return `<${tag}${NUMERIC.test(plain) ? ' class="num"' : ''}>${inlineToHtml(t)}</${tag}>`
+  }
+  return blocks.map(([k, a, b]) =>
+    k === 'headline' ? `<div class="bw-dash-headline"><div>${inlineToHtml(String(a))}</div><div class="bw-dash-sub">${inlineToHtml(String(b ?? ''))}</div></div>`
+    : k === 'h' ? `<h4>${inlineToHtml(String(a))}</h4>`
+    : k === 'p' ? `<p>${inlineToHtml(String(a))}</p>`
+    : k === 't' ? `<div class="bw-dash-scroll"><table><thead><tr>${a.map(c => cell('th', c)).join('')}</tr></thead><tbody>${b.map(r => `<tr>${r.map(c => cell('td', c)).join('')}</tr>`).join('')}</tbody></table></div>`
+    : ''
+  ).join('')
 }
 
 export class Editor {
@@ -1056,7 +1073,7 @@ export class Editor {
   }
 
   // ------------------------------------------------------------- helpers
-  changed() { this.commit(); this.onChange() }
+  changed() { this.commit(); this.onChange(); if (this.blocks.some(b => b.type === 'code' && b.lang === 'dashboard')) this.redrawDashboards() }
   exec(cmd, val = null) { this.cmd = true; try { document.execCommand(cmd, false, val) } finally { this.cmd = false } }
   get(id) { return this.blocks.find(b => b.id === id) }
   idx(b) { return this.blocks.indexOf(b) }
@@ -1519,7 +1536,7 @@ export class Editor {
 
   renderCode(w, b) {
     const head = h('div', 'bw-code-head'), lang = h('input', 'bw-lang')
-    lang.value = b.lang || ''
+    lang.value = (b.lang || '') + (b.arg ? ' ' + b.arg : '')
     lang.placeholder = 'plain text'
     lang.spellcheck = false
     lang.disabled = this.ro
@@ -1536,7 +1553,41 @@ export class Editor {
       const d = h('div', 'bw-diagram')
       w.append(d)
       this.drawMermaid(b, d)
+    } else if (b.lang === 'dashboard') {
+      // Same show/hide behaviour as diagrams: the fence source only shows while editing it.
+      w.classList.add('bw-mermaid', 'bw-dashw')
+      const d = h('div', 'bw-diagram bw-dashboard')
+      w.append(d)
+      this.drawDashboard(b, d)
     }
+  }
+
+  // ```dashboard <name>: a registered calculator computes tables from this page's markdown.
+  drawDashboard(b, el) {
+    const id = String(b.arg || '').trim().split(/\s+/)[0] || ''
+    const tok = (this.dashTok = (this.dashTok || 0) + 1)
+    if (!el.firstChild) el.innerHTML = '<p class="bw-dash-msg">Calculating…</p>'
+    loadDashboard(id).then(d => {
+      if (tok !== this.dashTok && el.dataset.tok) return
+      el.dataset.tok = tok
+      if (!d) {
+        el.innerHTML = `<p class="bw-dash-msg">${id ? `Unknown dashboard “${escapeHtml(id)}”.` : 'Name a dashboard after the fence, e.g. <code>```dashboard finance</code>.'} Available: ${DASHBOARDS.map(escapeHtml).join(', ')}.</p>`
+        return
+      }
+      let body
+      try { body = dashboardHtml(d.compute(this.markdown(), new Date())) }
+      catch (e) { body = `<p class="bw-dash-msg bw-dash-err"><b>Dashboard error:</b> ${escapeHtml(`${e.name}: ${e.message}`)}</p>` }
+      el.innerHTML = `<div class="bw-dash-cap">${escapeHtml(d.title)} · calculated from this page</div>${body}`
+    }, () => { el.innerHTML = '<p class="bw-dash-msg bw-dash-err">Could not load this dashboard.</p>' })
+  }
+  redrawDashboards() {
+    clearTimeout(this.dashTimer)
+    this.dashTimer = setTimeout(() => {
+      for (const b of this.blocks) if (b.type === 'code' && b.lang === 'dashboard') {
+        const d = this.els.get(b.id)?.querySelector('.bw-dashboard')
+        if (d) this.drawDashboard(b, d)
+      }
+    }, 300)
   }
 
   renderTable(w, b) {
@@ -1733,9 +1784,13 @@ export class Editor {
         }, 400))
       }
     } else if (tg.classList.contains('bw-lang')) {
-      const was = b.lang === 'mermaid'
-      b.lang = tg.value.trim().replace(/[\s`]/g, '')
-      if (was !== (b.lang === 'mermaid')) this.render({ id: b.id, at: 'lang' })
+      const kind = l => l === 'mermaid' || l === 'dashboard' ? l : ''
+      const was = kind(b.lang)
+      // "dashboard finance" typed in the language box: first word is the language, the rest its argument.
+      const [lang = '', ...rest] = tg.value.trim().replace(/`/g, '').split(/\s+/)
+      b.lang = lang
+      if (rest.length) b.arg = rest.join(' '); else delete b.arg
+      if (was !== kind(b.lang)) this.render({ id: b.id, at: 'lang' })
     } else return
     this.afterInput()
     this.changed()
@@ -2433,7 +2488,7 @@ export class Editor {
       if (ic && !this.ro) return this.kmenu ? this.kmenu() : this.openKinds(c.b, ic)
     }
     if (c?.b.type === 'table' && tgt.closest('.bw-tbtn')) return this.tableAct(c.b, tgt.closest('.bw-tbtn').dataset.act)
-    if (c?.b.type === 'code' && c.b.lang === 'mermaid' && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
+    if (c?.b.type === 'code' && (c.b.lang === 'mermaid' || c.b.lang === 'dashboard') && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
     if (tgt === this.root && !this.ro) {
       const last = this.blocks.at(-1), el = this.els.get(last.id)
       if (el && e.clientY < el.getBoundingClientRect().bottom) return
@@ -2480,7 +2535,7 @@ export class Editor {
     const c = this.ctx(e)
     if (!c) return
     if (e.target.classList.contains('bw-cell')) this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
-    if (c.b.type === 'code' && c.b.lang === 'mermaid' && !this.ro) {
+    if (c.b.type === 'code' && (c.b.lang === 'mermaid' || c.b.lang === 'dashboard') && !this.ro) {
       c.w.classList.add('bw-editing')
       autosize(c.w.querySelector('textarea'))
     }

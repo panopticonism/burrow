@@ -6,6 +6,7 @@ mod auth;
 mod error;
 mod files;
 mod links;
+mod migrate;
 mod notes;
 mod props;
 mod shares;
@@ -246,6 +247,9 @@ fn healthcheck() -> i32 {
 fn main() {
     if env::args().nth(1).as_deref() == Some("healthcheck") {
         process::exit(healthcheck());
+    }
+    if env::args().nth(1).as_deref() == Some("migrate") {
+        process::exit(migrate::run(&env::args().skip(2).collect::<Vec<_>>()));
     }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(4);
     let rt = tokio::runtime::Builder::new_multi_thread()

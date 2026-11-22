@@ -151,7 +151,7 @@ function seal(b) {
   s.sig = sigOf(b)
   if (TEXT.has(b.type)) s.tl = String(b.text).split('\n')
   if (b.type === 'callout') s.hsig = JSON.stringify([b.kindRaw, b.fold, b.title])
-  if (b.type === 'code') s.lang = b.lang
+  if (b.type === 'code') { s.lang = b.lang; s.arg = b.arg || '' }
   if (b.type === 'todo') s.checked = b.checked
 }
 
@@ -207,7 +207,8 @@ function region(lines, raws, base, out) {
         body.push(dedent(lines[i], col))
         i++
       }
-      b = mk('code', body.join('\n'), indent, { lang: m[2].trim().split(/\s+/)[0] || '' })
+      const [lang = '', ...rest] = m[2].trim().split(/\s+/)
+      b = mk('code', body.join('\n'), indent, rest.length ? { lang, arg: rest.join(' ') } : { lang })
       style = { fence: f, info: m[2] }
     } else if ((m = RX.details.exec(line))) {
       const isOpen = /(^|\s)open(\s|=|$)/i.test(m[1] || '')
@@ -442,7 +443,8 @@ function blockLines(b, pad, num, st) {
     case 'code': {
       const ch = st?.fence?.[0] || '`', runs = (text.match(ch === '`' ? /`{3,}/g : /~{3,}/g) || []).map(r => r.length)
       const f = ch.repeat(Math.max(st?.fence?.length || 3, ...runs.map(n => n + 1)))
-      const info = st && b.lang === st.lang && !(ch === '`' && st.info.includes('`')) ? st.info : String(b.lang || '').replace(/[\s`]/g, '')
+      const info = st && b.lang === st.lang && (b.arg || '') === st.arg && !(ch === '`' && st.info.includes('`')) ? st.info
+        : String(b.lang || '').replace(/[\s`]/g, '') + (b.arg ? ' ' + String(b.arg).replace(/[`\n]/g, '').trim() : '')
       const out = [pad + f + info]
       if (text !== '') for (const l of text.split('\n')) out.push(l ? pad + l : '')
       out.push(pad + f)
