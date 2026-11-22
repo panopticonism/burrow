@@ -24,11 +24,13 @@ const h = (tag, cls, text) => {
 }
 const sel = () => getSelection()
 const elOf = n => n && (n.nodeType === 1 ? n : n.parentNode)
+// an embed (![[x]], ![a](file)): one atom, whatever it renders inside
+const isEmb = c => c.nodeType === 1 && c.classList.contains('md-embed')
 
-// ---- caret helpers: plain-text offset <-> DOM position (<br> counts as 1)
+// ---- caret helpers: plain-text offset <-> DOM position (<br> and an embed count as 1)
 function plainLen(node, dropTrailingBr = true) {
   let n = 0, last = null
-  const rec = x => { for (const c of x.childNodes) { last = c; if (c.nodeType === 3) n += c.nodeValue.length; else if (c.nodeName === 'BR') n++; else if (c.nodeType === 1) rec(c) } }
+  const rec = x => { for (const c of x.childNodes) { last = c; if (c.nodeType === 3) n += c.nodeValue.length; else if (c.nodeName === 'BR' || isEmb(c)) n++; else if (c.nodeType === 1) rec(c) } }
   rec(node)
   return n - (dropTrailingBr && last?.nodeName === 'BR' ? 1 : 0)
 }
@@ -53,7 +55,7 @@ function posAt(el, off) {
   const rec = x => {
     for (let i = 0; i < x.childNodes.length; i++) {
       const c = x.childNodes[i]
-      if (c.nodeType === 3) { if (off <= c.nodeValue.length) { node = c; pos = off; return true } off -= c.nodeValue.length } else if (c.nodeName === 'BR') { if (off === 0) { node = x; pos = i; return true } off-- } else if (c.nodeType === 1 && rec(c)) return true
+      if (c.nodeType === 3) { if (off <= c.nodeValue.length) { node = c; pos = off; return true } off -= c.nodeValue.length } else if (c.nodeName === 'BR' || isEmb(c)) { if (off === 0) { node = x; pos = i; return true } off-- } else if (c.nodeType === 1 && rec(c)) return true
     }
     return false
   }
@@ -65,7 +67,7 @@ function setCaret(el, off) {
   sel().setBaseAndExtent(n, p, n, p)
 }
 function removeLeading(el, n) {
-  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: t => t.parentElement.closest('.md-embed') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT })
   let t
   while (n > 0 && (t = w.nextNode())) { const k = Math.min(n, t.nodeValue.length); t.nodeValue = t.nodeValue.slice(k); n -= k }
 }
@@ -139,8 +141,72 @@ function plainLink(a) {
   return n
 }
 const collapsed = () => { const s = sel(); return !s.rangeCount || s.getRangeAt(0).collapsed }
-const fillText = (t, md) => { t.innerHTML = inlineToHtml(md) || '<br>'; markEmpty(t) }
-const markEmpty = t => t.classList.toggle('bw-empty', !plainLen(t) && !t.querySelector('img'))
+const fillText = (t, md) => { t.innerHTML = inlineToHtml(md) || '<br>'; capEmbed(t); markEmpty(t) }
+// a trailing embed gets the placeholder line break, so the caret has a place after it
+const capEmbed = t => { if (t.lastChild && isEmb(t.lastChild)) t.append(h('br')) }
+const markEmpty = t => { t.classList.toggle('bw-empty', !plainLen(t) && !t.querySelector('img')); t.classList.toggle('bw-embonly', embedsOnly(t)) }
+// only embeds (and images) with nothing but white space between them: shown block-sized
+function embedsOnly(t) {
+  let n = 0
+  const rec = x => {
+    for (const c of x.childNodes) {
+      if (c.nodeType === 3) { if (/\S/.test(c.nodeValue)) return false } else if (c.nodeType !== 1 || c.nodeName === 'BR') continue
+      else if (isEmb(c) || c.nodeName === 'IMG') n++
+      else if (!/^(A|B|STRONG|I|EM|S|DEL|U|SPAN)$/.test(c.nodeName) || !rec(c)) return false
+    }
+    return true
+  }
+  return rec(t) && n > 0
+}
+// ---- embeds: file kinds, icons, labels
+const extOf = n => (/\.([a-z0-9]+)$/i.exec(String(n || '').replace(/[?#].*$/s, ''))?.[1] || '').toLowerCase()
+const baseName = p => { const b = String(p || '').split('/').pop() || String(p || ''); try { return decodeURIComponent(b) } catch { return b } }
+function embedType(r, t) {
+  if (r.kind === 'note') return 'note'
+  const m = String(r.mime || '').toLowerCase(), e = extOf(r.name || r.path || t) || extOf(t)
+  if (m.startsWith('image/') || /^(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/.test(e)) return 'image'
+  if (m === 'application/pdf' || e === 'pdf') return 'pdf'
+  if (m.startsWith('audio/') || /^(mp3|wav|m4a|ogg|oga|flac|aac|opus)$/.test(e)) return 'audio'
+  if (m.startsWith('video/') || /^(mp4|webm|ogv|mov|m4v)$/.test(e)) return 'video'
+  if (e === 'base') return 'base'
+  return 'file'
+}
+const KIND_LABEL = { image: 'Image', pdf: 'PDF', audio: 'Audio', video: 'Video', base: 'Base', note: 'Page', missing: 'Not found' }
+function fmtSize(n) {
+  if (!(n >= 0)) return ''
+  const u = ['B', 'KB', 'MB', 'GB']
+  let i = 0
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++ }
+  return (i && n < 10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i]
+}
+const ei = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const DOC = '<path d="M5 2.75h6.5l3.5 3.5v11H5z"/><path d="M11.25 2.75V6.5H15"/>'
+const EICON = {
+  image: ei('<rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2"/><circle cx="7.25" cy="8" r="1.25"/><path d="M3 14l4.25-4 3 2.75 2.5-2.25L17 14"/>'),
+  pdf: ei(DOC + '<path d="M7.5 10.25h5M7.5 13h3.5"/>'),
+  audio: ei('<path d="M8 14.25V4.5l8-1.75v9.75"/><circle cx="6" cy="14.25" r="2"/><circle cx="14" cy="12.5" r="2"/>'),
+  video: ei('<rect x="2.75" y="4.75" width="10.5" height="10.5" rx="2"/><path d="M13.25 8.5l4-2.25v7.5l-4-2.25"/>'),
+  base: ei('<rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2"/><path d="M2.75 8h14.5M2.75 12.25h14.5M8 8v8.25"/>'),
+  note: ei(DOC + '<path d="M7.5 9.75h5M7.5 12.5h5"/>'),
+  file: ei(DOC),
+  missing: ei('<path d="M11.5 2.75H5v14.5h10V6.25"/><path d="M3 3l14 14"/>'),
+  eye: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="1.9"/></svg>',
+  spin: '<svg class="bw-spin" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 2a6 6 0 1 1-6 6" /></svg>',
+  alert: '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v3.75M8 11.1v.15"/></svg>',
+}
+// the markdown that embeds an uploaded file: a wikilink, or a relative link when the name can't be one
+const embedMd = raw => /[[\]|#^\n]/.test(raw) ? '![](<' + String(raw).replace(/[<>\n]/g, '') + '>)' : '![[' + raw + ']]'
+function uploadError(e) {
+  const st = e?.status ?? e?.code
+  if (st === 413 || /\b413\b|too large/i.test(e?.message || '')) return 'The file is too large to upload.'
+  return e?.message ? String(e.message).replace(/\.?$/, '.') : 'The upload failed.'
+}
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files')
+function caretFromPoint(x, y) {
+  if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); return p ? [p.offsetNode, p.offset] : null }
+  const r = document.caretRangeFromPoint?.(x, y)
+  return r ? [r.startContainer, r.startOffset] : null
+}
 // history snapshots compare blocks without their (unchanging) source
 const noSrc = (k, v) => k === 'src' ? undefined : v
 const cloneBlocks = bs => bs.map(b => {
@@ -240,8 +306,17 @@ export class Editor {
     this.pending = null // snapshot taken before a change, committed on changed()
     this.group = null // current typing run
     this.cmd = false // inside our own execCommand
+    // attachments: {resolve, upload, open, canUpload, refresh} from the shell
+    this.files = opts.files || null
+    this.linkOpts = opts.links || {}
+    this.uploads = [] // batches being uploaded (placeholders between blocks)
+    this.fresh = new Map() // raw -> local preview of a file uploaded in this session, until refs know it
+    this.embOpen = new Set() // PDFs with their inline preview open (by markdown)
     rootEl.classList.add('bw-editor')
-    for (const t of ['input', 'beforeinput', 'keydown', 'paste', 'copy', 'cut', 'click', 'mousedown', 'change', 'focusin', 'focusout', 'dragstart', 'drop', 'compositionstart']) rootEl.addEventListener(t, this)
+    for (const t of ['input', 'beforeinput', 'keydown', 'paste', 'copy', 'cut', 'click', 'mousedown', 'change', 'focusin', 'focusout', 'dragstart', 'dragover', 'dragleave', 'drop', 'compositionstart', 'compositionend']) rootEl.addEventListener(t, this)
+    // embeds are rendered wherever their markup lands (render, native edits, table cells)
+    this.mo = new MutationObserver(() => this.hydrate())
+    this.mo.observe(rootEl, { childList: true, subtree: true })
     this.onsel = () => this.selChanged()
     document.addEventListener('selectionchange', this.onsel)
     try { document.execCommand('styleWithCSS', false, false) } catch {}
@@ -261,6 +336,8 @@ export class Editor {
     if (!this.blocks.length) this.blocks.push(mk('p'))
     this.propDraft = null
     this.coOpen.clear()
+    this.embOpen.clear()
+    this.dropFresh()
     this.kmenu?.()
     this.clearHistory()
     this.render()
@@ -282,6 +359,8 @@ export class Editor {
     this.links?.destroy?.()
     this.kmenu?.()
     document.removeEventListener('selectionchange', this.onsel)
+    this.mo.disconnect()
+    this.dropFresh()
     matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', this.onscheme)
   }
 
@@ -430,6 +509,200 @@ export class Editor {
     this.kmenu = () => { this.kmenu = null; anchor.setAttribute('aria-expanded', 'false'); close() }
   }
 
+  // ------------------------------------------------------------- embeds
+  get canUpload() { return !this.ro && !!this.files?.upload && !!this.files.canUpload }
+  // re-resolve every embed (after the shell's refs changed)
+  // Only the embeds' insides change: text, caret, selection and history stay. Waits for an IME to finish.
+  refreshEmbeds() {
+    if (this.composing) { this.refreshAfterIme = true; return }
+    for (const x of this.root.querySelectorAll('.md-embed.bw-emb')) x.classList.remove('bw-emb')
+    this.hydrate()
+  }
+  dropFresh() { for (const f of this.fresh.values()) URL.revokeObjectURL(f.url); this.fresh.clear() }
+  resolveEmbed(t, kind) {
+    let r = null
+    try { r = this.files.resolve?.(t, kind) ?? null } catch {}
+    if (!r || r.kind === 'missing' || (r.kind !== 'note' && !r.url)) r = this.fresh.get(t) || null
+    return r
+  }
+  hydrate(scope = this.root) {
+    for (const x of scope.querySelectorAll('.md-embed[data-embed]:not(.bw-emb)')) this.buildEmbed(x)
+  }
+  // render an embed's contents from what its target resolves to; its markdown stays in data-md-raw
+  buildEmbed(x) {
+    const d = x.dataset, t = d.t, files = this.files, r = files ? this.resolveEmbed(t, d.embed) : null
+    const type = files && !r ? 'missing' : embedType(r || { kind: !extOf(t) || extOf(t) === 'md' ? 'note' : 'file' }, t)
+    const name = (type !== 'image' && d.alt) || r?.name || baseName(t)
+    x.className = 'md-embed bw-emb bw-emb-' + type
+    x.removeAttribute('title')
+    x.bwOpen = null
+    x.replaceChildren()
+    if (r && type === 'image') {
+      const img = h('img')
+      Object.assign(img, { src: r.url, alt: d.alt || name, loading: 'lazy', decoding: 'async', draggable: false })
+      if (d.w) img.style.width = d.w + 'px'
+      if (d.h) { img.style.height = d.h + 'px'; img.style.objectFit = 'contain' }
+      img.onerror = () => { if (x.contains(img)) { x.className = 'md-embed bw-emb bw-emb-missing'; x.replaceChildren(); this.embedCard(x, 'missing', name, 'Couldn’t load this image') } }
+      return x.append(img)
+    }
+    if (r && (type === 'audio' || type === 'video')) {
+      const m = h(type)
+      Object.assign(m, { src: r.url, controls: true, preload: 'metadata' })
+      m.setAttribute('aria-label', name)
+      if (type === 'video' && d.w) m.style.width = d.w + 'px'
+      x.append(m)
+      if (type === 'audio') x.append(h('span', 'bw-emb-cap', name))
+      return
+    }
+    const meta = type === 'missing' ? 'Not found' : [KIND_LABEL[type] || (extOf(r?.name || t) || 'file').toUpperCase(), fmtSize(r?.size)].filter(Boolean).join(' · ')
+    if (r && type === 'note') x.bwOpen = () => d.embed === 'href' ? this.linkOpts.navigate?.(t) : this.linkOpts.navigateWiki?.(t)
+    else if (r && (r.path || r.url) && files.open) x.bwOpen = () => files.open(r.path ?? r.url, r)
+    this.embedCard(x, type, name, meta, type === 'pdf' && r ? r.url + (/^page=\d+$/.test(d.sub || '') ? '#' + d.sub : '') : null)
+  }
+  embedCard(x, type, name, meta, pdf) {
+    const card = h('span', 'bw-emb-card'), ic = h('span', 'bw-emb-ic'), tx = h('span', 'bw-emb-tx')
+    ic.innerHTML = EICON[type] || EICON.file
+    tx.append(h('span', 'bw-emb-name', name), h('span', 'bw-emb-meta', meta))
+    card.append(ic, tx)
+    if (type === 'missing') x.title = `Nothing named “${x.dataset.t}” was found`
+    else if (x.bwOpen) {
+      card.title = type === 'note' ? 'Open page' : 'Open ' + name
+      if (this.ro) { card.tabIndex = 0; card.setAttribute('role', 'link') }
+    }
+    x.append(card)
+    if (!pdf) return
+    const key = x.dataset.mdRaw, open = this.embOpen.has(key), btn = h('button', 'bw-emb-btn')
+    btn.type = 'button'
+    if (!this.ro) btn.tabIndex = -1
+    btn.dataset.act = 'preview'
+    btn.setAttribute('aria-expanded', String(open))
+    btn.innerHTML = EICON.eye + '<span></span>'
+    btn.lastChild.textContent = open ? 'Hide' : 'Preview'
+    btn.setAttribute('aria-label', (open ? 'Hide preview of ' : 'Preview ') + name)
+    card.append(btn)
+    if (open) {
+      const f = h('iframe', 'bw-emb-frame')
+      Object.assign(f, { src: pdf, title: name, loading: 'lazy' })
+      x.append(f)
+      x.classList.add('bw-emb-open')
+    }
+  }
+  // the embed that starts at plain offset `at` of a text host
+  embedAt(t, at) {
+    for (const x of t.querySelectorAll('.md-embed')) if (offsetIn(t, x.parentNode, [...x.parentNode.childNodes].indexOf(x)) === at) return x
+    return null
+  }
+  embedClick(e, x) {
+    const btn = e.target.closest('.bw-emb-btn')
+    if (btn) {
+      e.preventDefault()
+      const key = x.dataset.mdRaw
+      if (this.embOpen.has(key)) this.embOpen.delete(key); else this.embOpen.add(key)
+      this.buildEmbed(x)
+      return x.querySelector('.bw-emb-btn')?.focus({ preventScroll: true })
+    }
+    if (e.target.closest('audio, video') || !x.bwOpen || e.button) return
+    // like links: alt-click and a finished drag-selection stay in the text
+    if (!this.ro && (e.altKey || !collapsed())) return
+    e.preventDefault()
+    x.bwOpen()
+  }
+
+  // ------------------------------------------------------------- uploads
+  // where pasted or dropped files go: {id, off} (off: plain offset in a text block, null: after the block)
+  anchorAtSel() {
+    const a = document.activeElement, w = a?.matches?.('.bw-cell, .bw-co-title') && this.root.contains(a) ? a.closest('.bw-b') : null
+    if (w) return { id: w.dataset.id, off: null }
+    const R = this.selRange()
+    if (R) return { id: this.blocks[R.e.i].id, off: R.e.off }
+    return { id: this.blocks.at(-1).id, off: null }
+  }
+  anchorAtPoint(x, y) {
+    const p = caretFromPoint(x, y), pt = p && this.root.contains(p[0]) ? this.point(p[0], p[1], false) : null
+    if (pt) return { id: this.blocks[pt.i].id, off: pt.off }
+    return { id: this.blocks.at(-1).id, off: null }
+  }
+  // upload files; placeholders show meanwhile, then the embeds go in as one undo step
+  async uploadFiles(list, anchor, pasted) {
+    if (!this.canUpload || !list.length) return
+    const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}` }
+    const items = list.map((f, k) => {
+      // a pasted screenshot arrives as "image.png": name it the way Obsidian does
+      if (pasted && /^image\.\w+$/i.test(f.name || 'image.png')) f = new File([f], `Pasted image ${stamp()}${k ? ' ' + k : ''}.${extOf(f.name) || (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}`, { type: f.type })
+      return { f, name: f.name, err: null, ok: null }
+    })
+    const batch = { anchor, items }
+    this.uploads.push(batch)
+    this.drawUploads()
+    const res = await Promise.allSettled(items.map(it => Promise.resolve().then(() => this.files.upload(it.f))))
+    res.forEach((r, k) => { if (r.status === 'fulfilled' && r.value?.raw) items[k].ok = r.value; else items[k].err = uploadError(r.reason) })
+    const ok = items.filter(it => it.ok)
+    for (const it of ok) {
+      const v = it.ok
+      if (!this.fresh.has(v.raw)) this.fresh.set(v.raw, { url: URL.createObjectURL(it.f), name: v.name || it.f.name, mime: v.mime || it.f.type, path: v.path ?? null, kind: 'file', size: v.size ?? it.f.size })
+    }
+    batch.items = items.filter(it => it.err)
+    if (!batch.items.length) this.uploads.splice(this.uploads.indexOf(batch), 1)
+    else batch.timer = setTimeout(() => this.dismissUpload(batch), 9000)
+    if (ok.length && !this.ro) this.insertEmbeds(batch.anchor, ok.map(it => embedMd(it.ok.raw)))
+    else this.drawUploads()
+    if (ok.length) Promise.resolve(this.files.refresh?.()).then(() => this.refreshEmbeds(), () => {})
+  }
+  dismissUpload(batch) {
+    clearTimeout(batch.timer)
+    const i = this.uploads.indexOf(batch)
+    if (i >= 0) { this.uploads.splice(i, 1); this.drawUploads() }
+  }
+  insertEmbeds(anchor, mds) {
+    this.record()
+    const st = this.selState(), had = document.activeElement === this.root
+    let b = this.get(anchor.id), i = b ? this.idx(b) : this.blocks.length - 1
+    b ||= this.blocks[i]
+    const nbs = mds.map(md => mk('p', md, b.indent)), off = TEXT.has(b.type) ? anchor.off : null
+    if (b.type === 'p' && !b.text.trim()) this.blocks.splice(i, 1, ...nbs)
+    else if (off == null || off >= lenOf(b.text)) this.blocks.splice(this.subtreeEnd(i), 0, ...nbs)
+    else if (off <= 0) this.blocks.splice(i, 0, ...nbs)
+    else {
+      const tail = mk(LIST.has(b.type) ? b.type : 'p', sliceInline(b.text, off), b.indent)
+      b.text = sliceInline(b.text, 0, off)
+      this.blocks.splice(i + 1, 0, ...nbs, tail)
+    }
+    this.render()
+    // the caret follows the files when it was where they went in (or nowhere)
+    const there = !st || !had || (st.k === 'text' && st.f.id === anchor.id)
+    if (there) this.focus(nbs.at(-1).id, 'end'); else this.restoreSel(st)
+    this.changed()
+  }
+  drawUploads() {
+    for (const x of this.root.querySelectorAll(':scope > .bw-upl')) x.remove()
+    for (const u of this.uploads) {
+      const box = h('div', 'bw-upl')
+      box.contentEditable = 'false'
+      box.setAttribute('role', 'status')
+      for (const it of u.items) {
+        const row = h('div', 'bw-upl-row'), ic = h('span', 'bw-upl-ic'), tx = h('span', 'bw-upl-tx')
+        row.dataset.state = it.err ? 'err' : 'up'
+        ic.innerHTML = it.err ? EICON.alert : EICON.spin
+        tx.append(h('span', 'bw-upl-name', it.name), h('span', 'bw-upl-msg', it.err ? 'wasn’t uploaded. ' + it.err : 'Uploading…'))
+        row.append(ic, tx)
+        if (it.err) {
+          const x = h('button', 'bw-upl-x')
+          x.type = 'button'
+          x.innerHTML = PICON.x
+          x.setAttribute('aria-label', 'Dismiss')
+          x.onclick = () => this.dismissUpload(u)
+          row.append(x)
+        }
+        box.append(row)
+      }
+      const b = this.get(u.anchor.id), el = b && this.els.get(b.id)
+      box.style.setProperty('--indent', b?.indent || 0)
+      if (!el || el.hidden) this.root.append(box)
+      else if (u.anchor.off === 0 && TEXT.has(b.type) && b.text.trim()) el.before(box)
+      else { let n = el; const end = this.subtreeEnd(this.idx(b)); for (let k = this.idx(b) + 1; k < end; k++) n = this.els.get(this.blocks[k].id) || n; while (n.nextSibling?.classList?.contains('bw-upl') || n.nextSibling?.classList?.contains('bw-hint')) n = n.nextSibling; n.after(box) }
+    }
+  }
+
   // ---------------------------------------------------------- links API
   // Tokens are plain objects: {id, s, e} for a text block, {id, r, c, s, e} for a
   // table cell (s/e are plain-text offsets, s <= e).
@@ -531,6 +804,7 @@ export class Editor {
     if (el.classList.contains('bw-cell')) {
       const v = b.rows[+el.dataset.r][+el.dataset.c] = htmlToInline(el).replace(/\n/g, ' ')
       el.innerHTML = inlineToHtml(v)
+      capEmbed(el)
       el.focus({ preventScroll: true })
     } else {
       b.text = htmlToInline(el)
@@ -752,6 +1026,12 @@ export class Editor {
     const s = sel(), root = this.root
     const inRoot = s.rangeCount && root.contains(s.anchorNode) && root.contains(s.focusNode)
     const cur = inRoot && !this.ro && document.activeElement === root && s.isCollapsed ? s.anchorNode : null
+    // a caret never rests inside an embed: it goes after it
+    const em = cur && elOf(cur).closest('.md-embed')
+    if (em && root.contains(em)) { const p = em.parentNode, k = [...p.childNodes].indexOf(em) + 1; return s.setBaseAndExtent(p, k, p, k) }
+    // embeds covered by the selection are shown selected
+    const rg = inRoot && !s.isCollapsed ? s.getRangeAt(0) : null
+    for (const x of root.querySelectorAll('.bw-emb')) x.classList.toggle('bw-emb-sel', !!rg && rg.intersectsNode(x) && !x.contains(rg.startContainer))
     // keep a collapsed caret inside a block's text
     if (cur && !elOf(cur).closest('.bw-t')) {
       const p = this.point(cur, s.anchorOffset, false)
@@ -1140,6 +1420,8 @@ export class Editor {
     root.classList.toggle('bw-ro', ro)
     root.classList.toggle('bw-blank', this.blocks.length === 1 && this.blocks[0].type === 'p' && !this.blocks[0].text)
     for (const ta of root.querySelectorAll('textarea')) autosize(ta)
+    this.hydrate()
+    this.drawUploads()
     if (focus) this.focus(focus.id, focus.at)
   }
 
@@ -1261,6 +1543,7 @@ export class Editor {
         td.dataset.r = ri
         td.dataset.c = c
         td.innerHTML = inlineToHtml(r[c])
+        capEmbed(td)
         if (!this.ro) td.contentEditable = 'true'
         if (b.align[c]) td.style.textAlign = b.align[c]
         tr.append(td)
@@ -1393,7 +1676,12 @@ export class Editor {
     this.typing(it, e.data)
   }
 
+  oncompositionend() {
+    this.composing = false
+    if (this.refreshAfterIme) { this.refreshAfterIme = false; setTimeout(() => this.refreshEmbeds()) }
+  }
   oncompositionstart() {
+    this.composing = true
     const R = !this.ro && this.selRange()
     if (R && !R.native && !R.collapsed) this.replaceSel(R, 'delete')
   }
@@ -1500,6 +1788,7 @@ export class Editor {
     }
     const t = e.target
     if (mod && k === 'a' && !e.shiftKey && !e.altKey && t === this.root) { e.preventDefault(); return this.selectAll() }
+    if ((e.key === 'Enter' || e.key === ' ') && t.classList?.contains('bw-emb-card')) { e.preventDefault(); return t.closest('.md-embed')?.bwOpen?.() }
     if (this.ro) return
     const c = this.ctx(e)
     if (t.classList?.contains('bw-cell')) return c && this.keyCell(e, c)
@@ -1697,6 +1986,19 @@ export class Editor {
   keyText(e, { b, i, t }) {
     if (this.keyFormat(e, t)) return
     const mod = e.metaKey || e.ctrlKey, coll = collapsed()
+    // an embed is one unit: the arrows step over it, Backspace and Delete remove it whole
+    if (coll && !mod && !e.altKey && !e.shiftKey && /^(Backspace|Delete|ArrowLeft|ArrowRight)$/.test(e.key) && t.querySelector('.md-embed')) {
+      const off = caretOffset(t), back = e.key === 'Backspace' || e.key === 'ArrowLeft', at = back ? off - 1 : off
+      if (at >= 0 && this.embedAt(t, at)) {
+        e.preventDefault()
+        if (e.key.startsWith('Arrow')) return setCaret(t, back ? at : at + 1)
+        this.record()
+        b.text = cutInline(b.text, at, at + 1)
+        fillText(t, b.text)
+        setCaret(t, at)
+        return this.changed()
+      }
+    }
     if (e.key === 'Backspace' && coll && !e.shiftKey && caretOffset(t) === 0) { e.preventDefault(); this.record(); return this.backspace(b, i) }
     if (e.key === 'Delete' && coll && !e.shiftKey && caretOffset(t) >= plainLen(t)) { e.preventDefault(); this.record(); return this.del(b, i, t) }
     if (mod && e.key === 'Enter') {
@@ -1968,7 +2270,16 @@ export class Editor {
     for (const b of out) b.indent -= min
     return serialize(out)
   }
+  // markdown of a selection inside one block's text that covers an embed (the card's text is not content)
+  embedSelMarkdown(R) {
+    if (!R || !R.native || R.collapsed || R.cross || R.s.off == null) return null
+    const rg = sel().getRangeAt(0), t = this.textEl(R.s.i)
+    if (!t || ![...t.querySelectorAll('.md-embed')].some(x => rg.intersectsNode(x))) return null
+    return sliceInline(this.blocks[R.s.i].text, R.s.off, R.e.off)
+  }
   oncopy(e) {
+    const R0 = this.selRange(), m0 = this.embedSelMarkdown(R0)
+    if (m0 != null) { e.preventDefault(); return e.clipboardData.setData('text/plain', m0) }
     const md = this.selMarkdown(this.selRange())
     if (md == null) return
     e.preventDefault()
@@ -1976,14 +2287,37 @@ export class Editor {
   }
   oncut(e) {
     if (this.ro) return
-    const R = this.selRange(), md = this.selMarkdown(R)
+    const R = this.selRange(), md = this.embedSelMarkdown(R) ?? this.selMarkdown(R)
     if (md == null) return
     e.preventDefault()
     e.clipboardData.setData('text/plain', md)
     this.replaceSel(R, 'delete')
   }
   ondragstart(e) { if (!this.ro) e.preventDefault() }
-  ondrop(e) { if (!this.ro) e.preventDefault() }
+  // files dragged in from the system: the caret shows where they will go
+  ondragover(e) {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = this.canUpload ? 'copy' : 'none'
+    if (!this.canUpload) return
+    this.root.classList.add('bw-drop')
+    const p = caretFromPoint(e.clientX, e.clientY)
+    if (p && this.root.contains(p[0]) && elOf(p[0]).closest('.bw-t') && !elOf(p[0]).closest('.md-embed')) {
+      if (document.activeElement !== this.root) this.root.focus({ preventScroll: true })
+      sel().setBaseAndExtent(p[0], p[1], p[0], p[1])
+    }
+  }
+  ondragleave(e) { if (!this.root.contains(e.relatedTarget)) this.root.classList.remove('bw-drop') }
+  ondrop(e) {
+    this.root.classList.remove('bw-drop')
+    if (hasFiles(e)) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (this.canUpload) this.uploadFiles([...e.dataTransfer.files], this.anchorAtPoint(e.clientX, e.clientY))
+      return
+    }
+    if (!this.ro) e.preventDefault()
+  }
 
   onpaste(e) {
     if (this.ro) return
@@ -1994,6 +2328,9 @@ export class Editor {
     if (!cell && !R) return
     e.preventDefault()
     const text = (e.clipboardData?.getData('text/plain') || '').replace(/\r\n?/g, '\n')
+    // files (a screenshot, files copied in the Finder): uploaded, unless the clipboard is really text
+    const fl = [...(e.clipboardData?.files || [])]
+    if (fl.length && (!text.trim() || fl.every(f => text.includes(f.name)))) return this.uploadFiles(fl, this.anchorAtSel(), true)
     if (!text) return
     this.record()
     this.slash?.close()
@@ -2051,11 +2388,13 @@ export class Editor {
   // --------------------------------------------------------------- mouse
   onmousedown(e) {
     // keep focus in the table cell when using the table buttons
-    if (e.target.closest?.('.bw-tbtn, .bw-tog, .bw-co-icon, .bw-co-fold')) e.preventDefault()
+    if (e.target.closest?.('.bw-tbtn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x')) e.preventDefault()
   }
 
   onclick(e) {
     const tgt = e.target
+    const emb = tgt.closest?.('.bw-emb')
+    if (emb && this.root.contains(emb) && !tgt.closest('a[href], a[data-wikilink]')) return this.embedClick(e, emb)
     // links: clicks and hover belong to the links module
     if (tgt.closest?.('a[href], a[data-wikilink], .md-embed')) return
     const hint = tgt.closest?.('.bw-hint')

@@ -5,7 +5,8 @@ const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
 const S = {
   token: tokenMatch ? decodeURIComponent(tokenMatch[1]) : null,
   info: null, started: false, tree: [], nodes: new Map(),
-  canEdit: true, canManage: true, canShare: true, fileShare: false,
+  canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false,
+  refs: { path: null, list: [], byRaw: new Map() }, refsApi: null,
   moving: false, renaming: false, drag: null, pending: null, timers: [],
 };
 let U = {}, editor = null, cur = null, loading = false, saveTimer = 0, saveP = null, openSeq = 0, searchSeq = 0;
@@ -47,6 +48,17 @@ const I = {
   lock: svg('<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.25"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
+  upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
+  download: svg('<path d="M8 2.75v7.75M4.75 7.25L8 10.5l3.25-3.25"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
+  // attachment types
+  image: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.25"/><circle cx="5.75" cy="6.25" r="1.1"/><path d="M2.5 12l3.75-3.5 2.5 2.25 1.75-1.5 3 2.5"/>'),
+  pdf: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/><path d="M6 8.5h4M6 11h2.5"/>'),
+  book: svg('<path d="M3.25 12.5V3.5a1.25 1.25 0 0 1 1.25-1.25h8.25v9H4.5a1.25 1.25 0 0 0-1.25 1.25 1.25 1.25 0 0 0 1.25 1.25h8.25"/><path d="M6.25 5h3.5"/>'),
+  base: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.25"/><path d="M2 6.25h12M2 9.75h12M6.25 6.25v7"/>'),
+  audio: svg('<path d="M6 12.25V3.5l7-1.25v8.5"/><circle cx="4.5" cy="12.25" r="1.75"/><circle cx="11.5" cy="10.75" r="1.75"/>'),
+  video: svg('<rect x="1.75" y="3.5" width="9" height="9" rx="1.25"/><path d="M10.75 7l3.5-2v6l-3.5-2"/>'),
+  text: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/><path d="M6 8h4M6 10.25h4"/>'),
+  file: svg('<path d="M10.5 5.5l-4.25 4.25a1.25 1.25 0 0 0 1.75 1.75l4.5-4.5a2.5 2.5 0 0 0-3.5-3.5l-4.5 4.5a3.75 3.75 0 0 0 5.3 5.3l3.7-3.7"/>'),
 };
 const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 24v-6a7 7 0 0 1 14 0v6" fill="none" stroke="var(--bg)" stroke-width="3.2" stroke-linecap="round"/></svg>';
 
@@ -59,6 +71,46 @@ const inside = (p, root) => p === root || p.startsWith(root + '/');
 const remap = (p, from, to) => (p === from ? to : p.startsWith(from + '/') ? to + p.slice(from.length) : p);
 const cleanName = v => v.trim().replace(/[/\\]/g, '-').replace(/^\.+/, '').replace(/\.md$/i, '').slice(0, 200).trim();
 const encPath = p => p.split('/').map(encodeURIComponent).join('/');
+const isNotePath = p => /\.md$/i.test(p);
+const isNote = n => !!n && !n.dir && isNotePath(n.path);
+const isFile = n => !!n && !n.dir && !isNotePath(n.path);
+const extOf = p => { const b = base(p), i = b.lastIndexOf('.'); return i > 0 ? b.slice(i + 1).toLowerCase() : ''; };
+
+// ---------- attachments: types ----------
+const TEXT_EXT = new Set(['txt', 'csv', 'tsv', 'json', 'base', 'yaml', 'yml', 'log', 'xml', 'ini', 'toml', 'canvas']);
+const EXT_KIND = {
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', avif: 'image', bmp: 'image',
+  pdf: 'pdf', epub: 'epub', base: 'base',
+  mp3: 'audio', m4a: 'audio', ogg: 'audio', wav: 'audio', flac: 'audio',
+  mp4: 'video', webm: 'video', mov: 'video', m4v: 'video',
+};
+// image | pdf | epub | base | audio | video | text | file
+function fileKind(name, mime) {
+  const e = extOf(name);
+  if (EXT_KIND[e]) return EXT_KIND[e];
+  if (TEXT_EXT.has(e)) return 'text';
+  if (mime) {
+    if (/^image\//.test(mime)) return 'image';
+    if (/^audio\//.test(mime)) return 'audio';
+    if (/^video\//.test(mime)) return 'video';
+    if (mime === 'application/pdf') return 'pdf';
+    if (/^text\/|json$/.test(mime)) return 'text';
+  }
+  return 'file';
+}
+const KIND_ICON = { image: 'image', pdf: 'pdf', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text', file: 'file' };
+const KIND_LABEL = { image: 'image', pdf: 'document', epub: 'book', base: 'Obsidian base', audio: 'audio', video: 'video', text: 'text file', file: 'file' };
+const typeLabel = name => { const k = fileKind(name), e = extOf(name).toUpperCase(); return k === 'base' ? 'Obsidian base' : e ? e + ' ' + KIND_LABEL[k] : 'File'; };
+const nodeIcon = n => n.dir ? I.folder : isNotePath(n.path) ? I.page : I[KIND_ICON[fileKind(n.path, n.mime)]];
+function fmtSize(b) {
+  if (b == null || !isFinite(b)) return '';
+  if (b < 1024) return b + ' B';
+  const u = ['KB', 'MB', 'GB']; let i = -1;
+  do { b /= 1024; i++; } while (b >= 1024 && i < u.length - 1);
+  return (b < 10 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i];
+}
+// URL for <img>/<iframe>/<a> (share token in the query: those can't send headers).
+const fileUrl = p => '/api/file?path=' + encodeURIComponent(p) + (S.token ? '&s=' + encodeURIComponent(S.token) : '');
 
 // ---------- page links (pure; tested in isolation) ----------
 // Relative href from the page at `from` to the page at `to` (both tree paths).
@@ -105,6 +157,18 @@ function resolveWikilink(target, paths) {
   const hits = paths.filter((p, i) => low[i].endsWith('/' + lt));
   hits.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
   return hits[0] || null;
+}
+// Embed target ![[x]] among all files and notes: the name as written first
+// (pic.png, Books.base), then as a note (x → x.md). Same match order as above.
+function resolveAnyWikilink(target, paths) {
+  const t = target.split('|')[0].split('#')[0].trim().replace(/^\/+/, '');
+  if (!t) return null;
+  const lt = t.toLowerCase(), low = paths.map(p => p.toLowerCase());
+  const exact = paths.indexOf(t) >= 0 ? t : paths[low.indexOf(lt)];
+  if (exact) return exact;
+  const hits = paths.filter((p, i) => low[i].endsWith('/' + lt));
+  hits.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
+  return hits[0] || (/\.md$/i.test(t) ? null : resolveWikilink(t, paths.filter(p => /\.md$/i.test(p))));
 }
 // ---------- end page links ----------
 
@@ -207,6 +271,7 @@ function authLost() {
 // ---------- boot ----------
 async function shareInfo() {
   const i = await api('GET', '/api/share-info');
+  i.file = i.name;
   if (i.kind === 'file') i.name = stem(i.name);
   return i;
 }
@@ -230,11 +295,13 @@ async function boot() {
 
 function setPerms() {
   if (S.token) {
-    S.canEdit = S.info.perm === 'edit';
     S.fileShare = S.info.kind === 'file';
+    // A single shared attachment (not a note): read-only file view.
+    S.rootFile = S.fileShare && (!isNotePath(S.info.file || '') || (!!S.info.mime && !/markdown/.test(S.info.mime)));
+    S.canEdit = S.info.perm === 'edit' && !S.rootFile;
     S.canManage = S.canEdit && !S.fileShare;
     S.canShare = false;
-  } else Object.assign(S, { canEdit: true, canManage: true, canShare: true, fileShare: false });
+  } else Object.assign(S, { canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false });
 }
 
 // ---------- shell ----------
@@ -254,6 +321,7 @@ function buildShell() {
   U.banner = el('div.banner', { hidden: true, role: 'alert' });
   U.page = el('article.page', { hidden: true }, U.title, U.host);
   U.empty = el('div.empty', { hidden: true });
+  U.viewer = el('article.viewer', { hidden: true });
   U.shareBtn = share ? null : el('button.btn.small', { type: 'button', text: 'Share', disabled: true, onclick: () => cur && shareDialog(cur.path, false) });
 
   const side = el('aside.side', {},
@@ -261,7 +329,8 @@ function buildShell() {
     el('label.search-wrap', {}, el('span.search-icon', { html: I.search }), U.search),
     S.canManage && el('div.side-actions', {},
       el('button.side-btn', { type: 'button', onclick: () => createNote('') }, el('span', { html: I.plus }), 'New page'),
-      el('button.side-btn', { type: 'button', onclick: () => createFolder('') }, el('span', { html: I.newFolder }), 'New folder')),
+      el('button.side-btn', { type: 'button', onclick: () => createFolder('') }, el('span', { html: I.newFolder }), 'New folder'),
+      el('button.side-btn', { type: 'button', title: 'Upload files (or drop them on a folder)', onclick: () => pickUpload('') }, el('span', { html: I.upload }), 'Upload')),
     el('div.side-scroll', {}, U.tree, U.results),
     !share && el('div.side-foot', {},
       el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.link }), 'Shared links'),
@@ -276,7 +345,7 @@ function buildShell() {
   const shareBar = share && el('div.sharebar', {}, el('span', { html: S.canEdit ? I.link : I.lock }),
     el('span', { text: 'Shared with you · ' }), el('strong', { text: S.canEdit ? 'Can edit' : 'View only' }));
 
-  U.main = el('main.main', {}, top, shareBar, U.banner, el('div.scroll', {}, U.page, U.empty));
+  U.main = el('main.main', {}, top, shareBar, U.banner, el('div.scroll', {}, U.page, U.viewer, U.empty));
   U.shell = el('div.shell' + (S.fileShare ? '.no-side' : '') + (S.canEdit ? '' : '.readonly'), {},
     !S.fileShare && side, el('div.scrim', { onclick: closeSide }), U.main);
   U.scroll = U.main.querySelector('.scroll');
@@ -300,7 +369,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink } });
+  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink }, files: FILES });
   U.title.readOnly = !S.canManage;
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
@@ -309,7 +378,7 @@ async function start() {
   const pend = S.pending; S.pending = null;
   const first = parseHash() || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
   const target = first && (S.nodes.has(first) || first === parseHash() || (pend && first === pend.path)) ? first : firstFile(S.tree);
-  if (target) await openNote(target, { replace: true });
+  if (target) await openPath(target, { replace: true });
   if (!cur) showEmpty();
   if (pend && cur && cur.path === pend.path && S.canEdit) {
     loading = true; try { editor.load(pend.content); } finally { loading = false; }
@@ -321,13 +390,15 @@ async function start() {
   }, 30000));
 }
 
+// First note in the tree (a single shared attachment counts too).
 function firstFile(nodes) {
-  for (const n of nodes) { if (!n.dir) return n.path; const f = firstFile(n.children || []); if (f) return f; }
+  for (const n of nodes) { if (isNote(n) || (S.rootFile && !n.dir)) return n.path; const f = firstFile(n.children || []); if (f) return f; }
   return null;
 }
 
 function showEmpty() {
-  U.page.hidden = true; U.empty.hidden = false;
+  U.page.hidden = true; U.viewer.hidden = true; U.empty.hidden = false;
+  if (U.viewer) U.viewer.replaceChildren();
   if (U.shareBtn) U.shareBtn.disabled = true;
   U.crumbs.replaceChildren(); setStatus('');
   const has = S.tree.length > 0;
@@ -340,7 +411,7 @@ function showEmpty() {
 
 // ---------- tree ----------
 async function loadTree() {
-  const t = await api('GET', '/api/tree');
+  const t = await api('GET', '/api/tree?all=1');
   S.tree = Array.isArray(t) ? t : [];
   S.nodes = new Map();
   const walk = ns => ns.forEach(n => { S.nodes.set(n.path, n); if (n.children) walk(n.children); });
@@ -357,12 +428,12 @@ function renderTree() {
   const out = [];
   const walk = (ns, depth) => ns.forEach(n => {
     const isOpen = n.dir && open.has(n.path);
-    const row = el('div.row' + (n.dir ? '.dir' : '') + (isOpen ? '.open' : ''), {
+    const row = el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (isOpen ? '.open' : ''), {
       'data-path': n.path, draggable: S.canManage ? 'true' : null, role: 'treeitem', tabindex: '0',
       'aria-expanded': n.dir ? String(isOpen) : null, title: n.path,
     },
     el('span.twisty', { html: n.dir ? I.chev : '' }),
-    el('span.ico', { html: n.dir ? I.folder : I.page }),
+    el('span.ico', { html: nodeIcon(n) }),
     el('span.name', { text: label(n.path, n.dir) }),
     (S.canManage || S.canShare) && el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
     row.style.setProperty('--depth', depth);
@@ -405,7 +476,7 @@ function bindTree() {
     if (!row || e.target.closest('input')) return;
     const n = S.nodes.get(row.dataset.path); if (!n) return;
     if (e.target.closest('.more')) { e.stopPropagation(); return itemMenu(n, e.target.closest('.more')); }
-    n.dir ? toggleDir(n.path) : openNote(n.path);
+    n.dir ? toggleDir(n.path) : openPath(n.path);
   });
   t.addEventListener('keydown', e => {
     const row = e.target.closest('.row[data-path]');
@@ -442,7 +513,9 @@ function bindTree() {
     e.dataTransfer.setData('text/plain', S.drag);
     row.classList.add('dragging');
   });
+  const osFiles = e => !S.drag && e.dataTransfer && [...e.dataTransfer.types].includes('Files');
   t.addEventListener('dragover', e => {
+    if (osFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; return mark(destFor(e)); }
     if (!S.drag) return;
     const dest = destFor(e);
     if (!canDrop(S.drag, dest)) return mark(null);
@@ -452,6 +525,7 @@ function bindTree() {
   t.addEventListener('drop', e => {
     const from = S.drag, dest = destFor(e);
     e.preventDefault(); mark(null);
+    if (!from && e.dataTransfer.files.length) return uploadFiles([...e.dataTransfer.files], dest);
     if (!canDrop(from, dest)) return;
     S.drag = null;
     move(from, join(dest, base(from))).then(ok => ok && dest && toggleDir(dest, true));
@@ -486,12 +560,15 @@ function renameInline(n) {
   const old = label(n.path, n.dir);
   const inp = el('input.rename', { type: 'text', value: old, 'aria-label': 'New name', spellcheck: 'false' });
   S.renaming = true; row.draggable = false;
-  name.replaceWith(inp); inp.focus(); inp.select();
+  name.replaceWith(inp); inp.focus();
+  // Files: select the name, not the extension.
+  const dot = isFile(n) ? old.lastIndexOf('.') : -1;
+  dot > 0 ? inp.setSelectionRange(0, dot) : inp.select();
   let done = false;
   const finish = async ok => {
     if (done) return; done = true; S.renaming = false;
     const v = cleanName(inp.value);
-    if (ok && v && v !== old) { if (!(await move(n.path, join(parentOf(n.path), n.dir ? v : v + '.md')))) renderTree(); }
+    if (ok && v && v !== old) { if (!(await move(n.path, join(parentOf(n.path), n.dir || isFile(n) ? v : v + '.md')))) renderTree(); }
     else renderTree();
   };
   inp.addEventListener('keydown', e => {
@@ -518,13 +595,14 @@ async function move(from, to) {
   // The server rewrote links to the moved item across the vault.
   const n = (r && r.updated_count) || 0;
   if (n) toast(`Updated links in ${n} page${n === 1 ? '' : 's'}`);
-  if (cur && r && Array.isArray(r.updated) && r.updated.includes(cur.path)) {
-    if (cur.dirty || saveP) { clearTimeout(saveTimer); cur.conflict = true; setStatus('Not saved', 'err'); banner('conflict'); }
-    else await reloadNote();
-  }
   const s = openSet(), ns = new Set([...s].map(p => remap(p, from, to)));
   saveOpen(ns);
   try { await loadTree(); } catch (e) { toastErr(e); }
+  if (cur && !cur.file && r && Array.isArray(r.updated) && r.updated.includes(cur.path)) {
+    if (cur.dirty || saveP) { clearTimeout(saveTimer); cur.conflict = true; setStatus('Not saved', 'err'); banner('conflict'); }
+    else await reloadNote();
+  } else await refsChanged();
+  if (cur && cur.file && inside(cur.path, to)) renderViewer();
   return true;
 }
 
@@ -538,12 +616,12 @@ async function del(n) {
   if (affected && cur && inside(cur.path, n.path)) closeNote();
   toast(`Moved “${what}” to the trash`);
   try { await loadTree(); } catch {}
-  if (!cur) showEmpty();
+  if (!cur) showEmpty(); else await refsChanged();
 }
 
 function closeNote() {
   clearTimeout(saveTimer);
-  cur = null;
+  cur = null; openSeq++;
   hideBanner();
   history.replaceState(null, '', location.pathname + location.search);
   showEmpty(); markActive();
@@ -570,7 +648,8 @@ function itemMenu(n, anchor) {
   if (pop && pop.anchor === anchor) return closePop();
   closePop();
   const items = [];
-  if (n.dir && S.canManage) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], null);
+  if (n.dir && S.canManage) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
+  if (isFile(n)) items.push(['Download', () => download(n.path)]);
   if (S.canManage) items.push(['Rename', () => renameInline(n)]);
   if (S.canShare) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
   if (S.canManage) items.push(null, ['Move to trash', () => del(n), 'danger']);
@@ -657,7 +736,7 @@ function linkRow(s, refresh, withPath) {
   });
   const expired = s.expires_at && s.expires_at * 1000 < Date.now();
   return el('div.link' + (expired ? '.expired' : ''), {},
-    withPath && el('div.link-path', {}, el('span.ico', { html: s.is_dir ? I.folder : I.page }), el('span', { text: s.path === '' ? 'All notes' : s.is_dir ? s.path : stem(s.path) })),
+    withPath && el('div.link-path', {}, el('span.ico', { html: nodeIcon({ path: s.path, dir: s.is_dir }) }), el('span', { text: s.path === '' ? 'All notes' : s.is_dir ? s.path : stem(s.path) })),
     el('div.link-meta', {},
       el('span.badge' + (s.perm === 'edit' ? '.edit' : ''), { text: s.perm === 'edit' ? 'Can edit' : 'Can view' }),
       el('span', { text: expiryText(s) }),
@@ -666,15 +745,17 @@ function linkRow(s, refresh, withPath) {
 }
 
 function shareDialog(path, isDir) {
+  const what = isDir ? 'folder' : isNotePath(path) ? 'page' : 'file';
   const list = el('div.links', {}, el('p.muted', { text: 'Loading…' }));
-  const perm = el('select', { 'aria-label': 'Permission' }, el('option', { value: 'read', text: 'Can view' }), el('option', { value: 'edit', text: 'Can edit' }));
+  // Attachments are view-only: there's nothing to edit in a shared file.
+  const perm = el('select', { 'aria-label': 'Permission', disabled: what === 'file' }, el('option', { value: 'read', text: 'Can view' }), what !== 'file' && el('option', { value: 'edit', text: 'Can edit' }));
   const exp = el('select', { 'aria-label': 'Expiry' }, [['0', 'Never expires'], ['1', 'Expires in 1 day'], ['7', 'Expires in 7 days'], ['30', 'Expires in 30 days']].map(([v, t]) => el('option', { value: v, text: t })));
   const pw = el('input', { type: 'password', placeholder: 'Password (optional)', autocomplete: 'new-password', 'aria-label': 'Link password (optional)' });
   const btn = el('button.btn.primary', { type: 'submit', text: 'Create link' });
   const refresh = async () => {
     try {
       const all = (await api('GET', '/api/shares')).filter(s => s.path === path).sort((a, b) => b.created_at - a.created_at);
-      list.replaceChildren(...(all.length ? all.map(s => linkRow(s, refresh)) : [el('p.muted', { text: 'No links yet. Anyone with a link can open this ' + (isDir ? 'folder' : 'page') + ' without an account.' })]));
+      list.replaceChildren(...(all.length ? all.map(s => linkRow(s, refresh)) : [el('p.muted', { text: 'No links yet. Anyone with a link can open this ' + what + ' without an account.' })]));
       return all;
     } catch (e) { list.replaceChildren(el('p.err', { text: e.message })); return []; }
   };
@@ -701,7 +782,7 @@ function sharedLinks() {
   const refresh = async () => {
     try {
       const all = (await api('GET', '/api/shares')).sort((a, b) => b.created_at - a.created_at);
-      list.replaceChildren(...(all.length ? all.map(s => linkRow(s, refresh, true)) : [el('p.muted', { text: 'You haven’t shared anything. Use a page’s ⋯ menu or the Share button to create a link.' })]));
+      list.replaceChildren(...(all.length ? all.map(s => linkRow(s, refresh, true)) : [el('p.muted', { text: 'You haven’t shared anything. Use the ⋯ menu in the sidebar or the Share button to create a link.' })]));
     } catch (e) { list.replaceChildren(el('p.err', { text: e.message })); }
   };
   const d = modal('Shared links', list,
@@ -742,13 +823,15 @@ function followLink(href) {
   if (!href || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return false;
   if (href.startsWith('#')) return true;
   const p = resolveHref(cur ? cur.path : '', href), n = p && (S.nodes.get(p) || S.nodes.get(p + '.md'));
-  if (n && !n.dir && /\.md$/i.test(n.path)) setHash(n.path);
-  else toast('That page doesn’t exist anymore.', 'err');
+  if (n && !n.dir) setHash(n.path); // a note, or an attachment for the viewer
+  else { const e = S.refs.byRaw.get(href.replace(/[?#].*$/s, '')); e && e.path ? openAttachment(e.path) : toast('That page doesn’t exist anymore.', 'err'); }
   return true;
 }
 function followWiki(target) {
-  const p = resolveWikilink(target, [...S.nodes.values()].filter(n => !n.dir && /\.md$/i.test(n.path)).map(n => n.path));
-  if (p) setHash(p); else toast('That page doesn’t exist anymore.', 'err');
+  const all = [...S.nodes.values()].filter(n => !n.dir).map(n => n.path);
+  const p = resolveWikilink(target, all.filter(isNotePath)) || resolveAnyWikilink(target, all);
+  const e = !p && S.refs.byRaw.get(cleanRaw(target, 'wiki'));
+  if (p) setHash(p); else if (e && e.path) openAttachment(e.path); else toast('That page doesn’t exist anymore.', 'err');
   return true;
 }
 function parseHash() {
@@ -769,7 +852,10 @@ async function openNote(path, opt = {}) {
   if (seq !== openSeq) return;
   if (cur && cur.dirty && !confirm('Your latest changes couldn’t be saved. Discard them and open another page?')) { setHash(cur.path, true); return; }
   let r;
-  try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); }
+  // Embeds resolve from /api/refs, so fetch them alongside the note and fill
+  // the cache before editor.load().
+  const refsP = fetchRefs(path);
+  try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); await refsP; }
   catch (e) {
     if (seq !== openSeq) return;
     if (e.status === 404 || e.status === 400) { toast('That page doesn’t exist anymore.', 'err'); cur ? setHash(cur.path, true) : closeNote(); }
@@ -779,7 +865,7 @@ async function openNote(path, opt = {}) {
   if (seq !== openSeq || !editor) return;
   clearTimeout(saveTimer);
   cur = { path, version: r.version, dirty: false, seq: 0, conflict: false, force: false, saved: '' };
-  U.page.hidden = false; U.empty.hidden = true;
+  U.page.hidden = false; U.empty.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren();
   loading = true;
   try { editor.load(r.content); cur.saved = editor.markdown(); } finally { loading = false; }
   updateHeader(); hideBanner(); setStatus('');
@@ -790,16 +876,20 @@ async function openNote(path, opt = {}) {
 
 function updateHeader() {
   if (!cur) return;
-  const t = stem(base(cur.path));
-  if (document.activeElement !== U.title) U.title.value = t;
-  document.title = t + ' · ' + (S.token ? S.info.name : 'Burrow');
+  const t = cur.file ? base(cur.path) : stem(base(cur.path));
+  if (!cur.file && document.activeElement !== U.title) U.title.value = t;
+  document.title = S.fileShare && (S.rootFile || !cur.file) ? t : t + ' · ' + (S.token ? S.info.name : 'Burrow');
   if (U.shareBtn) U.shareBtn.disabled = false;
   const parts = cur.path.split('/');
   const crumbs = [];
   if (S.token && !S.fileShare) crumbs.push(S.info.name);
-  parts.slice(0, -1).forEach(p => crumbs.push(p));
+  // A page share reaches its files only through the page: lead back to it.
+  if (S.fileShare && cur.file && !S.rootFile && S.tree[0]) crumbs.push({ text: stem(base(S.tree[0].path)), go: S.tree[0].path });
+  else parts.slice(0, -1).forEach(p => crumbs.push(p));
   crumbs.push(t);
-  U.crumbs.replaceChildren(...crumbs.flatMap((c, i) => [...(i ? [el('span.sep', { text: '/' })] : []), el('span.crumb' + (i === crumbs.length - 1 ? '.last' : ''), { text: c })]));
+  U.crumbs.replaceChildren(...crumbs.flatMap((c, i) => [...(i ? [el('span.sep', { text: '/' })] : []),
+    typeof c === 'object' ? el('a.crumb.back', { href: '#/' + encPath(c.go), text: c.text })
+      : el('span.crumb' + (i === crumbs.length - 1 ? '.last' : ''), { text: c })]));
   markActive();
 }
 
@@ -834,6 +924,7 @@ async function doSave() {
   try {
     const r = await api('PUT', '/api/note', { path: c.path, content, version: c.force ? null : c.version });
     c.version = r.version; c.force = false; c.saved = content;
+    if (c === cur) refsAfterSave(c);
     if (c.seq === seq) { c.dirty = false; if (c === cur) setStatus('Saved'); }
     else { clearTimeout(saveTimer); saveTimer = setTimeout(save, 700); }
   } catch (e) {
@@ -845,6 +936,15 @@ async function doSave() {
   }
 }
 
+// New embeds get their URLs (a page share's only way to files) once saved.
+let refsSaveSeq = 0;
+async function refsAfterSave(c) {
+  const seq = ++refsSaveSeq, before = refsKey();
+  await fetchRefs(c.path);
+  if (seq !== refsSaveSeq || c !== cur || refsKey() === before || !editor) return;
+  for (const m of ['refreshEmbeds', 'renderEmbeds', 'rerenderEmbeds']) if (typeof editor[m] === 'function') { editor[m](); break; }
+}
+
 async function flush() {
   clearTimeout(saveTimer);
   if (saveP) await saveP.catch(() => {});
@@ -854,7 +954,7 @@ async function flush() {
 async function reloadNote() {
   const c = cur; if (!c) return;
   let r;
-  try { r = await api('GET', '/api/note?path=' + encodeURIComponent(c.path)); }
+  try { [r] = await Promise.all([api('GET', '/api/note?path=' + encodeURIComponent(c.path)), fetchRefs(c.path)]); }
   catch (e) { if (e.status === 404) { toast('This page was deleted elsewhere.', 'err'); closeNote(); loadTree().catch(() => {}); } else toastErr(e); return; }
   if (c !== cur) return;
   const top = U.scroll.scrollTop;
@@ -882,7 +982,7 @@ function hideBanner() { if (U.banner) U.banner.hidden = true; }
 const editorFocused = () => U.page && U.page.contains(document.activeElement);
 
 async function poll() {
-  if (document.visibilityState !== 'visible' || !cur || cur.dirty || cur.conflict || saveP || S.moving) return;
+  if (document.visibilityState !== 'visible' || !cur || cur.file || cur.dirty || cur.conflict || saveP || S.moving) return;
   const c = cur;
   try {
     const r = await api('GET', '/api/note/version?path=' + encodeURIComponent(c.path));
@@ -890,6 +990,292 @@ async function poll() {
     editorFocused() ? banner('update') : reloadNote();
   } catch (e) { if (e.status === 404 && c === cur && !c.dirty) banner('deleted'); }
 }
+
+// ---------- attachments: refs + files provider ----------
+// /api/refs answers how the open page's embeds resolve (with share-aware URLs).
+// Until it exists, or for links typed after load, resolve from the ?all=1 tree.
+function setRefs(path, list) {
+  const byRaw = new Map();
+  for (const e of list) {
+    if (!e || e.raw == null) continue;
+    let d; try { d = decodeURIComponent(e.raw); } catch { d = e.raw; }
+    // Keyed by the link form too (`target`: wiki|href): the same text can resolve differently.
+    for (const k of [e.raw, d, ...(e.target ? [e.target + ':' + e.raw, e.target + ':' + d] : [])]) if (!byRaw.has(k)) byRaw.set(k, e);
+  }
+  S.refs = { path, list, byRaw };
+}
+async function fetchRefs(path) {
+  if (S.refsApi === false) return setRefs(path, []);
+  try {
+    const list = await api('GET', '/api/refs?path=' + encodeURIComponent(path));
+    S.refsApi = true;
+    setRefs(path, Array.isArray(list) ? list : []);
+  } catch (e) {
+    // Not deployed yet (404 without a JSON error) → stop asking; anything else: keep trying.
+    if (e.status === 404 && e.message !== 'not found' && S.refsApi !== true) S.refsApi = false;
+    setRefs(path, []);
+  }
+}
+const refsKey = () => JSON.stringify(S.refs.list.map(e => [e.raw, e.kind, e.path, e.url]));
+// The open page's embeds may point at something that moved or went away.
+async function refsChanged() {
+  if (!cur || cur.file || !editor) return;
+  const before = refsKey();
+  await fetchRefs(cur.path);
+  if (refsKey() === before || !cur || cur.dirty || saveP || cur.conflict) return;
+  await reloadNote();
+}
+function treeFile(path) {
+  const n = S.nodes.get(path);
+  if (!n || n.dir) return null;
+  const note = isNotePath(path);
+  return { url: note ? '#/' + encPath(path) : fileUrl(path), name: base(path), mime: n.mime || (note ? 'text/markdown' : null), path, kind: note ? 'note' : 'file', size: n.size };
+}
+function resolveFromTree(raw, kind) {
+  if (!raw || S.fileShare) return null; // a page share sees no tree beyond its page
+  if (kind === 'href') {
+    let p = resolveHref(cur ? cur.path : '', raw);
+    if (p && !S.nodes.has(p) && S.nodes.has(p + '.md')) p += '.md';
+    return p ? treeFile(p) : null;
+  }
+  const paths = [];
+  for (const n of S.nodes.values()) if (!n.dir) paths.push(n.path);
+  const p = resolveAnyWikilink(raw, paths);
+  return p ? treeFile(p) : null;
+}
+const cleanRaw = (raw, kind) => kind === 'href' ? String(raw).replace(/[?#].*$/s, '') : String(raw).split('|')[0].split('#')[0].trim();
+// Obsidian writes the bare name when it's unique, the vault path otherwise.
+function wikiTarget(path) {
+  const name = base(path), low = name.toLowerCase();
+  let n = 0;
+  for (const x of S.nodes.values()) if (!x.dir && base(x.path).toLowerCase() === low) n++;
+  return n > 1 ? path : name;
+}
+
+const FILES = {
+  resolve(raw, kind) {
+    const r = cleanRaw(raw, kind);
+    const m = S.refs.byRaw, k = kind === 'href' ? 'href:' : 'wiki:';
+    const e = S.refs.path && cur && S.refs.path === cur.path ? m.get(k + r) || m.get(k + raw) || m.get(r) || m.get(String(raw)) : null;
+    if (e && e.kind === 'note' && e.path != null) {
+      const p = isNotePath(e.path) ? e.path : e.path + '.md';
+      return { url: '#/' + encPath(p), name: e.name || stem(base(p)), mime: 'text/markdown', path: p, kind: 'note' };
+    }
+    if (e && e.kind === 'file') {
+      // No URL: outside what this visitor may see. That's the real target, so it's missing.
+      if (!e.url) return null;
+      const n = e.path ? S.nodes.get(e.path) : null;
+      // A page share has no paths for its files; its raw target stands in (files.open takes it).
+      return { url: e.url, name: e.name || base(e.path || r), mime: e.mime || (n && n.mime) || null, path: e.path ?? e.raw, kind: 'file', size: e.size ?? (n ? n.size : undefined) };
+    }
+    // Typed after load, uploaded since, or not on this page's refs yet.
+    return resolveFromTree(r, kind);
+  },
+  async upload(file) {
+    if (!FILES.canUpload) { const e = new Error('You can’t add files here.'); e.status = 403; throw e; }
+    const dir = parentOf(cur.path);
+    const r = await uploadRaw(file, dir, null);
+    try { await loadTree(); } catch {}
+    return { raw: wikiTarget(r.path), name: r.name, mime: r.mime, path: r.path, size: r.size };
+  },
+  // Called as open(r.path ?? r.url, r) with the resolved embed.
+  open(p, r) {
+    if (r && r.kind === 'note' && r.path) return setHash(r.path);
+    if (p && /^(\/api\/|[a-z][a-z0-9+.-]*:)/i.test(p)) {
+      const e = S.refs.list.find(x => x && x.url === p);
+      return e ? openAttachment(e.path ?? e.raw) : window.open(p, '_blank', 'noopener');
+    }
+    openAttachment(p);
+  },
+  get canUpload() { return !!(S.started && S.canManage && cur && !cur.file); },
+  refresh() { return cur && !cur.file ? fetchRefs(cur.path) : Promise.resolve(); },
+};
+
+function openAttachment(path) {
+  if (!path) return;
+  if (S.nodes.has(path) || refByPath(path)) return setHash(path);
+  const e = S.refs.byRaw.get(path); // a raw target, as written
+  if (e && e.path) setHash(e.path);
+  else if (e && e.url) window.open(e.url, '_blank', 'noopener');
+}
+const refByPath = p => S.refs.list.find(e => e && e.kind === 'file' && e.url && (e.path === p || (e.path == null && e.raw === p)));
+
+// ---------- open by path: notes go to the editor, everything else to the viewer ----------
+async function openPath(path, opt = {}) {
+  if (!S.started) return;
+  if (isNotePath(path) && !(S.rootFile && S.tree[0] && S.tree[0].path === path)) return openNote(path, opt);
+  // A page share's attachments are only known through its page's refs.
+  if (S.fileShare && !S.rootFile && !refByPath(path) && S.tree[0]) await fetchRefs(S.tree[0].path);
+  return openFile(path, opt);
+}
+
+async function openFile(path, opt = {}) {
+  if (cur && cur.path === path && !opt.force) { closeSide(); return; }
+  const seq = ++openSeq;
+  await flush();
+  if (seq !== openSeq) return;
+  if (cur && cur.dirty && !confirm('Your latest changes couldn’t be saved. Discard them and open another page?')) { setHash(cur.path, true); return; }
+  const n = S.nodes.get(path), ref = refByPath(path);
+  if ((!n || n.dir) && !ref) {
+    toast('That file doesn’t exist anymore.', 'err');
+    cur ? setHash(cur.path, true) : closeNote();
+    return;
+  }
+  clearTimeout(saveTimer);
+  cur = { path, file: true, dirty: false, conflict: false };
+  U.page.hidden = true; U.empty.hidden = true; U.viewer.hidden = false;
+  hideBanner(); setStatus('');
+  renderViewer();
+  updateHeader();
+  setHash(path, opt.replace); lsSet('last', path);
+  expandTo(path); markActive(); closeSide();
+  U.scroll.scrollTop = 0;
+}
+
+function fileInfo(path) {
+  const n = S.nodes.get(path), ref = refByPath(path);
+  const name = (ref && ref.name) || base(path);
+  return { path, name, url: ref && ref.url ? ref.url : fileUrl(path), mime: (n && n.mime) || (ref && ref.mime) || null, size: n ? n.size : ref && ref.size != null ? ref.size : null };
+}
+
+function download(path) {
+  const f = fileInfo(path);
+  const a = el('a', { href: f.url, download: f.name, hidden: true });
+  document.body.append(a); a.click(); a.remove();
+}
+
+const MAX_PREVIEW = 1024 * 1024;
+function renderViewer() {
+  if (!cur || !cur.file) return;
+  const f = fileInfo(cur.path), kind = fileKind(f.name, f.mime);
+  const meta = [typeLabel(f.name), fmtSize(f.size)].filter(Boolean).join(' · ');
+  const dl = el('a.btn.small', { href: f.url, download: f.name }, el('span', { html: I.download }), 'Download');
+  const head = el('header.fv-head', {},
+    el('span.fv-ico', { html: I[KIND_ICON[kind]] }),
+    el('div.fv-titles', {}, el('h1.fv-name', { text: f.name, title: f.name }), el('p.fv-meta', { text: meta })),
+    kind !== 'file' && kind !== 'epub' && dl);
+  let body;
+  if (kind === 'image') {
+    const img = el('img', { src: f.url, alt: f.name, decoding: 'async' });
+    body = el('div.fv-img', { title: 'Click to zoom' }, img);
+    const fit = () => body.classList.toggle('can-zoom', img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1 || body.classList.contains('zoomed'));
+    img.addEventListener('load', fit);
+    img.addEventListener('error', () => body.replaceWith(fileCard(f, 'This image couldn’t be loaded.')));
+    img.addEventListener('click', () => { if (!body.classList.contains('can-zoom')) return; body.classList.toggle('zoomed'); body.title = body.classList.contains('zoomed') ? 'Click to fit' : 'Click to zoom'; });
+  } else if (kind === 'pdf') {
+    body = el('iframe.fv-pdf', { src: f.url, title: f.name });
+  } else if (kind === 'audio') {
+    body = el('div.fv-media', {}, el('audio', { src: f.url, controls: true, preload: 'metadata' }));
+  } else if (kind === 'video') {
+    body = el('div.fv-media', {}, el('video', { src: f.url, controls: true, preload: 'metadata', playsinline: true }));
+  } else if (kind === 'text' || kind === 'base') {
+    if (f.size != null && f.size > MAX_PREVIEW) body = fileCard(f, 'This file is too large to preview.');
+    else {
+      const pre = el('pre.fv-text', { 'aria-busy': 'true' }, el('span.muted', { text: 'Loading…' }));
+      body = pre;
+      const want = cur;
+      fetch(f.url, { credentials: 'same-origin' }).then(async r => {
+        if (!r.ok) throw new Error(r.status === 404 ? 'This file doesn’t exist anymore.' : 'Couldn’t load this file.');
+        const t = await r.text();
+        if (cur !== want) return;
+        pre.removeAttribute('aria-busy');
+        pre.textContent = t.length > MAX_PREVIEW ? t.slice(0, MAX_PREVIEW) + '\n…' : t;
+        if (!t) pre.replaceChildren(el('span.muted', { text: 'This file is empty.' }));
+      }).catch(e => { if (cur === want) pre.replaceWith(fileCard(f, e.message)); });
+    }
+  } else {
+    body = fileCard(f, kind === 'epub' ? 'EPUB books open in a reader app. Download it to read.' : 'This file can’t be previewed here.');
+  }
+  U.viewer.className = 'viewer kind-' + kind;
+  fill(U.viewer, head, body);
+}
+function fileCard(f, msg) {
+  return el('div.fv-card', {},
+    el('span.fv-card-ico', { html: I[KIND_ICON[fileKind(f.name, f.mime)]] }),
+    el('p.fv-card-name', { text: f.name }),
+    el('p.muted', { text: msg }),
+    el('a.btn.primary', { href: f.url, download: f.name }, el('span', { html: I.download }), 'Download' + (f.size != null ? ' · ' + fmtSize(f.size) : '')));
+}
+
+// ---------- uploads ----------
+function uploadRaw(file, dir, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/upload?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name || 'file'));
+    x.setRequestHeader('X-Requested-With', 'burrow');
+    if (S.token) x.setRequestHeader('X-Burrow-Share', S.token);
+    const t = file.type && !/^(multipart\/|application\/x-www-form-urlencoded)/i.test(file.type) ? file.type : 'application/octet-stream';
+    x.setRequestHeader('Content-Type', t);
+    if (onProgress) x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    const fail = (status, msg) => { const e = new Error(msg); e.status = status; reject(e); };
+    x.onload = () => {
+      let d = null; try { d = JSON.parse(x.responseText); } catch {}
+      if (x.status >= 200 && x.status < 300 && d && d.path) return resolve(d);
+      if (x.status === 401 && S.started) authLost();
+      if (x.status === 413) return fail(413, `“${file.name}” is larger than the upload limit.`);
+      if (x.status === 403) return fail(403, 'You don’t have permission to add files here.');
+      fail(x.status, (d && d.error) ? `Couldn’t upload “${file.name}”: ${d.error}` : `Couldn’t upload “${file.name}”.`);
+    };
+    x.onerror = () => fail(0, `Couldn’t upload “${file.name}”: the server didn’t respond.`);
+    x.send(file);
+  });
+}
+
+function progressToast() {
+  const txt = el('span.toast-text'), bar = el('span.toast-bar', {}, el('span'));
+  const t = el('div.toast.progress', { role: 'status' }, txt, bar);
+  U.toasts.append(t);
+  return {
+    set(msg, frac) { txt.textContent = msg; bar.firstChild.style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%'; },
+    done() { t.remove(); },
+  };
+}
+
+let picker = null;
+function pickUpload(dir) {
+  if (!S.canManage) return;
+  if (picker) picker.remove();
+  picker = el('input', { type: 'file', multiple: true, hidden: true, onchange: () => { const fs = [...picker.files]; picker.remove(); picker = null; if (fs.length) uploadFiles(fs, dir); } });
+  document.body.append(picker);
+  picker.click();
+}
+
+async function uploadFiles(files, dir) {
+  if (!S.canManage || !files.length) return;
+  const p = progressToast(), done = [], total = files.reduce((a, f) => a + (f.size || 0), 0) || 1;
+  let sent = 0;
+  for (const [i, f] of files.entries()) {
+    const label = files.length > 1 ? `Uploading ${i + 1} of ${files.length} · ${f.name}` : `Uploading “${f.name}”`;
+    p.set(label, sent / total);
+    try {
+      done.push(await uploadRaw(f, dir, frac => p.set(label + ' · ' + Math.round(frac * 100) + '%', (sent + frac * f.size) / total)));
+    } catch (e) {
+      if (e.status !== 401) toast(e.message, 'err');
+      if (e.status === 401 || e.status === 403) break;
+    }
+    sent += f.size || 0;
+  }
+  p.done();
+  if (!done.length) return;
+  if (dir) toggleDir(dir, true);
+  try { await loadTree(); } catch (e) { toastErr(e); }
+  const where = dir ? ` to “${base(dir)}”` : '';
+  toast(done.length === 1 ? `Uploaded “${done[0].name}”${where}` : `Uploaded ${done.length} files${where}`);
+  const r = done.length === 1 && rowFor(done[0].path);
+  if (r) r.scrollIntoView({ block: 'nearest' });
+  await refsChanged();
+}
+// Files dropped outside the tree or the editor would make the browser navigate away.
+window.addEventListener('dragover', e => {
+  if (e.defaultPrevented || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  if (e.target.closest && e.target.closest('[contenteditable], .editor-host')) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = 'none';
+});
+window.addEventListener('drop', e => {
+  if (e.defaultPrevented || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  if (e.target.closest && e.target.closest('[contenteditable], .editor-host')) return;
+  e.preventDefault();
+});
 
 // ---------- title ----------
 let titleP = null;
@@ -935,7 +1321,7 @@ window.addEventListener('keydown', e => {
   if (!S.started) return;
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
     e.preventDefault();
-    if (cur && cur.dirty && !cur.conflict) flush(); else if (cur && !cur.conflict && S.canEdit) setStatus('Saved');
+    if (cur && cur.dirty && !cur.conflict) flush(); else if (cur && !cur.file && !cur.conflict && S.canEdit) setStatus('Saved');
   } else if (e.key === 'Escape' && pop) closePop();
 });
 window.addEventListener('beforeunload', e => {
@@ -943,7 +1329,7 @@ window.addEventListener('beforeunload', e => {
 });
 window.addEventListener('hashchange', () => {
   const p = parseHash();
-  if (S.started && p && (!cur || p !== cur.path)) openNote(p, { replace: true });
+  if (S.started && p && (!cur || p !== cur.path)) openPath(p, { replace: true });
 });
 document.addEventListener('visibilitychange', () => {
   if (!S.started) return;

@@ -830,8 +830,17 @@ function link(s, i, img) {
   // an unsafe link is shown as the text it is written as
   const literal = { html: escapeHtml((img ? '!' : '') + s.slice(i, end)), end }
   if (img) {
-    const src = sanitizeHref(href, true), alt = unesc(text)
-    return src ? { html: `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" data-md="${escapeHtml('!' + s.slice(i, end))}" data-md-src="${escapeHtml(src)}" data-md-alt="${escapeHtml(alt)}">`, end } : literal
+    const src = sanitizeHref(href, true)
+    if (!src) return literal
+    // Obsidian sizes: ![alt|300](x.png), ![alt|300x200](x.png)
+    const raw = '!' + s.slice(i, end), sz = embedSize(unesc(text)), alt = sz ? sz.rest : unesc(text)
+    // a relative file is an attachment: resolved by the editor like ![[x]]
+    if (!/^([a-z][a-z0-9+.-]*:|[/#?])/i.test(src)) {
+      const t = src.replace(/[?#][\s\S]*$/, '') || src
+      return { html: embedSpan(raw, t, 'href', { alt, w: sz?.w, h: sz?.h, sub: /#(.*)$/s.exec(src)?.[1] }, alt || t), end }
+    }
+    const wh = sz ? ` width="${sz.w}"` + (sz.h ? ` height="${sz.h}"` : '') : ''
+    return { html: `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}"${wh} data-md="${escapeHtml(raw)}" data-md-src="${escapeHtml(src)}" data-md-alt="${escapeHtml(alt)}">`, end }
   }
   const h = sanitizeHref(href)
   if (!h) return literal
@@ -851,11 +860,31 @@ function wiki(s, i, embed) {
   if (!inner.trim() || /[[\]\n]/.test(inner)) return null
   const raw = (embed ? '!' : '') + s.slice(i, e + 2), w = wikiParts(inner)
   if (embed) {
-    const t = w.tgt.trim() || inner
-    return { html: `<span class="md-embed" contenteditable="false" data-md-raw="${escapeHtml(raw)}" data-t="${escapeHtml(t)}">${escapeHtml(t)}</span>`, end: e + 2 }
+    const t = w.page || w.tgt.trim() || inner, sz = embedSize(w.alias)
+    return { html: embedSpan(raw, t, 'wiki', { alt: sz ? sz.rest : w.alias.trim(), w: sz?.w, h: sz?.h, sub: w.heading }, t), end: e + 2 }
   }
   const hd = w.heading != null ? ` data-heading="${escapeHtml(w.heading)}"` : ''
   return { html: `<a class="md-wl" data-wikilink="${escapeHtml(w.page)}"${hd} data-md="${escapeHtml(raw)}">${escapeHtml(w.display)}</a>`, end: e + 2 }
+}
+// "300", "300x200" or "alt|300" -> {w, h, rest}; null when no size is given
+function embedSize(a) {
+  const m = /^([\s\S]*?)(?:^|\|)[ \t]*(\d{1,5})(?:x(\d{1,5}))?[ \t]*$/.exec(String(a ?? ''))
+  return m && +m[2] > 0 ? { rest: m[1].trim(), w: +m[2], h: m[3] ? +m[3] : null } : null
+}
+// An embed (![[x]] or ![a](relative)): one atom that keeps its markdown in data-md-raw.
+// The editor resolves data-t (kind data-embed: wiki | href) and renders the file inside.
+function embedSpan(raw, t, kind, o, label) {
+  const at = (k, v) => v == null || v === '' ? '' : ` ${k}="${escapeHtml(v)}"`
+  return `<span class="md-embed" contenteditable="false" data-md-raw="${escapeHtml(raw)}" data-t="${escapeHtml(t)}" data-embed="${kind}"` +
+    `${at('data-alt', o.alt)}${at('data-w', o.w)}${at('data-h', o.h)}${at('data-sub', o.sub)}>${escapeHtml(label)}</span>`
+}
+/** the parts of an embed's markdown: {raw: target, kind: 'wiki'|'href', alt, w, h, sub} or null */
+export function embedInfo(md) {
+  const m = /data-md-raw="([^"]*)" data-t="([^"]*)" data-embed="(\w+)"((?:\s+[\w-]+="[^"]*")*)>/.exec(inlineToHtml(String(md ?? '')))
+  if (!m) return null
+  const a = {}
+  for (const x of m[4].matchAll(/([\w-]+)="([^"]*)"/g)) a[x[1]] = unHtml(x[2])
+  return { raw: unHtml(m[2]), kind: m[3], alt: a['data-alt'] ?? '', w: a['data-w'] ? +a['data-w'] : null, h: a['data-h'] ? +a['data-h'] : null, sub: a['data-sub'] ?? null }
 }
 /** inline markdown of a wikilink */
 export function wikilinkMd(target, alias) {
@@ -995,6 +1024,9 @@ function collect(node, m, out) {
     } else if (at('data-wikilink') != null) {
       const t = textOf(c)
       if (t) out.push({ raw: wikiOut(md, at('data-wikilink'), at('data-heading'), t), m })
+    } else if (at('data-embed') != null && at('data-md-raw') != null) {
+      // a rendered embed is atomic: whatever it shows, it is the markdown it came from
+      out.push({ raw: at('data-md-raw'), m })
     } else if (at('data-md-raw') != null) {
       const t = textOf(c)
       if (t === at('data-t')) out.push({ raw: at('data-md-raw'), m }); else if (t) out.push({ t, m })

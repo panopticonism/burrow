@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, runsToInline, sanitizeHref, escapeInline, mk,
-  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmInner, fmWithInner, wikilinkMd } from '../web/md.js'
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmInner, fmWithInner, wikilinkMd, embedInfo } from '../web/md.js'
 
 const strip = bs => bs.map(({ id, src, ...b }) => b)
 // the blocks as if every one had been edited (no source to keep)
@@ -672,7 +672,7 @@ test('wikilinks and embeds render and survive the DOM exactly', () => {
   assert.ok(html.includes('<a class="md-wl" data-wikilink="Page" data-md="[[Page]]">Page</a>'))
   assert.ok(html.includes('data-wikilink="Page" data-md="[[Page|alias]]">alias</a>'))
   assert.ok(html.includes('data-wikilink="Page" data-heading="Heading"'))
-  assert.ok(html.includes('<span class="md-embed" contenteditable="false" data-md-raw="![[pic.png|200]]" data-t="pic.png">pic.png</span>'))
+  assert.ok(html.includes('<span class="md-embed" contenteditable="false" data-md-raw="![[pic.png|200]]" data-t="pic.png" data-embed="wiki" data-w="200">pic.png</span>'))
   assert.equal(viaDom(md), md)
   assert.equal(inlineToText('[[Page|alias]]'), 'alias')
   // an edited link text becomes the alias; brackets are never escaped
@@ -705,4 +705,50 @@ test('callouts typed as [!TIP]- and [!tip]+ Title round-trip', () => {
   assert.deepEqual(co('> [!TIP]- \n').map(x => [x.kindRaw, x.fold, x.title]), [['TIP', '-', '']])
   assert.deepEqual(co('> [!tip]+ Title\n').map(x => [x.kind, x.kindRaw, x.fold, x.title]), [['tip', 'tip', '+', 'Title']])
   assert.equal(serialize([mk('callout', 'b', 0, { kind: 'tip', kindRaw: 'tip', fold: '+', title: 'Title' })]), '> [!tip]+ Title\n> b\n')
+})
+
+test('embeds: targets, sizes and kinds are parsed into rendering hints', () => {
+  const I = md => { const x = embedInfo(md); return x && [x.raw, x.kind, x.alt, x.w, x.h, x.sub] }
+  assert.deepEqual(I('![[pic.png]]'), ['pic.png', 'wiki', '', null, null, null])
+  assert.deepEqual(I('![[pic.png|300]]'), ['pic.png', 'wiki', '', 300, null, null])
+  assert.deepEqual(I('![[pic.png| 300x200 ]]'), ['pic.png', 'wiki', '', 300, 200, null])
+  assert.deepEqual(I('![[pic.png|A cat|240]]'), ['pic.png', 'wiki', 'A cat', 240, null, null])
+  assert.deepEqual(I('![[pic.png|A cat]]'), ['pic.png', 'wiki', 'A cat', null, null, null])
+  assert.deepEqual(I('![[sub/Doc.pdf#page=3]]'), ['sub/Doc.pdf', 'wiki', '', null, null, 'page=3'])
+  assert.deepEqual(I('![[Other note]]'), ['Other note', 'wiki', '', null, null, null])
+  assert.deepEqual(I('![[Projects.base]]'), ['Projects.base', 'wiki', '', null, null, null])
+  // relative markdown images are attachments too (raw: the destination, escapes removed, still %-encoded)
+  assert.deepEqual(I('![a cat](img/cat%201.png)'), ['img/cat%201.png', 'href', 'a cat', null, null, null])
+  assert.deepEqual(I('![a cat|300](<img/cat 1.png>)'), ['img/cat 1.png', 'href', 'a cat', 300, null, null])
+  assert.deepEqual(I('![](a\\_b.pdf#page=2 "t")'), ['a_b.pdf', 'href', '', null, null, 'page=2'])
+  // external and absolute images stay plain <img>, with the width honoured
+  assert.equal(I('![x](https://a.example/b.png)'), null)
+  assert.equal(I('![x](/api/file?path=b.png)'), null)
+  assert.ok(inlineToHtml('![x|120](https://a.example/b.png)').startsWith('<img src="https://a.example/b.png" alt="x" width="120"'))
+  assert.ok(inlineToHtml('![x|120x90](https://a.example/b.png)').includes('width="120" height="90"'))
+  // not embeds
+  assert.equal(I('[[pic.png]]'), null)
+  assert.equal(I('`![[pic.png]]`'), null)
+  assert.equal(I('\\![[pic.png]]'), null)
+  assert.equal(I('![i](javascript:x)'), null)
+  // a text alias that ends in digits but has no pipe is not a size
+  assert.deepEqual(I('![[pic.png|Figure 3]]'), ['pic.png', 'wiki', 'Figure 3', null, null, null])
+})
+
+test('embeds: atomic in the DOM, whatever the editor renders inside them', () => {
+  for (const md of ['![[pic.png]]', '![[pic.png|300]]', 'a ![[x.pdf]] b ![[y.mp3]] c', '![a|200](rel/p.png) and ![b](<s p.png>)', '[![b](x.svg)](https://ci)',
+    '**![[pic.png]]** *x*', '![[Note#Head|alias]]', '![[a.png]]![[b.png]]', '![[a.png]]\n![[b.png]]', '![](a\\_b.png)', '![[pic.png]] ']) {
+    assert.equal(viaDom(md), md, md)
+    // the editor replaces the label with a card or <img>: the markdown is unchanged
+    const d = dom(inlineToHtml(md))
+    const walk = n => { for (const c of n.childNodes) if (c.nodeType === 1) { if (c.getAttribute('data-embed')) c.childNodes.splice(0, 9, el('img', { src: '/api/file?path=x', alt: 'other' }), el('span', {}, [txt('report.pdf · 2 MB')])); else walk(c) } }
+    walk(d)
+    assert.equal(htmlToInline(d), md, md)
+  }
+  // embeds inside blocks round-trip through the DOM like any other inline
+  for (const md of ['![[pic.png|300]]\n', '- ![[a.pdf]]\n', '> ![[b.png]]\n', '| ![[c.png\\|80]] |\n| --- |\n']) stable(md)
+  assert.equal(inlineToText('see ![[pic.png|300]]'), 'see pic.png')
+  // a hand-made chip without the embed marker still needs its text to match
+  const chip = el('div', {}, [el('span', { 'data-md-raw': '![[x.png]]', 'data-t': 'x.png' }, [txt('edited')])])
+  assert.equal(htmlToInline(chip), 'edited')
 })

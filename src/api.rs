@@ -106,15 +106,17 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         let abs = resolve(&st2.root, &path)?;
         let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
         let is_dir = meta.is_dir();
-        if !is_dir && !(meta.is_file() && path.ends_with(".md")) {
-            return Err(ApiError::bad("only folders and notes can be shared"));
+        if !is_dir && !meta.is_file() {
+            return Err(ApiError::bad("only folders and files can be shared"));
         }
+        // Plain files (images, PDFs…) can only be shared read-only.
+        let perm = if is_dir || notes::is_md(&path) { b.perm } else { Perm::Read };
         let password = b.password.filter(|p| !p.is_empty()).map(|p| auth::new_share_password(&p));
         let share = Share {
             token: auth::new_token(),
             path,
             is_dir,
-            perm: b.perm,
+            perm,
             expires_at: b.expires_at,
             password,
             created_at,
@@ -161,6 +163,7 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
     Ok(Json(json!({
         "name": s.name(),
         "kind": if s.is_dir { "dir" } else { "file" },
+        "mime": if s.is_dir { None } else { Some(crate::files::mime_for(&s.path)) },
         "perm": s.perm,
         "locked": !st.share_unlocked(&headers, &s),
     })))
@@ -199,9 +202,23 @@ pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiR
     let nodes = blocking(move || {
         let abs = resolve(&st.root, &scope.base)?;
         if scope.file {
-            if abs.is_file() {
+            let meta = fs::metadata(&abs).ok().filter(|m| m.is_file());
+            if let Some(meta) = meta {
                 let name = basename(&scope.base).to_string();
-                return Ok(vec![notes::Node::note(name.clone(), name, all)]);
+                if notes::is_md(&name) {
+                    return Ok(vec![notes::Node::note(name.clone(), name, all)]);
+                }
+                // A shared plain file; always described like `all=1`.
+                let mime = crate::files::mime_for(&name);
+                return Ok(vec![notes::Node {
+                    name: name.clone(),
+                    path: name,
+                    dir: false,
+                    kind: Some("file"),
+                    size: Some(meta.len()),
+                    mime: Some(mime),
+                    children: None,
+                }]);
             }
             return Ok(Vec::new());
         }
@@ -219,9 +236,13 @@ pub struct PathQuery {
     path: String,
 }
 
-fn note_real(scope: &Scope, client: &str) -> ApiResult<String> {
+pub(crate) fn note_real(scope: &Scope, client: &str) -> ApiResult<String> {
     let real = scope.to_real(client)?;
     if !real.ends_with(".md") {
+        // A shared plain file has no notes.
+        if scope.file {
+            return Err(ApiError::not_found("not found"));
+        }
         return Err(ApiError::bad("not a note"));
     }
     Ok(real)
@@ -461,7 +482,7 @@ pub async fn search(State(st): St, headers: HeaderMap, Q(q): Q<SearchQuery>) -> 
         let abs = resolve(&st.root, &scope.base)?;
         let mut files = Vec::new();
         if scope.file {
-            if abs.is_file() {
+            if abs.is_file() && notes::is_md(&scope.base) {
                 files.push((basename(&scope.base).to_string(), abs));
             }
         } else if abs.is_dir() {

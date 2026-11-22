@@ -109,16 +109,19 @@ pub struct Scope {
     pub file: bool,
     pub can_edit: bool,
     pub can_manage: bool,
+    /// Share token (None for the owner), echoed into generated file URLs.
+    pub token: Option<String>,
 }
 
 impl Scope {
     pub fn owner() -> Self {
-        Self { base: String::new(), file: false, can_edit: true, can_manage: true }
+        Self { base: String::new(), file: false, can_edit: true, can_manage: true, token: None }
     }
 
     pub fn for_share(s: &Share) -> Self {
-        let edit = s.perm == Perm::Edit;
-        Self { base: s.path.clone(), file: !s.is_dir, can_edit: edit, can_manage: edit && s.is_dir }
+        // A shared non-markdown file is always read-only.
+        let edit = s.perm == Perm::Edit && (s.is_dir || is_md(&s.path));
+        Self { base: s.path.clone(), file: !s.is_dir, can_edit: edit, can_manage: edit && s.is_dir, token: Some(s.token.clone()) }
     }
 
     /// Client path → real path.
@@ -135,24 +138,17 @@ impl Scope {
         }
     }
 
-    /// Client path → real path for attachments (`/api/file`, `/api/text`).
-    ///
-    /// Folder shares and the owner use the normal mapping. A page share also
-    /// exposes the files in the shared note's folder and its subfolders, with
-    /// client paths relative to that folder (so the note itself is still its
-    /// basename). Other notes in that folder stay hidden.
-    pub fn file_real(&self, client: &str) -> ApiResult<String> {
-        if !self.file {
-            return self.to_real(client);
-        }
-        let c = clean(client)?;
-        if c.is_empty() || c == basename(&self.base) {
-            return Ok(self.base.clone());
-        }
-        if is_md(&c) {
-            return Err(ApiError::not_found("not found"));
-        }
-        Ok(join(parent(&self.base), &c))
+    /// Page share of a note (not a shared folder or a shared plain file).
+    pub fn is_page(&self) -> bool {
+        self.file && is_md(&self.base)
+    }
+
+    /// Whether a page share may fetch the referenced file at real path `real`.
+    /// Read-only page shares may fetch anything their note references. Edit
+    /// page shares could add references at will, so they are also confined to
+    /// the note's folder and its subfolders.
+    pub fn page_can_fetch(&self, real: &str) -> bool {
+        self.is_page() && (!self.can_edit || is_at_or_under(real, parent(&self.base)))
     }
 
     /// Real path → client path (None if outside the scope).
@@ -240,32 +236,47 @@ mod tests {
     #[test]
     fn file_access_dir_share() {
         let s = Scope::for_share(&share("Vault/Shared", true, Perm::Read));
-        assert_eq!(s.file_real("img/pic.png").unwrap(), "Vault/Shared/img/pic.png");
-        assert_eq!(s.file_real("Books.base").unwrap(), "Vault/Shared/Books.base");
-        assert_eq!(s.file_real("n.md").unwrap(), "Vault/Shared/n.md");
+        assert_eq!(s.token.as_deref(), Some("t-Vault/Shared"));
+        assert_eq!(s.to_real("img/pic.png").unwrap(), "Vault/Shared/img/pic.png");
+        assert_eq!(s.to_real("Books.base").unwrap(), "Vault/Shared/Books.base");
         for bad in ["../x.png", "img/../../x.png", ".obsidian/app.json", "a/.hidden.png", "a\\b.png"] {
-            assert!(s.file_real(bad).is_err(), "{bad:?}");
+            assert!(s.to_real(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(Scope::owner().file_real("Private/big.bin").unwrap(), "Private/big.bin");
+        assert!(!s.is_page() && !s.page_can_fetch("Vault/Shared/img/pic.png"));
+        assert_eq!(Scope::owner().to_real("Private/big.bin").unwrap(), "Private/big.bin");
+        assert_eq!(Scope::owner().token, None);
     }
 
     #[test]
     fn file_access_page_share() {
         let s = Scope::for_share(&share("Work/Proj/plan.md", false, Perm::Read));
-        // The note itself, by basename or "".
-        assert_eq!(s.file_real("plan.md").unwrap(), "Work/Proj/plan.md");
-        assert_eq!(s.file_real("").unwrap(), "Work/Proj/plan.md");
-        // Attachments in the note's folder and below, relative to that folder.
-        assert_eq!(s.file_real("pic.png").unwrap(), "Work/Proj/pic.png");
-        assert_eq!(s.file_real("assets/a/pic.png").unwrap(), "Work/Proj/assets/a/pic.png");
-        // Other notes, parents, siblings and hidden paths are not reachable.
-        for bad in ["other.md", "sub/other.md", "../x.png", "../Proj2/x.png", "a/../../x.png", ".hidden.png"] {
-            assert!(s.file_real(bad).is_err(), "{bad:?}");
+        assert!(s.is_page());
+        // By path, only the note itself: the folder subtree is no longer exposed.
+        assert_eq!(s.to_real("plan.md").unwrap(), "Work/Proj/plan.md");
+        assert_eq!(s.to_real("").unwrap(), "Work/Proj/plan.md");
+        for bad in ["pic.png", "assets/a/pic.png", "other.md", "../x.png", "Work/Proj/pic.png", ".hidden.png"] {
+            assert!(s.to_real(bad).is_err(), "{bad:?}");
         }
-        // Note at the root: its folder is the root.
-        let r = Scope::for_share(&share("top.md", false, Perm::Read));
-        assert_eq!(r.file_real("img.png").unwrap(), "img.png");
-        assert!(r.file_real("Private/x.md").is_err());
+        // Referenced files may live anywhere for a read-only page share…
+        assert!(s.page_can_fetch("attachments/pic.png") && s.page_can_fetch("Work/Proj/a/pic.png"));
+        // …but an edit page share stays inside the note's folder.
+        let e = Scope::for_share(&share("Work/Proj/plan.md", false, Perm::Edit));
+        assert!(e.page_can_fetch("Work/Proj/a/pic.png"));
+        assert!(!e.page_can_fetch("attachments/pic.png") && !e.page_can_fetch("Work/Projx/p.png"));
+    }
+
+    #[test]
+    fn plain_file_share() {
+        let s = Scope::for_share(&share("media/clip.pdf", false, Perm::Edit));
+        assert!(s.file && !s.is_page() && !s.can_edit && !s.can_manage);
+        assert_eq!(s.to_real("clip.pdf").unwrap(), "media/clip.pdf");
+        assert_eq!(s.to_real("").unwrap(), "media/clip.pdf");
+        assert!(s.to_real("other.pdf").is_err() && s.to_real("media/clip.pdf").is_err());
+        assert!(!s.page_can_fetch("media/clip.pdf"));
+        let mut v = vec![share("media/clip.pdf", false, Perm::Read)];
+        assert!(rewrite_moved(&mut v, "media", "m2"));
+        assert_eq!(v[0].path, "m2/clip.pdf");
+        assert!(drop_under(&mut v, "m2/clip.pdf") && v.is_empty());
     }
 
     #[test]

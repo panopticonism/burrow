@@ -41,7 +41,7 @@ impl Move<'_> {
 // ---------- href helpers (ports of app.js) ----------
 
 /// JS `encodeURIComponent`.
-fn enc_component(s: &str) -> String {
+pub fn enc_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
@@ -508,7 +508,17 @@ fn balanced(s: &str) -> bool {
 
 type Edit = (usize, usize, String);
 
-fn scan_segment(s: &str, st: usize, en: usize, cx: &Ctx, edits: &mut Vec<Edit>) {
+/// One link destination found in prose: `text[start..end]` is a wikilink's
+/// trimmed path part (`wiki`) or a markdown href as written (`wrapped` in `<>`).
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    wiki: bool,
+    start: usize,
+    end: usize,
+    wrapped: bool,
+}
+
+fn scan_segment(s: &str, st: usize, en: usize, out: &mut Vec<Span>) {
     let seg = &s[st..en];
     let b = s.as_bytes();
     // Wikilinks first; their ranges are excluded from markdown-link scanning.
@@ -539,11 +549,8 @@ fn scan_segment(s: &str, st: usize, en: usize, cx: &Ctx, edits: &mut Vec<Edit>) 
         if core.is_empty() {
             continue;
         }
-        let lead = path.len() - path.trim_start().len();
-        if let Some(rep) = cx.wiki(core) {
-            let ps = inner_st + lead;
-            edits.push((ps, ps + core.len(), rep));
-        }
+        let ps = inner_st + (path.len() - path.trim_start().len());
+        out.push(Span { wiki: true, start: ps, end: ps + core.len(), wrapped: false });
     }
     let in_wiki = |p: usize| wiki_ranges.iter().any(|&(a, z)| p >= a && p < z);
     // Inline links and images: `](dest "title")`.
@@ -559,20 +566,18 @@ fn scan_segment(s: &str, st: usize, en: usize, cx: &Ctx, edits: &mut Vec<Edit>) 
         if !closes_inline(&s[..en], after) {
             continue;
         }
-        if let Some(rep) = cx.href(&s[ds..de], wrapped) {
-            edits.push((ds, de, rep));
-        }
+        out.push(Span { wiki: false, start: ds, end: de, wrapped });
     }
     // Reference definitions: `[id]: dest "title"` on their own line.
     let mut pos = st;
     while pos < en {
         let e = line_end(s, pos).min(en);
-        ref_def(s, pos, e, cx, edits);
+        ref_def(s, pos, e, out);
         pos = e + 1;
     }
 }
 
-fn ref_def(s: &str, ls: usize, le: usize, cx: &Ctx, edits: &mut Vec<Edit>) {
+fn ref_def(s: &str, ls: usize, le: usize, out: &mut Vec<Span>) {
     let line = &s[ls..le];
     let ind = line.len() - line.trim_start_matches(' ').len();
     if ind > 3 || !line[ind..].starts_with('[') || line[ind..].starts_with("[^") {
@@ -601,24 +606,37 @@ fn ref_def(s: &str, ls: usize, le: usize, cx: &Ctx, edits: &mut Vec<Edit>) {
     if after < le && !matches!(b[after], b' ' | b'\t') {
         return;
     }
-    if let Some(rep) = cx.href(&s[ds..de], wrapped) {
-        edits.push((ds, de, rep));
+    out.push(Span { wiki: false, start: ds, end: de, wrapped });
+}
+
+/// Every link destination in `text` outside code, in source order.
+fn scan(text: &str) -> Vec<Span> {
+    let mut out = Vec::new();
+    if !(text.contains("[[") || text.contains("](") || text.contains("]:")) {
+        return out;
     }
+    for (st, en) in prose_ranges(text) {
+        if st < en {
+            let from = out.len();
+            scan_segment(text, st, en, &mut out);
+            out[from..].sort_by_key(|sp| sp.start);
+        }
+    }
+    out
 }
 
 /// Rewrite the links in one note. `old_note`/`new_note` are its path before and
 /// after the move. Returns None when nothing changed.
 fn rewrite_note(text: &str, old_note: &str, new_note: &str, mv: &Move, old: &Files, new: &Files) -> Option<String> {
-    if !(text.contains("[[") || text.contains("](") || text.contains("]:")) {
-        return None;
-    }
     let cx = Ctx { old_note, new_note, mv, old, new };
-    let mut edits = Vec::new();
-    for (st, en) in prose_ranges(text) {
-        if st < en {
-            scan_segment(text, st, en, &cx, &mut edits);
-        }
-    }
+    let mut edits: Vec<Edit> = scan(text)
+        .into_iter()
+        .filter_map(|sp| {
+            let t = &text[sp.start..sp.end];
+            let rep = if sp.wiki { cx.wiki(t) } else { cx.href(t, sp.wrapped) };
+            rep.map(|r| (sp.start, sp.end, r))
+        })
+        .collect();
     if edits.is_empty() {
         return None;
     }
@@ -635,6 +653,86 @@ fn rewrite_note(text: &str, old_note: &str, new_note: &str, mv: &Move, old: &Fil
     }
     out.push_str(&text[last..]);
     (out != text).then_some(out)
+}
+
+// ---------- references of one note (`/api/refs`, page-share file access) ----------
+
+/// What a reference resolves to (real vault paths).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Note(String),
+    File(String),
+    Missing,
+}
+
+/// One distinct link/embed target of a note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ref {
+    /// `[[wiki]]`/`![[embed]]` (true) or a markdown href (false).
+    pub wiki: bool,
+    /// Wikilink: the trimmed path part (no `|alias`, `#heading`). Href: the
+    /// destination with backslash escapes removed and `?query`/`#fragment`
+    /// cut, still percent-encoded (what md.js hands the editor).
+    pub raw: String,
+    pub target: Target,
+}
+
+impl Files {
+    fn note_or_file(&self, p: &str) -> Option<Target> {
+        if self.notes.exact.contains_key(p) {
+            Some(Target::Note(p.to_string()))
+        } else if self.other.exact.contains_key(p) {
+            Some(Target::File(p.to_string()))
+        } else {
+            None
+        }
+    }
+
+    /// Resolve a reference made from the note at real path `note`.
+    pub fn resolve_ref(&self, note: &str, wiki: bool, raw: &str) -> Target {
+        if wiki {
+            return match self.wiki(raw) {
+                Some(p) if is_md(p) => Target::Note(p.to_string()),
+                Some(p) => Target::File(p.to_string()),
+                None => Target::Missing,
+            };
+        }
+        let Some(p) = resolve_href(note, raw) else { return Target::Missing };
+        self.note_or_file(&p).or_else(|| self.note_or_file(&format!("{p}.md")).filter(|t| matches!(t, Target::Note(_)))).unwrap_or(Target::Missing)
+    }
+}
+
+/// The relative-href part of a markdown destination, or None for external,
+/// absolute and same-page links.
+fn href_raw(dest: &str) -> Option<String> {
+    if dest.starts_with(['#', '/']) || has_scheme(dest) {
+        return None;
+    }
+    let path = &dest[..dest.find(['?', '#']).unwrap_or(dest.len())];
+    let h = unesc(path);
+    (!h.is_empty()).then_some(h)
+}
+
+/// Distinct references of the note at real path `note`, by first occurrence.
+pub fn refs(text: &str, note: &str, files: &Files) -> Vec<Ref> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for sp in scan(text) {
+        let t = &text[sp.start..sp.end];
+        let raw = if sp.wiki { t.to_string() } else { match href_raw(t) { Some(r) => r, None => continue } };
+        if seen.insert((sp.wiki, raw.clone())) {
+            let target = files.resolve_ref(note, sp.wiki, &raw);
+            out.push(Ref { wiki: sp.wiki, raw, target });
+        }
+    }
+    out
+}
+
+/// Index of every visible file and folder in the vault.
+pub fn vault_files(root: &Path) -> std::io::Result<Files> {
+    let mut items = Vec::new();
+    flatten(&notes::tree(root, "", true)?, &mut items);
+    Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
 }
 
 /// Rewrite links across the whole vault after `from` → `to` was renamed on disk.
@@ -854,5 +952,76 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join(".obsidian/hidden.md")).unwrap(), "[a](../A/t.md)");
         assert!(after_move(&d, "A/t.md", "A/u.md").is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    fn files_of(paths: &[&str]) -> Files {
+        sets(paths, "\u{0}", "\u{0}").0
+    }
+
+    fn short(r: &[Ref]) -> Vec<(bool, &str, Target)> {
+        r.iter().map(|r| (r.wiki, r.raw.as_str(), r.target.clone())).collect()
+    }
+
+    #[test]
+    fn refs_extraction() {
+        use Target::*;
+        let f = files_of(&["A/n.md", "A/pic.png", "att/My pic.png", "att/doc.pdf", "Topic.md", "X.base", "B/Other.md", "up.png"]);
+        let t = "# t\n![[pic.png|300]] and ![[pic.png]] again [[Topic#Head|alias]] [[Topic]]\n\
+                 ![[X.base]] [[B/Other|o]] ![[nope.png]] [[ Gone ]]\n\
+                 ![a](../att/My%20pic.png \"title\") [d](<../att/doc.pdf#page=2>) [u](../up.png?x=1)\n\
+                 [web](https://x.y/a.png) [h](#local) [abs](/A/pic.png) [[#Self]] ![e](miss.png)\n\
+                 [esc](pic\\(1\\).png) [n](../Topic.md) [ne](../Topic)\n\
+                 ```\n![[up.png]] [c](code.png)\n```\nuse `![[up.png]]` here\n\n[r]: ../att/doc.pdf \"T\"\n";
+        let r = refs(t, "A/n.md", &f);
+        assert_eq!(
+            short(&r),
+            vec![
+                (true, "pic.png", File("A/pic.png".into())),
+                (true, "Topic", Note("Topic.md".into())),
+                (true, "X.base", File("X.base".into())),
+                (true, "B/Other", Note("B/Other.md".into())),
+                (true, "nope.png", Missing),
+                (true, "Gone", Missing),
+                (false, "../att/My%20pic.png", File("att/My pic.png".into())),
+                (false, "../att/doc.pdf", File("att/doc.pdf".into())),
+                (false, "../up.png", File("up.png".into())),
+                (false, "miss.png", Missing),
+                (false, "pic(1).png", Missing),
+                (false, "../Topic.md", Note("Topic.md".into())),
+                (false, "../Topic", Note("Topic.md".into())),
+            ]
+        );
+        // Nothing from code blocks or code spans, nothing external.
+        assert!(!r.iter().any(|x| x.raw.contains("code") || x.raw.contains("http")));
+        // Relative paths with `..` above the root are missing, not skipped.
+        assert_eq!(short(&refs("![x](../../../a.png)", "A/n.md", &f)), vec![(false, "../../../a.png", Missing)]);
+        // Table-escaped alias pipe.
+        assert_eq!(short(&refs("| ![[pic.png\\|200]] |", "A/n.md", &f)), vec![(true, "pic.png", File("A/pic.png".into()))]);
+        assert!(refs("no links", "A/n.md", &f).is_empty());
+    }
+
+    #[test]
+    fn refs_resolution_priority() {
+        use Target::*;
+        let f = files_of(&["pic.png", "a/pic.png", "a/b/pic.png", "z/Note.md", "Note.base", "q/Note.md", "r/s/Note.md", "Dup.md", "Dup.png"]);
+        let w = |t: &str| f.resolve_ref("n.md", true, t);
+        // Exact path, then shortest suffix match.
+        assert_eq!(w("a/b/pic.png"), File("a/b/pic.png".into()));
+        assert_eq!(w("b/pic.png"), File("a/b/pic.png".into()));
+        assert_eq!(w("pic.png"), File("pic.png".into()));
+        assert_eq!(w("PIC.png"), File("pic.png".into()));
+        // Ambiguous basename: fewest segments, then alphabetical.
+        assert_eq!(w("Note"), Note("q/Note.md".into()));
+        assert_eq!(w("s/Note"), Note("r/s/Note.md".into()));
+        // Notes win over files only when the extension is implied.
+        assert_eq!(w("Dup"), Note("Dup.md".into()));
+        assert_eq!(w("Dup.png"), File("Dup.png".into()));
+        assert_eq!(w("Note.base"), File("Note.base".into()));
+        // Hrefs are relative to the note, case-sensitive, extension optional for notes only.
+        assert_eq!(f.resolve_ref("a/n.md", false, "pic.png"), File("a/pic.png".into()));
+        assert_eq!(f.resolve_ref("a/n.md", false, "b/pic.png"), File("a/b/pic.png".into()));
+        assert_eq!(f.resolve_ref("a/n.md", false, "../z/Note"), Note("z/Note.md".into()));
+        assert_eq!(f.resolve_ref("a/n.md", false, "PIC.png"), Missing);
+        assert_eq!(f.resolve_ref("a/n.md", false, "b"), Missing);
     }
 }
