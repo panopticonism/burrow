@@ -254,12 +254,15 @@ async function start() {
   buildShell();
   editor = new Editor(U.host, { readOnly: !S.canEdit, onChange });
   U.title.readOnly = !S.canManage;
-  showEmpty();
+  // Stay blank while the tree and the page load; showing the empty state
+  // now would flash "Start your first page" on every reload.
+  U.page.hidden = true; U.empty.hidden = true;
   try { await loadTree(); } catch (e) { toastErr(e); }
   const pend = S.pending; S.pending = null;
   const first = parseHash() || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
   const target = first && (S.nodes.has(first) || first === parseHash() || (pend && first === pend.path)) ? first : firstFile(S.tree);
   if (target) await openNote(target, { replace: true });
+  if (!cur) showEmpty();
   if (pend && cur && cur.path === pend.path && S.canEdit) {
     loading = true; try { editor.load(pend.content); } finally { loading = false; }
     cur.version = pend.version; onChange();
