@@ -1883,9 +1883,10 @@ export class Editor {
     w.classList.toggle('bw-xwide', b.wide === 'extra')
     if (!this.ro) {
       const ctl = h('div', 'bw-table-ctl')
-      for (const [label, act] of [['+ Row', 'addRow'], ['+ Column', 'addCol'], ['− Row', 'delRow'], ['− Column', 'delCol']]) {
-        const btn = h('button', 'bw-tbtn', label)
+      for (const [label, act, title] of [['+ Row', 'addRow'], ['+ Column', 'addCol'], ['− Row', 'delRow'], ['− Column', 'delCol'], ['←', 'colLeft', 'Move column left'], ['→', 'colRight', 'Move column right']]) {
+        const btn = h('button', 'bw-tbtn' + (title ? ' bw-tbtn-move' : ''), label)
         btn.type = 'button'
+        if (title) { btn.title = title; btn.setAttribute('aria-label', title) }
         btn.tabIndex = -1
         btn.dataset.act = act
         ctl.append(btn)
@@ -2835,6 +2836,14 @@ export class Editor {
     if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); c++ }
     if (act === 'delRow') { b.rows.splice(r, 1); r = Math.max(0, r - 1) }
     if (act === 'delCol') { for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); c = Math.max(0, c - 1) }
+    if (act === 'colLeft' || act === 'colRight') {
+      // swap the current column (cells and alignment) with its neighbour; the cursor follows it
+      const d = act === 'colLeft' ? c - 1 : c + 1
+      if (d < 0 || d >= nc) return
+      for (const row of b.rows) [row[c], row[d]] = [row[d], row[c]]
+      ;[b.align[c], b.align[d]] = [b.align[d], b.align[c]]
+      c = d
+    }
     if (act === 'wide') { if (!b.wide) b.wide = true; else if (b.wide === true) b.wide = 'extra'; else { delete b.wide; delete b.wideSep } }
     if (!b.rows.length || !b.rows[0].length) {
       Object.assign(b, { type: 'p', text: '' })

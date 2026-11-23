@@ -1214,7 +1214,7 @@ const FILES = {
     openAttachment(p);
   },
   get canUpload() { return !!(S.started && S.canManage && cur && !cur.file); },
-  renderBase(host, o) { mountBase(host, { path: o.path, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true }); },
+  renderBase(host, o) { mountBase(host, { path: o.path, ref: o.target, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true }); },
   refresh() { return cur && !cur.file ? fetchRefs(cur.path) : Promise.resolve(); },
 };
 
@@ -1407,9 +1407,29 @@ function baseData(path) {
     } : null,
   };
 }
+// Shared pages: each embedded view's rows come from /api/base-rows, filtered on the server, with
+// only the keys the view shows and no paths. The first answer also carries the .base text.
+const pageShare = () => S.fileShare && !S.rootFile;
+function shareBaseData(ref, first) {
+  const cache = new Map([[first.key, Promise.resolve(first.r)]]);
+  const get = view => {
+    if (!cache.has(view)) {
+      const p = api('GET', '/api/base-rows?ref=' + encodeURIComponent(ref) + '&view=' + encodeURIComponent(view));
+      cache.set(view, p); p.catch(() => cache.delete(view));
+    }
+    return cache.get(view);
+  };
+  return { viewRows: get, paths: () => [], url: () => null, toast: e => toastErr(e) };
+}
+function baseUnavailable(host, o, msg) {
+  host.classList.add('bv');
+  host.replaceChildren(el('div.bv-unavail', {}, el('span.bv-state-ic', { html: I.base }),
+    el('span.bv-unavail-tx', {}, el('span.bv-unavail-name', { text: stem(base(String(o.path || o.ref || ''))).replace(/\.base$/i, '') || 'Base' }), el('span.bv-state-m', { text: msg }))));
+}
 // a base view, in the file viewer or in place of an ![[x.base]] embed
 async function mountBase(host, o) {
-  // shared links: a base lists other notes, so it shows as a card (without loading the bases code)
+  if (pageShare() && o.embed && o.ref) return mountSharedBase(host, o);
+  // other shared links: a base lists other notes, so it shows as a card (without loading the bases code)
   if (S.fileShare) {
     host.classList.add('bv');
     return host.replaceChildren(el('div.bv-unavail', {}, el('span.bv-state-ic', { html: I.base }),
@@ -1423,6 +1443,22 @@ async function mountBase(host, o) {
   try { text = await baseText(o.path); }
   catch (e) { host.classList.add('bv'); host.replaceChildren(el('p.bv-state.bv-loading', { text: e.status === 404 ? 'This base doesn’t exist anymore.' : 'Couldn’t load this base: ' + e.message })); return; }
   m.renderBase(host, { ...o, text, readOnly: !S.canEdit, data: baseData(o.path) });
+}
+async function mountSharedBase(host, o) {
+  const ref = String(o.ref).split('|')[0].split('#')[0].trim(), view = o.viewName || '0';
+  if (!host.firstChild) host.replaceChildren(el('div.bv-skel', { 'aria-busy': 'true', 'aria-label': 'Loading' }, el('span'), el('span'), el('span'), el('span')));
+  let r, m;
+  try { [r, m] = await Promise.all([api('GET', '/api/base-rows?ref=' + encodeURIComponent(ref) + '&view=' + encodeURIComponent(view)), basesMod()]); }
+  catch (e) {
+    if (e.status === 422 || e.status === 404 || e.status === 403) return baseUnavailable(host, { ...o, ref }, 'This database view can’t be shown on a shared page.');
+    host.classList.add('bv'); return host.replaceChildren(el('p.bv-state.bv-loading', { text: 'Couldn’t load this view: ' + e.message }));
+  }
+  // the view asked for by name or index answers for that view's key, as the view module asks for it
+  const parsed = (await import('./bases.js')).parseBase(r.base || '').config || {};
+  const vs = Array.isArray(parsed.views) ? parsed.views : [];
+  let i = vs.findIndex(x => x && String(x.name) === String(o.viewName)); if (i < 0) i = 0;
+  const key = vs[i] && vs[i].name != null ? String(vs[i].name) : i;
+  m.renderBase(host, { ...o, path: o.path || ref, ref, text: r.base || '', readOnly: true, data: shareBaseData(ref, { key, r }) });
 }
 function showBase(body, f, source) {
   if (!source) return mountBase(body, { path: f.path, thisPath: f.path, embed: false });

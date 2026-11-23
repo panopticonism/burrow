@@ -529,6 +529,8 @@ struct Span {
     start: usize,
     end: usize,
     wrapped: bool,
+    /// Wikilink written as an embed (`![[…]]`).
+    embed: bool,
 }
 
 fn scan_segment(s: &str, st: usize, en: usize, out: &mut Vec<Span>) {
@@ -563,7 +565,8 @@ fn scan_segment(s: &str, st: usize, en: usize, out: &mut Vec<Span>) {
             continue;
         }
         let ps = inner_st + (path.len() - path.trim_start().len());
-        out.push(Span { wiki: true, start: ps, end: ps + core.len(), wrapped: false });
+        let embed = a > 0 && b[a - 1] == b'!' && !escaped(b, a - 1);
+        out.push(Span { wiki: true, start: ps, end: ps + core.len(), wrapped: false, embed });
     }
     let in_wiki = |p: usize| wiki_ranges.iter().any(|&(a, z)| p >= a && p < z);
     // Inline links and images: `](dest "title")`.
@@ -579,7 +582,7 @@ fn scan_segment(s: &str, st: usize, en: usize, out: &mut Vec<Span>) {
         if !closes_inline(&s[..en], after) {
             continue;
         }
-        out.push(Span { wiki: false, start: ds, end: de, wrapped });
+        out.push(Span { wiki: false, start: ds, end: de, wrapped, embed: false });
     }
     // Reference definitions: `[id]: dest "title"` on their own line.
     let mut pos = st;
@@ -619,7 +622,7 @@ fn ref_def(s: &str, ls: usize, le: usize, out: &mut Vec<Span>) {
     if after < le && !matches!(b[after], b' ' | b'\t') {
         return;
     }
-    out.push(Span { wiki: false, start: ds, end: de, wrapped });
+    out.push(Span { wiki: false, start: ds, end: de, wrapped, embed: false });
 }
 
 /// Every link destination in `text` outside code, in source order.
@@ -739,6 +742,28 @@ pub fn refs(text: &str, note: &str, files: &Files) -> Vec<Ref> {
         }
     }
     out
+}
+
+/// Distinct `![[wiki]]` embed targets (trimmed path part, as `refs` reports
+/// them) of the note at real path `note`, resolved from that note.
+pub fn wiki_embeds(text: &str, note: &str, files: &Files) -> Vec<Ref> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for sp in scan(text) {
+        let raw = &text[sp.start..sp.end];
+        if sp.wiki && sp.embed && seen.insert(raw.to_string()) {
+            out.push(Ref { wiki: true, raw: raw.to_string(), target: files.resolve_ref(note, true, raw) });
+        }
+    }
+    out
+}
+
+impl Files {
+    /// Vault path a wikilink target (path part only) written in the note or
+    /// file at real path `src` resolves to.
+    pub fn resolve_wiki(&self, target: &str, src: &str) -> Option<&str> {
+        self.wiki(target, src)
+    }
 }
 
 /// Index of every visible file and folder in the vault.

@@ -516,10 +516,17 @@ function retype(v, from) {
   if (WIKI.test(v)) return new Link(v, null, from)
   return DATE_RE.test(v) ? parseDate(v) ?? v : v
 }
-/** /api/props rows [{path, fm, size, mtime, ctime}] -> [{path, props, file}] */
+/**
+ * /api/props rows [{path, fm, size, mtime, ctime}] -> [{path, props, file}]. Shared-page rows
+ * (/api/base-rows) have {id, name: "X.md"} and no path: the name stands in for it, id is kept.
+ */
 export function toNotes(rows, resolvePath) {
   return arr(rows).map(r => {
-    const path = String(r.path), props = {}, fm = r.fm
+    // Shared-page rows have no path: make a unique stand-in "<id>/<name>" so two notes with the same
+    // name in different folders stay separate rows; their folder is blanked below.
+    const nm = /\.md$/i.test(String(r.name ?? '')) ? String(r.name) : String(r.name ?? r.id ?? '') + '.md'
+    const path = r.path != null ? String(r.path) : r.id != null ? String(r.id) + '/' + nm : nm
+    const props = {}, fm = r.fm
     if (typeof fm === 'string') {
       const nl = fm.includes('\r\n') ? '\r\n' : '\n'
       const P = fmParse('---' + nl + fm + (fm === '' || fm.endsWith('\n') ? '' : nl) + '---' + nl)
@@ -534,7 +541,9 @@ export function toNotes(rows, resolvePath) {
       }
     }
     if (resolvePath) for (const l of Object.values(props).flatMap(arr)) if (l instanceof Link) l.path = resolvePath(l.target, path) ?? null
-    return { path, props, file: fileInfo(path, r) }
+    const note = { path, props, file: fileInfo(path, r) }
+    if (r.id != null) { note.id = r.id; if (r.path == null) note.file.folder = '' }
+    return note
   })
 }
 /**
@@ -691,13 +700,18 @@ export function runView(config, notes, opts = {}) {
   config = isObj(config) ? config : {}
   notes = arr(notes)
   const { views, names, i: vi, V } = pickView(config, opts.viewName), base = context(config, notes, opts)
-  const rows = [], seen = []
+  // prefiltered: the rows were already filtered for this view (shared pages, /api/base-rows)
+  const rows = [], seen = [], pre = !!opts.prefiltered
   for (const note of notes) {
     const cx = { ...base, note, fc: new Map(), fs: [] }
-    if (!testFilter(config.filters, cx)) continue
+    if (!pre && !testFilter(config.filters, cx)) continue
     seen.push(note)
-    if (testFilter(V.filters, cx)) rows.push(cx)
+    if (pre || testFilter(V.filters, cx)) rows.push(cx)
   }
+  // front matter keys of the notes the base sees, most used first (for adding columns)
+  const kc = new Map()
+  for (const n of seen) for (const k of Object.keys(n.props)) kc.set(k, (kc.get(k) || 0) + 1)
+  const propKeys = [...kc].sort((a, b) => b[1] - a[1] || coll.compare(a[0], b[0])).map(x => x[0])
   const fields = new Map(), field = id => fields.get(id) ?? fields.set(id, propertyField(config, seen, id)).get(id)
   const sort = arr(V.sort).map(s => typeof s === 'string' ? { property: s } : s).filter(s => isObj(s) && s.property != null)
     .map(s => ({ property: String(s.property), direction: /^desc/i.test(s.direction) ? 'DESC' : 'ASC' }))
@@ -708,7 +722,7 @@ export function runView(config, notes, opts = {}) {
   if (!ids.length) ids = Object.keys(isObj(config.properties) ? config.properties : {})
   if (!ids.length) ids = ['file.name']
   const image = V.image != null ? String(V.image) : null, cellIds = image && !ids.includes(image) ? [...ids, image] : ids
-  const mk = ({ cx }) => ({ path: cx.note.path, cells: Object.fromEntries(cellIds.map(id => {
+  const mk = ({ cx }) => ({ path: cx.note.path, ...(cx.note.id != null ? { id: cx.note.id } : {}), cells: Object.fromEntries(cellIds.map(id => {
     if (id === 'file.name') { const l = new Link(cx.note.path, cx.note.file.basename); l.path = cx.note.path; return [id, l] }
     return [id, attachPaths(colValue(id, cx), cx)]
   })) })
@@ -727,7 +741,7 @@ export function runView(config, notes, opts = {}) {
   } else groups = [{ key: null, label: '', value: null, rows: shown.map(mk) }]
   return {
     views: views.map((v, i) => ({ name: names[i], type: VIEW_TYPES.has(v.type) ? v.type : 'table' })),
-    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null },
+    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null, propKeys, hasOrder: Array.isArray(V.order) && V.order.length > 0 },
     errors: [...base.errs],
   }
 }
@@ -813,6 +827,9 @@ function emitItem(x, ind) {
  *   {type:'view-add', view:{type, name, order?, ...}}
  *   {type:'set', view, key, value}                      (value null removes it)
  *   {type:'property', id, key, value}                   (properties[id][key]; null removes it)
+ *   {type:'view-delete', view}                          (never the last view)
+ *   {type:'view-move', view, to}                        (to: the new index)
+ *   {type:'view-duplicate', view, name}                 (the copy goes right after it)
  * `view` is a view name or index. Unchanged values return the text as is.
  */
 export function editBase(text, edit) {
@@ -829,6 +846,7 @@ export function editBase(text, edit) {
   if (!edit || (doc && doc.k !== 'map')) return text
   const ve = doc?.entries.find(e => e.key === 'views'), items = ve?.node?.k === 'list' ? ve.node.items : null
   if (edit.type === 'property') return editProperty(text, doc, ve, splice, edit, L)
+  if (edit.type === 'view-delete' || edit.type === 'view-move' || edit.type === 'view-duplicate') return editViews(text, edit)
   if (edit.type === 'view-add') {
     const v = isObj(edit.view) ? { type: 'table', ...edit.view } : { type: edit.viewType || 'table', name: String(edit.name ?? 'View') }
     if (items) return splice(ve.end, 0, emitItem(v, ve.node.ind))
@@ -892,3 +910,38 @@ function editProperty(text, doc, ve, splice, edit, L) {
   if (value == null && M.entries.length === 1 && P.entries.length > 1) return splice(ie.line, ie.end - ie.line, [])
   return splice(ke.line, ke.end - ke.line, value == null ? [] : emit(key, value, ke.ind, ke.node?.k === 'list' ? ke.node.ind - ke.ind : 2))
 }
+// Whole views as blocks of lines: delete, move or copy one. The view's own lines (comments inside it
+// included) move byte for byte; nothing else changes. Only block-style `views:` lists are handled.
+function editViews(text, edit) {
+  const nl = /\r\n/.test(text) ? '\r\n' : '\n', open = text !== '' && !text.endsWith('\n')
+  const t = open ? text + nl : text, { doc } = yaml(t)
+  const ve = doc?.k === 'map' ? doc.entries.find(e => e.key === 'views') : null, items = ve?.node?.k === 'list' ? ve.node.items : null
+  if (!items) return text
+  const i = typeof edit.view === 'number' ? edit.view : items.findIndex(it => it.node?.k === 'map' && String(it.node.v.name) === String(edit.view))
+  if (!(i >= 0 && i < items.length)) return text
+  const L = t.split('\n')
+  // a view's block starts at its comment lines right above it (they describe it and move with it)
+  const start = k => { let n = items[k].line; const floor = k ? items[k - 1].end : ve.line + 1; while (n > floor && /^\s*#/.test(L[n - 1])) n--; return n }
+  const it = { line: start(i), end: items[i].end }, block = L.slice(it.line, it.end)
+  const done = lines => { const out = lines.join('\n'); return open ? out.slice(0, -nl.length) : out }
+  if (edit.type === 'view-delete') {
+    if (items.length < 2) return text
+    L.splice(it.line, it.end - it.line)
+    return done(L)
+  }
+  if (edit.type === 'view-move') {
+    const to = Math.max(0, Math.min(items.length - 1, Math.floor(Number(edit.to))))
+    if (!Number.isFinite(to) || to === i) return text
+    // where the block goes, in the original numbering: before the target, or after it when moving down
+    const at = to > i ? items[to].end : start(to)
+    const out = [...L.slice(0, at), ...block, ...L.slice(at)]
+    out.splice(it.line + (at <= it.line ? block.length : 0), block.length)
+    return done(out)
+  }
+  // duplicate, then rename the copy (a line-preserving edit of its name line)
+  const name = String(edit.name ?? '')
+  if (!name) return text
+  L.splice(it.end, 0, ...L.slice(items[i].line, it.end))
+  return done(editBase(L.join('\n'), { type: 'set', view: i + 1, key: 'name', value: name }).split('\n'))
+}
+

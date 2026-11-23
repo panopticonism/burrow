@@ -774,3 +774,105 @@ test('view width: set, change and remove only the width line; runView normalises
   assert.equal(w(editBase(PSRC, { type: 'set', view: 0, key: 'width', value: 'huge' })), null)
 })
 
+
+// ------------------------------------------------------------ views as blocks; columns
+const VSRC = `filters: x == 1
+views:
+  - type: table
+    name: A   # first
+    order:
+      - file.name
+  # between A and B
+  - type: cards
+    name: B
+  - name: C
+    type: list
+    limit: 3
+`
+const names = t => parseBase(t).config.views.map(v => v.name)
+test('editBase view-move: blocks move intact, round trip, edges', () => {
+  const a = editBase(VSRC, { type: 'view-move', view: 'A', to: 2 })
+  assert.deepEqual(names(a), ['B', 'C', 'A'])
+  assert.ok(a.includes('  - type: table\n    name: A   # first\n    order:\n      - file.name\n'))
+  assert.ok(a.includes('  # between A and B\n'))
+  assert.deepEqual(parseBase(a).errors, [])
+  assert.equal(editBase(a, { type: 'view-move', view: 'A', to: 0 }), VSRC)
+  const b = editBase(VSRC, { type: 'view-move', view: 2, to: 1 })
+  assert.deepEqual(names(b), ['A', 'C', 'B'])
+  assert.equal(editBase(b, { type: 'view-move', view: 'C', to: 2 }), VSRC)
+  assert.equal(editBase(VSRC, { type: 'view-move', view: 'A', to: 0 }), VSRC)
+  assert.equal(editBase(VSRC, { type: 'view-move', view: 'A', to: 99 }), editBase(VSRC, { type: 'view-move', view: 'A', to: 2 }))
+  assert.equal(editBase(VSRC, { type: 'view-move', view: 'nope', to: 1 }), VSRC)
+  // no trailing newline and CRLF
+  const open = VSRC.slice(0, -1), crlf = VSRC.replace(/\n/g, '\r\n')
+  assert.equal(editBase(open, { type: 'view-move', view: 'C', to: 0 }), editBase(VSRC, { type: 'view-move', view: 'C', to: 0 }).slice(0, -1))
+  assert.equal(editBase(crlf, { type: 'view-move', view: 'C', to: 0 }), editBase(VSRC, { type: 'view-move', view: 'C', to: 0 }).replace(/\n/g, '\r\n'))
+})
+test('editBase view-delete and view-duplicate', () => {
+  const d = editBase(VSRC, { type: 'view-delete', view: 'B' })
+  assert.deepEqual(names(d), ['A', 'C'])
+  assert.deepEqual(diffLines(VSRC, d), { del: ['  # between A and B', '  - type: cards', '    name: B'], add: [] }, 'its comment goes with it')
+  assert.equal(editBase('views:\n  - name: Only\n', { type: 'view-delete', view: 0 }), 'views:\n  - name: Only\n', 'never the last view')
+  assert.deepEqual(names(editBase(VSRC, { type: 'view-delete', view: 'C' })), ['A', 'B'])
+  const c = editBase(VSRC, { type: 'view-duplicate', view: 'A', name: 'A copy' })
+  assert.deepEqual(names(c), ['A', 'A copy', 'B', 'C'])
+  assert.deepEqual(diffLines(VSRC, c), { del: [], add: ['  - type: table', '    name: A copy', '    order:', '      - file.name'] })
+  // first key on the dash line
+  assert.deepEqual(names(editBase(VSRC, { type: 'view-duplicate', view: 'C', name: 'D' })), ['A', 'B', 'C', 'D'])
+  assert.ok(editBase(VSRC, { type: 'view-duplicate', view: 'C', name: 'D' }).endsWith('  - name: C\n    type: list\n    limit: 3\n  - name: D\n    type: list\n    limit: 3\n'))
+  assert.equal(editBase(VSRC, { type: 'view-duplicate', view: 'C', name: '' }), VSRC)
+})
+test('editBase: view add, rename, type, order, hide, displayName change only their lines', () => {
+  const a = editBase(VSRC, { type: 'view-add', view: { type: 'list', name: 'List 2', order: ['file.name', 'status'] } })
+  assert.deepEqual(diffLines(VSRC, a), { del: [], add: ['  - type: list', '    name: List 2', '    order:', '      - file.name', '      - status'] })
+  const r = editBase(VSRC, { type: 'view-rename', view: 'B', name: 'Gallery' })
+  assert.deepEqual(diffLines(VSRC, r), { del: ['    name: B'], add: ['    name: Gallery'] })
+  const ty = editBase(VSRC, { type: 'set', view: 'B', key: 'type', value: 'table' })
+  assert.deepEqual(diffLines(VSRC, ty), { del: ['  - type: cards'], add: ['  - type: table'] })
+  const o = editBase(VSRC, { type: 'order', view: 'A', order: ['status', 'file.name'] })
+  assert.deepEqual(diffLines(VSRC, o), { del: [], add: ['      - status'] })
+  const hide = editBase(o, { type: 'order', view: 'A', order: ['file.name'] })
+  assert.equal(hide, VSRC)
+  const dn = editBase(VSRC, { type: 'property', id: 'status', key: 'displayName', value: 'State' })
+  assert.deepEqual(diffLines(VSRC, dn), { del: [], add: ['properties:', '  status:', '    displayName: State'] })
+  assert.equal(editBase(dn, { type: 'property', id: 'status', key: 'displayName', value: null }), dn.replace('properties:\n  status:\n    displayName: State\n', 'properties:\n  status:\n'))
+})
+
+// ------------------------------------------------------------ shared pages: prefiltered rows
+test('toNotes: shared-page rows use the name as the path and keep the id', () => {
+  const ns = toNotes([{ id: 'r1', name: 'Burrow 1.0.md', fm: 'status: Done', mtime: 1, ctime: 1, size: 9 }, { id: 'r2', name: 'Bare', fm: null }])
+  assert.equal(ns[0].path, 'r1/Burrow 1.0.md'); assert.equal(ns[0].file.basename, 'Burrow 1.0'); assert.equal(ns[0].file.folder, ''); assert.equal(ns[0].id, 'r1')
+  // two shared rows with the same name stay separate
+  const dup = toNotes([{ id: 'r0', name: 'Notes.md', fm: '' }, { id: 'r1', name: 'Notes.md', fm: '' }])
+  assert.notEqual(dup[0].path, dup[1].path); assert.equal(dup[1].file.name, 'Notes.md')
+  assert.equal(ns[1].path, 'r2/Bare.md'); assert.equal(ns[1].file.basename, 'Bare')
+})
+test('runView prefiltered: no filters run; sort, group, formulas and fields still do', () => {
+  const B = `filters: 'base == "x"'
+formulas:
+  twice: rating * 2
+views:
+  - type: table
+    name: T
+    filters: 'rating > 100'
+    order: [file.name, status, formula.twice, tags]
+    sort:
+      - property: rating
+        direction: DESC
+    groupBy: status
+`
+  const rows = [{ id: 'a', name: 'A.md', fm: 'status: Done\nrating: 3\ntags: [x]' }, { id: 'b', name: 'B.md', fm: 'status: Done\nrating: 5\ntags: [x, y]' },
+    { id: 'c', name: 'C.md', fm: 'status: Planned\nrating: 4' }, { id: 'd', name: 'D.md', fm: 'status: Planned\nrating: 1' }]
+  const cfg = parseBase(B).config, ns = toNotes(rows)
+  assert.equal(runView(cfg, ns, { viewName: 'T' }).view.total, 0, 'without the option the filters exclude them')
+  const r = runView(cfg, ns, { viewName: 'T', prefiltered: true })
+  assert.equal(r.view.total, 4)
+  assert.deepEqual(r.view.groups.map(g => [g.label, g.rows.map(x => x.path)]), [['Done', ['b/B.md', 'a/A.md']], ['Planned', ['c/C.md', 'd/D.md']]])
+  assert.deepEqual(r.view.groups[0].rows.map(x => x.id), ['b', 'a'])
+  assert.equal(r.view.groups[0].rows[0].cells['formula.twice'], 10)
+  assert.equal(r.view.groups[0].rows[0].cells['file.name'].text, 'B')
+  assert.equal(r.view.columns.find(c => c.id === 'status').field.type, 'select')
+  assert.equal(r.view.columns.find(c => c.id === 'tags').field.type, 'multiselect')
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(r.view.propKeys, ['rating', 'status', 'tags'])
+})

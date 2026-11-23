@@ -270,6 +270,9 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-table:hover .bw-table-ctl, .bw-table:focus-within .bw-table-ctl { opacity: 1; }
 .bw-tbtn { font: inherit; font-size: 12px; color: var(--muted); background: none; border: 1px solid var(--border); border-radius: var(--radius); padding: 1px 8px; cursor: pointer; }
 .bw-tbtn:hover { background: var(--hover); color: var(--fg); }
+/* the ← → pair sits apart from the add/remove buttons */
+.bw-tbtn-move { padding: 1px 6px; }
+.bw-tbtn-move[data-act="colLeft"] { margin-left: 6px; }
 .bw-tbtn-wide { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; }
 .bw-tbtn-wide svg { flex: none; }
 .bw-wide .bw-table-wrap { width: 100%; }

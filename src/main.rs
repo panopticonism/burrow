@@ -3,6 +3,7 @@
 mod api;
 mod assets;
 mod auth;
+mod bases;
 mod error;
 mod files;
 mod history;
@@ -210,6 +211,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/delete", post(api::delete_item))
         .route("/api/search", get(api::search))
         .route("/api/props", get(props::get_props))
+        .route("/api/base-rows", get(bases::get_base_rows))
         .route("/api/file", get(files::get_file))
         .route("/api/refs", get(files::get_refs))
         .route("/api/upload", post(files::upload).layer(DefaultBodyLimit::disable()))

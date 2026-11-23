@@ -136,7 +136,7 @@ fn row(path: String, abs: &Path) -> Option<PropRow> {
 }
 
 /// Rows for `files`, read in parallel (they're independent and mostly I/O wait).
-fn rows(files: Vec<(String, PathBuf)>) -> Vec<PropRow> {
+pub(crate) fn rows(files: Vec<(String, PathBuf)>) -> Vec<PropRow> {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
     if files.len() < 256 || threads == 1 {
         return files.into_iter().filter_map(|(p, a)| row(p, &a)).collect();

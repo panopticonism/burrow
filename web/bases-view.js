@@ -18,6 +18,14 @@ const IC = {
   filter: svg('<path d="M2.5 3.5h11L9.25 8.5v4.25l-2.5 1v-5.25z"/>'),
   back: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
   clear: svg('<path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8.5h5l.5-8.5"/>'),
+  rename: svg('<path d="M9.75 3.75l2.5 2.5M3 13l.6-2.6 7.4-7.4a1.06 1.06 0 0 1 1.5 0l1 1a1.06 1.06 0 0 1 0 1.5L6.1 12.9z"/>'),
+  left: svg('<path d="M12.5 8h-9M7 4.5L3.5 8 7 11.5"/>'), right: svg('<path d="M3.5 8h9M9 4.5l3.5 3.5L9 11.5"/>'),
+  hide: svg('<path d="M2 8s2.25-4.25 6-4.25S14 8 14 8s-2.25 4.25-6 4.25S2 8 2 8z"/><circle cx="8" cy="8" r="1.75"/><path d="M3 13L13 3"/>'),
+  grip: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="6" cy="4" r="1"/><circle cx="10" cy="4" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="6" cy="12" r="1"/><circle cx="10" cy="12" r="1"/></svg>',
+  chev: svg('<path d="M4.5 6.25L8 9.75l3.5-3.5"/>'),
+  props: svg('<path d="M2.5 4h2M7 4h6.5M2.5 8h6M11 8h2.5M2.5 12h2M7 12h6.5"/><circle cx="5.75" cy="4" r="1.25"/><circle cx="9.75" cy="8" r="1.25"/><circle cx="5.75" cy="12" r="1.25"/>'),
+  copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75a1.25 1.25 0 0 0-1.25-1.25h-5.5A1.25 1.25 0 0 0 2.5 3.75v5.5a1.25 1.25 0 0 0 1.25 1.25H5.5"/>'),
+  trash: svg('<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>'),
   wideFull: svg('<path d="M2.75 3.5v9M13.25 3.5v9M5.5 8h5"/>'),
   code: svg('<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/>'),
   // the page-table width icons (editor.js WIDE_ICON): stretch out, and shrink in
@@ -104,7 +112,7 @@ export function renderBase(host, o) {
   const st = memo.get(key) || { view: o.viewName || null, sort: null, filter: null, size: {}, width: {} }
   memo.set(key, st)
   if (o.viewName && !st.touched) st.view = o.viewName
-  let rows = null, notes = null, err = null, newPath = null, alive = true, pop = null
+  let rows = null, notes = null, err = null, newPath = null, alive = true, pop = null, loading = false
   const parsed = parseBase(o.text || '')
   // a fresh copy of the text (mounting fetches it) also updates views of the same base already shown
   const sync = text => {
@@ -117,6 +125,7 @@ export function renderBase(host, o) {
   const canSave = () => !o.readOnly && !!data.saveBase
   host.classList.add('bv')
   host.classList.toggle('bv-embed', !!o.embed)
+  host.classList.toggle('bv-shared', !!data.viewRows)
   // the editor must not treat typing and clicks inside a view as edits to its own text
   for (const t of ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'paste', 'copy', 'cut', 'click', 'mousedown', 'change', 'focusin', 'focusout', 'dragstart', 'drop', 'compositionstart', 'compositionend'])
     host.addEventListener(t, e => e.stopPropagation())
@@ -124,7 +133,25 @@ export function renderBase(host, o) {
   const unsub = data.subscribe?.(() => { if (!host.isConnected) return stop(); load() })
   function stop() { alive = false; unsub?.(); unshare(); pop?.close(false) }
 
+  // Shared pages (data.viewRows): the server sends each view's rows already filtered, without paths;
+  // they're fetched per view and cached. Everything is read-only and nothing links anywhere.
+  const shared = !!data.viewRows, byView = new Map()
+  function viewKey() {
+    const vs = Array.isArray(parsed.config?.views) ? parsed.config.views : []
+    const i = Math.max(0, vs.findIndex(x => x && x.name === st.view))
+    return vs[i]?.name != null ? String(vs[i].name) : i
+  }
   async function load() {
+    if (shared) {
+      const k = viewKey()
+      try {
+        const r = await data.viewRows(k)
+        if (!alive) return
+        byView.set(k, { raw: r.rows || [], notes: toNotes(r.rows || []), truncated: !!r.truncated })
+        err = null
+      } catch (e) { if (!alive) return; err = e }
+      return draw()
+    }
     try { const r = await data.props(); if (!alive) return; if (r !== rows) { rows = r; notes = toNotes(r, resolverFor(data)); fmCache.clear() } err = null }
     catch (e) { if (!alive) return; err = e }
     draw()
@@ -135,7 +162,7 @@ export function renderBase(host, o) {
     const views = Array.isArray(cfg.views) && cfg.views.length ? cfg.views : [{ type: 'table', name: 'Table' }]
     let i = Math.max(0, views.findIndex(v => v && v.name === st.view))
     if (st.sort && st.sort.view === views[i].name) cfg = { ...cfg, views: views.map((v, j) => j === i ? { ...v, sort: [{ property: st.sort.id, direction: st.sort.dir }] } : v) }
-    return runView(cfg, notes, { viewName: views[i].name, thisPath: o.thisPath || o.path, basePath: o.path, now: new Date(), resolve: resolverFor(data) })
+    return runView(cfg, notes, { viewName: views[i].name, thisPath: o.thisPath || o.path, basePath: o.path, now: new Date(), resolve: resolverFor(data), prefiltered: shared })
   }
   // the local filter ("Status is any of …"), applied after the view runs
   function filtered(v) {
@@ -146,11 +173,28 @@ export function renderBase(host, o) {
     return { ...f, label: c.label || c.id, field: c.field }
   }
 
+  // the control that has focus, as a selector that finds its twin after a redraw
+  function focusKey(a) {
+    if (!a || !host.contains(a) || pop?.el.contains(a)) return null
+    const q = CSS.escape
+    if (a.matches('.bv-th')) return `[data-col-head="${q(a.closest('th').dataset.colHead)}"] .bv-th`
+    if (a.matches('.bv-tab')) return `.bv-tab[data-view="${q(a.dataset.view)}"]`
+    if (a.matches('td[data-col]')) return `[data-path="${q(a.closest('tr').dataset.path)}"] td[data-col="${q(a.dataset.col)}"]`
+    for (const c of ['bv-more', 'bv-addcol', 'bv-tab-add', 'bv-tab-more', 'bv-fchip-main', 'bv-new']) if (a.classList.contains(c)) return '.' + c
+    return null
+  }
   function draw() {
     const fe = pop && pop.el.contains(document.activeElement) ? document.activeElement : null
+    const fk = focusKey(document.activeElement)
     host.replaceChildren()
     host.classList.remove('bv-w-fit', 'bv-w-extra')
-    if (err) return host.append(err.status === 403 ? stateCard('Bases aren’t shown in shared links.', 'This view lists other notes.')
+    if (shared && !err) {
+      const got = byView.get(viewKey())
+      if (!got) { host.append(skeleton()); if (!loading) { loading = true; load().finally(() => { loading = false }) } return }
+      rows = got.raw; notes = got.notes
+    }
+    if (err) return host.append(shared && (err.status === 422 || err.status === 404 || err.status === 403) ? unavailable()
+      : err.status === 403 ? stateCard('Bases aren’t shown in shared links.', 'This view lists other notes.')
       : stateCard('Couldn’t load this base.', err.message, ['Try again', () => { err = null; draw(); load() }]))
     if (!notes) return host.append(skeleton())
     let r
@@ -168,12 +212,14 @@ export function renderBase(host, o) {
     const shown = v.groups.reduce((a, g) => a + g.rows.length, 0)
     if (!shown) host.append(flt ? stateCard('No notes match this filter.', `Nothing here has ${flt.label} set to ${flt.values.join(' or ')}.`, ['Clear filter', () => { st.filter = null; draw() }]) : empty())
     else host.append(v.type === 'cards' ? cards(v) : v.type === 'list' ? list(v) : table(v))
+    if (shared && byView.get(viewKey())?.truncated) host.append(h('p', 'bv-trunc', `Showing the first ${notes.length.toLocaleString()} rows`))
     if (newPath) { const t = host.querySelector(`[data-path="${CSS.escape(newPath)}"] .bv-title`); newPath = null; if (t) renameInline(t) }
+    if (fk && (!document.activeElement || document.activeElement === document.body)) host.querySelector(fk)?.focus({ preventScroll: true })
     // an open dropdown follows its anchor across redraws
     if (pop) {
       const a = pop.sel && host.querySelector(pop.sel)
       if (!a) pop.close(true)
-      else { pop.anchor = a; host.append(pop.el); pop.place(); if (fe && pop.el.contains(fe)) fe.focus({ preventScroll: true }) }
+      else { pop.anchor = a; if (a.hasAttribute('aria-haspopup')) a.setAttribute('aria-expanded', 'true'); host.append(pop.el); pop.repaint?.(r.view); pop.place(); if (fe && fe.isConnected && pop.el.contains(fe)) fe.focus({ preventScroll: true }) }
     }
   }
 
@@ -181,12 +227,31 @@ export function renderBase(host, o) {
   function head(r, v, flt) {
     const bar = h('div', 'bv-head'), tabs = h('div', 'bv-tabs')
     tabs.setAttribute('role', 'tablist')
-    for (const x of r.views) {
-      const b = h('button', 'bv-tab', x.name || 'View')
-      b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(x.name === v.name))
+    const canViews = canSave() && Array.isArray(parsed.config?.views) && parsed.config.views.length > 0
+    const tabEls = []
+    r.views.forEach((x, i) => {
+      const on = x.name === v.name, b = h('button', 'bv-tab', x.name || 'View')
+      b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(on)); b.dataset.view = x.name
       b.prepend(Object.assign(h('span', 'bv-tab-ic'), { innerHTML: IC[x.type] || IC.base }))
-      b.onclick = () => { st.view = x.name; st.touched = true; pop?.close(true); draw() }
-      tabs.append(b)
+      b.onclick = () => { if (b.dataset.dragged) return; st.view = x.name; st.touched = true; pop?.close(true); draw() }
+      if (canViews) {
+        b.oncontextmenu = e => { e.preventDefault(); tabMenu(b, r, i) }
+        b.onkeydown = e => { if (e.key === 'F2') { e.preventDefault(); renameTab(b, r, i) } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); tabMenu(b, r, i) } }
+        b.onpointerdown = e => dragSort(e, b, tabEls, (from, to) => moveView(r, from, to), () => tabs)
+      }
+      tabEls.push(b); tabs.append(b)
+      if (on && canViews) {
+        const m = h('button', 'bv-tab-more'); m.type = 'button'; m.innerHTML = IC.chev
+        m.title = 'View settings'; m.setAttribute('aria-label', `“${x.name}” view settings`); m.setAttribute('aria-haspopup', 'menu')
+        m.onclick = () => tabMenu(m, r, i)
+        tabs.append(m)
+      }
+    })
+    if (canViews) {
+      const add = h('button', 'bv-tab-add'); add.type = 'button'; add.innerHTML = IC.plus
+      add.title = 'Add a view'; add.setAttribute('aria-label', 'Add a view'); add.setAttribute('aria-haspopup', 'menu')
+      add.onclick = () => addViewMenu(add, v)
+      tabs.append(add)
     }
     bar.append(tabs)
     if (flt) bar.append(filterChip(v, flt))
@@ -214,8 +279,10 @@ export function renderBase(host, o) {
   }
   // what the view options menu offers here: [section, ...items]; read-only gets Filter and Open only
   function viewItems(v) {
-    const out = [], ro = o.readOnly
+    const out = [], ro = o.readOnly || shared
+    if (shared) return v.columns.some(c => isPick(c.field)) ? [['filter']] : []
     if (v.columns.some(c => isPick(c.field))) out.push(['filter'])
+    if (canSave()) out.push(['props'])
     if (!ro) out.push(['width', ...(v.type === 'table' ? ['fit', 'full', 'extra'] : ['full', 'extra'])])
     if (!ro && v.type === 'cards') out.push(['size', 's', 'm', 'l'])
     const more = []
@@ -229,9 +296,10 @@ export function renderBase(host, o) {
     const curW = widthOf(v, st.width[v.name] ?? v.width), curS = st.size[v.name] || sizeOf(v.cardSize)
     openPop(b, '.bv-more', (el, P) => {
       menuKeys(el, P)
-      viewItems(v).forEach(([sec, ...items], i) => {
-        if (i) el.append(h('hr'))
-        if (sec === 'filter') {
+      viewItems(v).forEach(([sec, ...items], i, all) => {
+        if (i && !(sec === 'props' && all[i - 1][0] === 'filter')) el.append(h('hr'))
+        if (sec === 'props') el.append(mi('Properties…', IC.props, () => { P.close(false); propsPanel(b, v) }))
+        else if (sec === 'filter') {
           const f = st.filter?.view === v.name ? st.filter : null
           el.append(mi(f ? 'Edit filter…' : 'Filter…', IC.filter, () => { P.close(false); filterMenu(b, v) }))
         } else if (sec === 'width') {
@@ -245,8 +313,7 @@ export function renderBase(host, o) {
           if (it === 'source') el.append(mi('Show source', IC.code, () => { P.close(false); host.closest('.viewer')?.querySelector('.fv-src')?.click() }))
         }
       })
-    }, { cls: 'bv-menu bv-vmenu', align: 'right', onClose: () => b.setAttribute('aria-expanded', 'false') })
-    b.setAttribute('aria-expanded', 'true')
+    }, { cls: 'bv-menu bv-vmenu', align: 'right' })
     focusFirst(pop.el)
   }
   // the active filter, removable, next to the tabs
@@ -278,6 +345,17 @@ export function renderBase(host, o) {
     saving = p.catch(() => {})
     return p
   }
+  // one edit of the .base file: a single save, then a redraw that keeps the view where it is on screen
+  async function change(make, after) {
+    const sc = scrollParent(host), top0 = host.getBoundingClientRect().top
+    let ok = true
+    try { await saveText(make) } catch (e) { ok = false; toast(e) }
+    if (ok) after?.()
+    if (!alive) return ok
+    draw()
+    if (sc) sc.scrollTop += host.getBoundingClientRect().top - top0
+    return ok
+  }
 
   function btn(text, icon, on, cls = '') {
     const b = h('button', 'bv-btn ' + cls, text)
@@ -291,6 +369,14 @@ export function renderBase(host, o) {
     c.append(Object.assign(h('span', 'bv-state-ic'), { innerHTML: IC.base }), h('p', 'bv-state-t', title))
     if (msg) c.append(h('p', 'bv-state-m', msg))
     if (action) c.append(btn(action[0], null, action[1]))
+    return c
+  }
+  // a shared page can't show this base (unsupported filters, or the embed isn't on the page)
+  function unavailable() {
+    const c = h('div', 'bv-unavail')
+    const tx = h('span', 'bv-unavail-tx')
+    tx.append(h('span', 'bv-unavail-name', stemOf(o.path || o.ref || '') || 'Base'), h('span', 'bv-state-m', 'This database view can’t be shown on a shared page.'))
+    c.append(Object.assign(h('span', 'bv-state-ic'), { innerHTML: IC.base }), tx)
     return c
   }
   const empty = () => stateCard('No notes match this view.', o.readOnly || !data.createNote ? 'Notes appear here when their properties match the base’s filters.' : 'Add one with New, or give a note the properties this base filters on.')
@@ -311,6 +397,11 @@ export function renderBase(host, o) {
     const P = { el, sel, anchor, closed: false }
     P.place = () => {
       const r = P.anchor.getBoundingClientRect(), vw = innerWidth, vh = innerHeight
+      // panels become a full-width sheet on small screens
+      if (opt.sheet && vw <= 720) {
+        Object.assign(el.style, { left: '8px', width: vw - 16 + 'px', minWidth: '0', top: Math.round(Math.min(r.bottom + 4, vh - el.offsetHeight - 8)) + 'px' })
+        return
+      }
       el.style.minWidth = Math.min(opt.cover ? Math.max(r.width + 2, 260) : r.width, vw - 16) + 'px'
       const w = el.offsetWidth, ht = el.offsetHeight
       let top = opt.cover ? r.top - 1 : r.bottom + 4, left = opt.cover ? r.left - 1 : opt.align === 'right' ? r.right - w : r.left
@@ -326,10 +417,12 @@ export function renderBase(host, o) {
       document.removeEventListener('pointerdown', outside, true)
       removeEventListener('scroll', P.place, true); removeEventListener('resize', P.place)
       el.remove()
+      if (P.anchor.hasAttribute('aria-haspopup')) P.anchor.setAttribute('aria-expanded', 'false')
       opt.onClose?.(commit)
       if (refocus && P.anchor.isConnected) P.anchor.focus({ preventScroll: true })
     }
     pop = P
+    if (anchor.hasAttribute('aria-haspopup')) anchor.setAttribute('aria-expanded', 'true')
     build(el, P)
     host.append(el)
     P.place()
@@ -369,18 +462,336 @@ export function renderBase(host, o) {
       const sort = dir => () => { st.sort = dir ? { view: v.name, id: c.id, dir } : null; P.close(false, true); draw() }
       el.append(mi('Sort ascending', IC.up, sort('ASC'), s === 'ASC'), mi('Sort descending', IC.down, sort('DESC'), s === 'DESC'))
       if (s) el.append(mi('Clear sort', IC.x, sort(null)))
+      if (canSave()) {
+        const ids = colIds(v), i = ids.indexOf(c.id)
+        el.append(h('hr'), mi('Rename…', IC.rename, () => renameCol(el, P, v, c)))
+        if (i > 0) el.append(mi('Move left', IC.left, () => { P.close(false, true); moveCol(v, c.id, i - 1) }))
+        if (i >= 0 && i < ids.length - 1) el.append(mi('Move right', IC.right, () => { P.close(false, true); moveCol(v, c.id, i + 1) }))
+        if (ids.length > 1) el.append(mi('Hide', IC.hide, () => {
+          P.close(false)
+          host.querySelector(`[data-col-head="${CSS.escape(ids[i + 1] ?? ids[i - 1])}"] .bv-th`)?.focus({ preventScroll: true })
+          setOrder(v, ids.filter(x => x !== c.id))
+        }))
+      }
       if (c.field?.type && propKey(c.id) && canSave()) {
-        el.append(h('div', 'bv-pop-sep'), h('div', 'bv-pop-label', 'Property type'))
-        const set = t => async () => {
-          P.close(false, true)
-          try { await saveText(t => editBase(t, { type: 'property', id: c.id, key: 'type', value: t })); draw() } catch (e) { toast(e) }
-        }
+        el.append(h('hr'), h('div', 'bv-pop-label', 'Property type'))
+        const set = ty => () => { P.close(false, true); change(t => editBase(t, { type: 'property', id: c.id, key: 'type', value: ty })) }
         const auto = h('span'); auto.append('Automatic', h('span', 'bv-mi-note', TYPE_LABEL[c.field.inferred] || 'Text'))
         el.append(mi(auto, TYPE_IC[c.field.inferred] || TYPE_IC.text, set(null), !c.field.configured))
         for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], set(t), c.field.configured && c.field.type === t))
       }
     }, { cls: 'bv-menu' })
     focusFirst(pop.el)
+  }
+
+  // ---- columns: order, rename, add. The view's `order` holds the shown columns, in order.
+  const colIds = v => v.columns.map(c => c.id)
+  const setOrder = (v, ids) => change(t => editBase(t, { type: 'order', view: v.name, order: ids }))
+  function moveCol(v, id, to, refocus = true) {
+    const ids = colIds(v).filter(x => x !== id)
+    ids.splice(to, 0, id)
+    return setOrder(v, ids).then(() => refocus && host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true }))
+  }
+  // the header menu turns into a name field; clearing it (or the property's own name) drops displayName
+  function renameCol(el, P, v, c) {
+    el.replaceChildren()
+    const f = h('form', 'bv-pop-form'), inp = h('input', 'bv-pop-input'), lab = h('label', 'bv-pop-label', 'Column name')
+    const id = 'bv-r' + Math.random().toString(36).slice(2, 8)
+    inp.id = id; lab.htmlFor = id; inp.value = c.label || ''; inp.autocomplete = 'off'; inp.spellcheck = false
+    inp.placeholder = c.prop || c.id
+    f.append(lab, inp)
+    f.onsubmit = e => {
+      e.preventDefault()
+      const t = inp.value.trim(), dflt = c.prop || c.id
+      P.close(false, true)
+      if (t === (c.label || '')) return
+      change(x => editBase(x, { type: 'property', id: c.id, key: 'displayName', value: t && t !== dflt ? t : null }))
+    }
+    inp.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); P.close(false, true) } }
+    el.append(f); P.place(); inp.focus(); inp.select()
+  }
+  // every column a view could show: front matter keys of the base's notes, then file fields and formulas
+  const FILE_IDS = ['file.name', 'file.folder', 'file.path', 'file.ext', 'file.size', 'file.ctime', 'file.mtime', 'file.tags', 'file.links']
+  function allCols(v) {
+    const P = parsed.config?.properties || {}, out = [], seen = new Set()
+    const add = (id, kind) => { if (seen.has(id)) return; seen.add(id); out.push({ id, kind, label: colLabel(id) }) }
+    for (const c of v.columns) add(c.id, c.kind)
+    for (const k of v.propKeys || []) if (![...seen].some(x => propKey(x) === k)) add(k, 'note')
+    for (const k of Object.keys(P)) add(k, /^file\./.test(k) ? 'file' : /^formula\./.test(k) ? 'formula' : 'note')
+    for (const k of Object.keys(parsed.config?.formulas || {})) add('formula.' + k, 'formula')
+    for (const k of FILE_IDS) if (!(k === 'file.name' && seen.has('file.basename'))) add(k, 'file')
+    return out
+  }
+  const FILE_NAMES = { 'file.name': 'Name', 'file.basename': 'Name', 'file.folder': 'Folder', 'file.path': 'Path', 'file.ext': 'Extension', 'file.size': 'Size', 'file.ctime': 'Created', 'file.mtime': 'Modified', 'file.tags': 'Tags', 'file.links': 'Links' }
+  function colLabel(id) {
+    const P = parsed.config?.properties || {}, k = propKey(id)
+    for (const x of [id, k && 'note.' + k, k]) if (x && P[x] && P[x].displayName != null) return String(P[x].displayName)
+    return FILE_NAMES[id] || (/^formula\./.test(id) ? id.slice(8) : k || id)
+  }
+  const colIcon = c => c.kind === 'file' || /^file\./.test(c.id) ? TYPE_IC.file : c.kind === 'formula' || /^formula\./.test(c.id) ? TYPE_IC.formula : TYPE_IC[c.field?.type] || TYPE_IC.text
+
+  // "+" at the end of the header row: pick a property, or type a new name (a front matter key once a cell gets a value)
+  function addColMenu(b, v) {
+    if (pop && pop.anchor === b) return pop.close(false)
+    openPop(b, '.bv-addcol', (el, P) => {
+      menuKeys(el, P)
+      const inp = h('input', 'bv-pop-input'), list = h('div', 'bv-pop-list'), shown = new Set(colIds(v))
+      inp.placeholder = 'Property name'; inp.setAttribute('aria-label', 'Property to add'); inp.autocomplete = 'off'; inp.spellcheck = false
+      const head = h('div', 'bv-pop-form'); head.append(inp)
+      el.append(head, list)
+      const cands = allCols(v).filter(c => !shown.has(c.id))
+      const add = id => { P.close(false, true); setOrder(v, [...colIds(v), id]).then(() => host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true })) }
+      const paint = () => {
+        const q = inp.value.trim(), lq = q.toLowerCase()
+        list.replaceChildren()
+        const hits = cands.filter(c => !lq || c.label.toLowerCase().includes(lq) || c.id.toLowerCase().includes(lq)).slice(0, 50)
+        if (hits.length) list.append(h('div', 'bv-pop-label', q ? 'Matching properties' : 'Properties'))
+        for (const c of hits) { const it = mi(c.label, colIcon(c), () => add(c.id)); if (c.label !== c.id) it.append(h('span', 'bv-mi-note', c.id)); list.append(it) }
+        const exists = shown.has(q) || cands.some(c => c.id === q || c.label === q)
+        if (q && !exists && !/^(file|formula|this)\./.test(q)) { if (hits.length) list.append(h('hr')); list.append(mi(h('span', '', 'Add “' + q + '”'), IC.plus, () => add(q))) }
+        if (!list.children.length) list.append(h('p', 'bv-pop-empty', q ? 'That column is already shown.' : 'Type a name for a new property.'))
+      }
+      inp.oninput = paint
+      inp.onkeydown = e => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.bv-mi')?.focus() }
+        else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.bv-mi')?.click() }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); P.close(false, true) }
+      }
+      el.addEventListener('keydown', e => { if (e.key === 'ArrowUp' && document.activeElement === list.querySelector('.bv-mi')) { e.preventDefault(); e.stopImmediatePropagation(); inp.focus() } }, true)
+      paint()
+      P.focus = inp
+    }, { cls: 'bv-menu bv-addmenu' })
+    pop.focus.focus()
+  }
+
+  // ---- views: add, rename, duplicate, change type, move, delete. Names are unique; the last view stays.
+  const VIEW_LABEL = { table: 'Table', cards: 'Cards', list: 'List' }
+  const viewNames = () => (parsed.config?.views || []).map((x, i) => x?.name != null ? String(x.name) : `View ${i + 1}`)
+  function freeName(base, taken = viewNames()) {
+    if (!taken.includes(base)) return base
+    for (let n = 2; ; n++) if (!taken.includes(`${base} ${n}`)) return `${base} ${n}`
+  }
+  const goView = name => { st.view = name; st.touched = true }
+  function addViewMenu(b, v) {
+    if (pop && pop.anchor === b) return pop.close(false)
+    openPop(b, '.bv-tab-add', (el, P) => {
+      menuKeys(el, P)
+      el.append(h('div', 'bv-pop-label', 'New view'))
+      for (const ty of ['table', 'cards', 'list']) el.append(mi(VIEW_LABEL[ty], IC[ty === 'table' ? 'base' : ty], () => {
+        P.close(false)
+        // "Table 2" when the base already has a table, and so on
+        const n = (parsed.config?.views || []).filter(x => (x?.type || 'table') === ty).length, label = VIEW_LABEL[ty]
+        const taken = viewNames()
+        let name = n ? '' : freeName(label)
+        for (let k = n + 1; !name; k++) if (!taken.includes(`${label} ${k}`)) name = `${label} ${k}`
+        const view = { type: ty, name, ...(v.columns.length ? { order: colIds(v) } : {}) }
+        change(t => editBase(t, { type: 'view-add', view }), () => goView(name)).then(() => tabFocus(name))
+      }))
+    }, { cls: 'bv-menu' })
+    focusFirst(pop.el)
+  }
+  const tabFocus = name => host.querySelector(`.bv-tab[data-view="${CSS.escape(name)}"]`)?.focus({ preventScroll: true })
+  function tabMenu(anchor, r, i) {
+    if (pop && pop.anchor === anchor) return pop.close(false)
+    const x = r.views[i], n = r.views.length
+    openPop(anchor, anchor.classList.contains('bv-tab-more') ? '.bv-tab-more' : `.bv-tab[data-view="${CSS.escape(x.name)}"]`, (el, P) => {
+      menuKeys(el, P)
+      el.append(mi('Rename', IC.rename, () => { P.close(false); renameTab(host.querySelector(`.bv-tab[data-view="${CSS.escape(x.name)}"]`), r, i) }),
+        mi('Duplicate', IC.copy, () => {
+          P.close(false)
+          const name = freeName(x.name + ' copy')
+          change(t => editBase(t, { type: 'view-duplicate', view: i, name }), () => goView(name)).then(() => tabFocus(name))
+        }))
+      el.append(h('hr'), h('div', 'bv-pop-label', 'Layout'))
+      for (const ty of ['table', 'cards', 'list']) el.append(mi(VIEW_LABEL[ty], IC[ty === 'table' ? 'base' : ty], () => {
+        P.close(false, true)
+        if (ty !== x.type) change(t => editBase(t, { type: 'set', view: i, key: 'type', value: ty }))
+      }, ty === x.type, 'menuitemradio'))
+      if (n > 1) {
+        el.append(h('hr'))
+        if (i > 0) el.append(mi('Move left', IC.left, () => { P.close(false); moveView(r, i, i - 1) }))
+        if (i < n - 1) el.append(mi('Move right', IC.right, () => { P.close(false); moveView(r, i, i + 1) }))
+        el.append(h('hr'))
+        const del = mi('Delete view', IC.trash, async () => {
+          P.close(false)
+          const ok = await confirmDlg({ title: `Delete the “${x.name}” view?`, body: 'The notes stay as they are. Only this view is removed from the base.', ok: 'Delete view' })
+          if (!ok) return tabFocus(x.name)
+          const next = r.views[i + 1]?.name ?? r.views[i - 1]?.name
+          change(t => editBase(t, { type: 'view-delete', view: i }), () => goView(next)).then(() => tabFocus(next))
+        })
+        del.classList.add('bv-mi-danger'); el.append(del)
+      }
+    }, { cls: 'bv-menu' })
+    focusFirst(pop.el)
+  }
+  function moveView(r, from, to) {
+    const name = r.views[from].name, shown = r.view.name
+    return change(t => editBase(t, { type: 'view-move', view: from, to }), () => goView(shown)).then(() => tabFocus(name))
+  }
+  // rename in place: the tab becomes a field; Enter or leaving saves, Esc cancels
+  function renameTab(b, r, i) {
+    if (!b) return
+    const old = r.views[i].name, inp = h('input', 'bv-tab-input')
+    inp.value = old; inp.setAttribute('aria-label', 'View name'); inp.size = Math.max(6, old.length + 1)
+    inp.autocomplete = 'off'; inp.spellcheck = false
+    let fin = false
+    const finish = keep => {
+      if (fin) return; fin = true
+      const t = inp.value.trim()
+      if (!keep || !t || t === old) { draw(); return tabFocus(old) }
+      if (viewNames().includes(t)) { toast(new Error(`There’s already a view named “${t}”.`)); draw(); return tabFocus(old) }
+      const was = st.view === old
+      change(x => editBase(x, { type: 'view-rename', view: i, name: t }), () => {
+        if (was) goView(t)
+        for (const k of ['width', 'size']) if (old in st[k]) { st[k][t] = st[k][old]; delete st[k][old] }
+      }).then(() => tabFocus(t))
+    }
+    inp.oninput = () => { inp.size = Math.max(6, inp.value.length + 1) }
+    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true) } else if (e.key === 'Escape') { e.preventDefault(); finish(false) } }
+    inp.onblur = () => finish(true)
+    b.replaceWith(inp); inp.focus(); inp.select()
+  }
+  // a confirm dialog in the app's .dlg look: Enter confirms, Esc or Cancel declines
+  function confirmDlg({ title, body, ok }) {
+    return new Promise(res => {
+      let yes = false
+      const d = h('dialog', 'dlg dlg-confirm'), hd = h('header'), x = h('button', 'icon-btn'), bd = h('div', 'dlg-body')
+      d.setAttribute('aria-label', title); d.tabIndex = -1
+      x.type = 'button'; x.title = 'Close'; x.setAttribute('aria-label', 'Close'); x.innerHTML = IC.x; x.onclick = () => d.close()
+      hd.append(h('h2', '', title), x)
+      const acts = h('div', 'confirm-actions'), no = h('button', 'btn', 'Cancel'), go = h('button', 'btn danger-solid', ok)
+      no.type = go.type = 'button'; no.onclick = () => d.close(); go.onclick = () => { yes = true; d.close() }
+      acts.append(no, go); bd.append(h('p', 'confirm-text', body), acts); d.append(hd, bd)
+      d.addEventListener('close', () => { d.remove(); res(yes) })
+      d.addEventListener('mousedown', e => { if (e.target === d) d.close() })
+      document.body.append(d); d.showModal(); go.focus()
+    })
+  }
+
+  // ---- Properties panel: every property, a switch to show it, drag (or Alt+↑/↓) to reorder the shown ones
+  function propsPanel(b, v) {
+    let q = ''
+    openPop(b, '.bv-more', (el, P) => {
+      el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Properties')
+      const top = h('div', 'bv-pp-head'), inp = h('input', 'bv-pop-input'), body = h('div', 'bv-pp-body')
+      inp.type = 'search'; inp.placeholder = 'Search properties'; inp.setAttribute('aria-label', 'Search properties'); inp.autocomplete = 'off'; inp.spellcheck = false
+      top.append(h('div', 'bv-pp-title', 'Properties'), inp)
+      el.append(top, body)
+      const paint = cur => {
+        v = cur || v
+        const focusId = fid
+        body.replaceChildren()
+        const ids = colIds(v), lq = q.trim().toLowerCase(), all = allCols(v)
+        const match = c => !lq || c.label.toLowerCase().includes(lq) || c.id.toLowerCase().includes(lq)
+        const shown = ids.map(id => all.find(c => c.id === id) || { id, label: colLabel(id), kind: 'note' }).filter(match)
+        const hidden = all.filter(c => !ids.includes(c.id)).filter(match)
+        const section = (title, list, on) => {
+          if (!list.length) return
+          const lab = h('div', 'bv-pop-label', title), ul = h('div', 'bv-pp-list'); ul.setAttribute('role', 'list')
+          for (const c of list) ul.append(rowOf(c, on, ids))
+          body.append(lab, ul)
+          if (on && !lq) for (const r of ul.children) r.querySelector('.bv-pp-grip').onpointerdown = e => dragRows(e, r, ul)
+        }
+        section('Shown in this view', shown, true)
+        section('Hidden', hidden, false)
+        if (!body.children.length) body.append(h('p', 'bv-pop-empty', 'No properties match.'))
+        if (focusId) body.querySelector(`.bv-pp-row[data-id="${CSS.escape(focusId)}"] .bv-switch`)?.focus({ preventScroll: true })
+      }
+      const rowOf = (c, on, ids) => {
+        const r = h('div', 'bv-pp-row'); r.dataset.id = c.id; r.setAttribute('role', 'listitem')
+        const grip = h('span', 'bv-pp-grip'); grip.innerHTML = on ? IC.grip : ''; if (on) grip.title = 'Drag to reorder'
+        const ic = h('span', 'bv-mi-ic'); ic.innerHTML = colIcon(v.columns.find(x => x.id === c.id) || c)
+        const name = h('span', 'bv-pp-name', c.label)
+        if (c.label !== c.id) name.title = c.id
+        const kind = /^file\./.test(c.id) ? 'file' : /^formula\./.test(c.id) ? 'formula' : null
+        if (kind) name.append(h('span', 'bv-pp-kind', kind))
+        const sw = h('button', 'bv-switch'); sw.type = 'button'; sw.setAttribute('role', 'switch'); sw.setAttribute('aria-checked', String(on))
+        sw.setAttribute('aria-label', (on ? 'Hide ' : 'Show ') + c.label)
+        const last = on && ids.length < 2
+        if (last) { sw.disabled = true; sw.title = 'A view shows at least one property' }
+        sw.onclick = () => setOrder(v, on ? ids.filter(x => x !== c.id) : [...ids, c.id])
+        sw.onkeydown = e => {
+          const rows = [...body.querySelectorAll('.bv-switch')], i = rows.indexOf(sw)
+          if (on && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault()
+            const j = ids.indexOf(c.id) + (e.key === 'ArrowUp' ? -1 : 1)
+            if (j >= 0 && j < ids.length) moveCol(v, c.id, j, false)
+          } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); rows[i + (e.key === 'ArrowDown' ? 1 : -1)]?.focus() }
+        }
+        r.append(grip, ic, name, sw)
+        return r
+      }
+      // drag a shown row by its grip; drop bar between rows
+      const dragRows = (e, r, ul) => {
+        if (e.button !== 0) return
+        e.preventDefault()
+        const rows = [...ul.children], from = rows.indexOf(r), grip = e.currentTarget
+        let to = from, bar = null
+        grip.setPointerCapture?.(e.pointerId)
+        r.classList.add('bv-dragsrc')
+        const move = ev => {
+          const rs = rows.map(x => x.getBoundingClientRect())
+          let g = rs.findIndex(x => ev.clientY < x.top + x.height / 2); if (g < 0) g = rs.length
+          to = g
+          if (!bar) { bar = h('div', 'bv-dropbar bv-dropbar-h'); host.append(bar) }
+          const y = g < rs.length ? rs[g].top : rs.at(-1).bottom, u = ul.getBoundingClientRect()
+          Object.assign(bar.style, { top: Math.round(y - 1) + 'px', left: Math.round(u.left) + 'px', width: Math.round(u.width) + 'px' })
+          bar.hidden = g === from || g === from + 1
+        }
+        const end = ev => {
+          grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', end); grip.removeEventListener('pointercancel', end)
+          bar?.remove(); r.classList.remove('bv-dragsrc')
+          const dest = to > from ? to - 1 : to
+          if (ev.type === 'pointerup' && dest !== from) moveCol(v, r.dataset.id, dest, false)
+        }
+        grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end)
+      }
+      // which row has focus, so a repaint after a save puts it back
+      let fid = null
+      body.addEventListener('focusin', e => { fid = e.target.closest('.bv-pp-row')?.dataset.id ?? null })
+      inp.addEventListener('focusin', () => { fid = null })
+      inp.oninput = () => { q = inp.value; paint() }
+      el.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.preventDefault(); P.close(false, true) }
+        else if (e.key === 'ArrowDown' && e.target === inp) { e.preventDefault(); body.querySelector('.bv-switch:not(:disabled)')?.focus() }
+      })
+      P.repaint = cur => paint(cur)
+      paint()
+      P.focus = inp
+    }, { cls: 'bv-ppanel', align: 'right', sheet: true })
+    pop.focus.focus()
+  }
+
+  // drag to reorder: header cells (columns) and view tabs. A press that moves 5px starts a drag; a drop
+  // bar shows where it lands. `items` are the elements in order, `axis` x; done(from, to) on drop.
+  function dragSort(e, src, items, done, frame) {
+    if (e.button !== 0 || e.pointerType === 'touch') return
+    const x0 = e.clientX, from = items.indexOf(src)
+    let on = false, to = from, bar = null
+    const move = ev => {
+      if (!on) {
+        if (Math.abs(ev.clientX - x0) < 5) return
+        on = true; src.setPointerCapture?.(ev.pointerId)
+        bar = h('div', 'bv-dropbar'); host.append(bar)
+        src.classList.add('bv-dragsrc'); host.classList.add('bv-dragging')
+      }
+      const rs = items.map(x => x.getBoundingClientRect())
+      let g = rs.findIndex(r => ev.clientX < r.left + r.width / 2)
+      if (g < 0) g = rs.length
+      to = g
+      const x = g < rs.length ? rs[g].left : rs.at(-1).right, fr = (frame?.() || src).getBoundingClientRect()
+      Object.assign(bar.style, { left: Math.round(x - 1) + 'px', top: Math.round(fr.top) + 'px', height: Math.round(fr.height) + 'px' })
+      bar.hidden = g === from || g === from + 1
+    }
+    const end = ev => {
+      src.removeEventListener('pointermove', move); src.removeEventListener('pointerup', end); src.removeEventListener('pointercancel', end)
+      if (!on) return
+      bar?.remove(); src.classList.remove('bv-dragsrc'); host.classList.remove('bv-dragging')
+      src.dataset.dragged = '1'; setTimeout(() => delete src.dataset.dragged, 0)
+      const dest = to > from ? to - 1 : to
+      if (ev.type === 'pointerup' && dest !== from) done(from, dest)
+    }
+    src.addEventListener('pointermove', move); src.addEventListener('pointerup', end); src.addEventListener('pointercancel', end)
   }
 
   // ---- filter: one property, "is any of" a set of options; local to this view, not saved
@@ -480,7 +891,7 @@ export function renderBase(host, o) {
     }
     if (Array.isArray(val)) { for (const x of val) box.append(chip(x, row.path)); return box }
     if (f.kind === 'link') { box.append(chip(val, row.path)); return box }
-    if (f.kind === 'text' && /^https?:\/\/\S+$/i.test(f.text)) {
+    if (f.kind === 'text' && !shared && /^https?:\/\/\S+$/i.test(f.text)) {
       const u = h('a', 'bv-url', f.text.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''))
       u.tabIndex = 0; u.setAttribute('role', 'link'); u.title = f.text
       u.onclick = e => { e.preventDefault(); e.stopPropagation(); window.open(f.text, '_blank', 'noopener,noreferrer') }
@@ -498,6 +909,7 @@ export function renderBase(host, o) {
   }
   // no href: the editor's link handling (hover cards, click routing) stays out of views
   function linkEl(cls, text, path) {
+    if (shared) return h('span', cls.replace('bv-chip-link', '').trim() + ' bv-plain', text)
     const a = h('a', cls, text)
     a.tabIndex = 0; a.setAttribute('role', 'link'); a.title = 'Open ' + stemOf(path)
     a.onclick = e => { e.preventDefault(); e.stopPropagation(); data.open(path) }
@@ -724,14 +1136,21 @@ export function renderBase(host, o) {
       b.append(h('span', 'bv-th-t', c.label || c.id))
       b.title = (c.label || c.id) + (ty && TYPE_LABEL[ty] ? ' · ' + TYPE_LABEL[ty] : '')
       if (s) { b.append(Object.assign(h('span', 'bv-sort'), { innerHTML: s === 'DESC' ? IC.down : IC.up })); th.setAttribute('aria-sort', s === 'DESC' ? 'descending' : 'ascending') }
-      b.onclick = () => headMenu(b, v, c)
+      b.onclick = () => { if (!b.dataset.dragged) headMenu(b, v, c) }
+      if (canSave() && v.columns.length) b.onpointerdown = e => dragSort(e, b, [...hr.querySelectorAll('.bv-th')], (from, to) => moveCol(v, cols[from].id, to), () => wrap)
+      th.append(b); hr.append(th)
+    }
+    if (canSave()) {
+      const th = h('th', 'bv-th-add'), b = h('button', 'bv-addcol')
+      b.type = 'button'; b.innerHTML = IC.plus; b.title = 'Add a column'; b.setAttribute('aria-label', 'Add a column'); b.setAttribute('aria-haspopup', 'menu')
+      b.onclick = () => addColMenu(b, v)
       th.append(b); hr.append(th)
     }
     const thead = h('thead'); thead.append(hr); t.append(thead)
     const tb = h('tbody')
     for (const g of v.groups) {
       if (v.groups.length > 1 || g.label) {
-        const gr = h('tr', 'bv-group'), gh = h('th'); gh.colSpan = cols.length
+        const gr = h('tr', 'bv-group'), gh = h('th'); gh.colSpan = cols.length + (canSave() ? 1 : 0)
         gh.append(groupLabel(v, g), h('span', 'bv-group-n', String(g.rows.length))); gr.append(gh); tb.append(gr)
       }
       for (const row of g.rows) {
@@ -746,6 +1165,7 @@ export function renderBase(host, o) {
           }
           td.append(value(v, c.id, row)); tr.append(td)
         }
+        if (canSave()) tr.append(h('td', 'bv-td-add'))
         tb.append(tr)
       }
     }
@@ -755,7 +1175,7 @@ export function renderBase(host, o) {
 
   // ---- cards and list
   function cover(v, row) {
-    if (!v.image) return null
+    if (!v.image || shared) return null
     const val = row.cells[v.image] ?? row.cells[propKey(v.image)], f = formatValue(val)
     let src = null
     if (f.kind === 'link') { const p = linkTo(f.links?.[0], row.path); src = p ? data.url(p) : null }
