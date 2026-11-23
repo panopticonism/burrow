@@ -164,6 +164,18 @@ function placeMenu(menu, a) {
   menu.style.top = Math.round(top) + 'px'
   menu.style.left = Math.round(Math.max(8, Math.min(pt ? a.x : a.right - mw, vw - mw - 8))) + 'px'
 }
+// a submenu beside its parent menu `pm`, its top level with the item `ir`: right if there's room, else
+// left, else over the parent (narrow screens). Returns false when it had to overlay the parent.
+function placeSide(menu, pm, ir) {
+  const vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight, vw = innerWidth
+  menu.style.maxHeight = Math.max(160, vh - 16) + 'px'
+  const mw = menu.offsetWidth, mh = menu.offsetHeight
+  const right = pm.right + 4, left = pm.left - 4 - mw
+  const side = right + mw <= vw - 8 ? right : left >= 8 ? left : null
+  menu.style.top = Math.round(Math.max(8, Math.min(ir.top - 5, vh - mh - 8))) + 'px'
+  menu.style.left = Math.round(side ?? Math.max(8, Math.min(pm.left, vw - mw - 8))) + 'px'
+  return side != null
+}
 // climb out of elements a DOM point sits at the very end of (so new content lands after a link, not in it)
 function edgeOut(node, off, el) {
   while (node !== el && off === (node.nodeType === 3 ? node.nodeValue.length : node.childNodes.length)) {
@@ -3508,16 +3520,29 @@ export class Editor {
       }
     }
     const run = x => { if (x?.bwRun && enabled(x)) x.bwRun() }
-    const toFormat = () => {
-      close()
+    // Format opens beside the menu: on hover (after a short pause), on click, or with → / Enter. `kb`
+    // moves the keys into it; hover leaves them here until the pointer enters the submenu.
+    let hoverT = 0
+    const fmtItem = () => items.find(x => x.classList.contains('bw-tm-fmt'))
+    const toFormat = (kb = true) => {
+      clearTimeout(hoverT)
       const t = this.get(id)
-      if (t) this.openFmtMenu(t, { anchor, back: () => this.openTableMenu(this.get(id), { point, at, active: 'fmt' }) })
+      if (!t) return
+      if (this.fmenu?.sub === menu) { if (kb) this.fmenu.takeKeys(); return }
+      this.openFmtMenu(t, {
+        parent: menu, c: at.c, kb,
+        item: () => fmtItem()?.getBoundingClientRect(),
+        back: () => setActive(items.indexOf(fmtItem())),
+        changed: () => { const a = active; fill(); setActive(a) },
+      })
     }
+    const subClose = () => { clearTimeout(hoverT); if (this.fmenu?.sub === menu) this.fmenu.close() }
     const onKey = e => {
       if (e.isComposing) return
+      if (this.fmenu?.sub === menu && this.fmenu.hasKeys()) return // the open Format submenu reads them
       const k = e.key
       if (k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta') return
-      if (k === 'ArrowDown' || k === 'ArrowUp') step(k === 'ArrowDown' ? 1 : -1)
+      if (k === 'ArrowDown' || k === 'ArrowUp') { subClose(); step(k === 'ArrowDown' ? 1 : -1) }
       else if (k === 'Home' || k === 'End') { setActive(-1); step(k === 'Home' ? 1 : -1) }
       else if ((k === 'Enter' || k === ' ') && active >= 0) run(items[active])
       else if (k === 'ArrowRight' && items[active]?.classList.contains('bw-tm-fmt')) run(items[active])
@@ -3525,8 +3550,8 @@ export class Editor {
       else return close()
       e.preventDefault(); e.stopPropagation()
     }
-    const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn')) close() }
-    const onView = e => { if (menu.contains(e.target)) return; if (point) close(); else place() }
+    const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn, .bw-fmt-menu')) close() }
+    const onView = e => { if (menu.contains(e.target) || this.fmenu?.menu.contains(e.target)) return; if (point) close(); else place() }
     const onResize = () => close()
     const place = () => {
       const a = anchor()
@@ -3534,9 +3559,17 @@ export class Editor {
       placeMenu(menu, a)
     }
     menu.addEventListener('mousedown', e => e.preventDefault())
-    menu.addEventListener('pointermove', e => { const x = e.target.closest('.bw-tm-i'); if (x && enabled(x)) setActive(items.indexOf(x)) })
-    menu.addEventListener('pointerleave', () => setActive(-1))
-    menu.addEventListener('click', e => run(e.target.closest('.bw-tm-i')))
+    menu.addEventListener('pointermove', e => {
+      const x = e.target.closest('.bw-tm-i')
+      if (!x || !enabled(x) || items.indexOf(x) === active) return
+      setActive(items.indexOf(x))
+      clearTimeout(hoverT)
+      // hovering Format opens it; hovering another item closes it (a pause, so a diagonal move to it survives)
+      if (x.classList.contains('bw-tm-fmt')) hoverT = setTimeout(() => toFormat(false), 120)
+      else if (this.fmenu?.sub === menu) hoverT = setTimeout(() => { if (!this.fmenu?.menu.matches(':hover')) subClose() }, 200)
+    })
+    menu.addEventListener('pointerleave', () => { clearTimeout(hoverT); if (this.fmenu?.sub !== menu) setActive(-1) })
+    menu.addEventListener('click', e => { const x = e.target.closest('.bw-tm-i'); if (x?.classList.contains('bw-tm-fmt')) toFormat(true); else run(x) })
     const L = [[document, 'keydown', onKey, true], [document, 'mousedown', onDown, true], [window, 'resize', onResize], [window, 'scroll', onView, true]]
     for (const [t, n, f, cap] of L) t.addEventListener(n, f, !!cap)
     // without the caret in the table, the cell the menu acts on is outlined while it is open
@@ -3544,6 +3577,7 @@ export class Editor {
     const close = (refocus = false) => {
       if (this.tmenu?.menu !== menu) return
       this.tmenu = null
+      subClose()
       menu.remove()
       for (const [t, n, f, cap] of L) t.removeEventListener(n, f, !!cap)
       this.els.get(id)?.querySelectorAll('.bw-cell-target').forEach(x => x.classList.remove('bw-cell-target'))
@@ -3603,9 +3637,12 @@ export class Editor {
   // Decimals. The caret stays in its cell (keys are read while the menu is open); a pick applies at once
   // and the menu stays open so a kind and its decimals can be chosen in one go. It opens where the table
   // menu was (`anchor` -> the handle's rect or a point); `back` (the back button, ← or Esc) reopens that.
-  openFmtMenu(b, { anchor, back = null } = {}) {
+  // With `parent` (the table menu) it is a submenu beside it, level with the Format item (`item()`): keys stay
+  // with the table menu until the pointer enters it or `kb`/takeKeys() hands them over; ← and Esc give them back.
+  openFmtMenu(b, { anchor, back = null, parent = null, item: itemRect = null, c: col = null, kb = false, changed = null } = {}) {
     this.fmenu?.close()
-    const { c } = this.tableCol(b), id = b.id
+    const c = col ?? this.tableCol(b).c, id = b.id
+    let keys = !parent || kb, over = false
     const menu = h('div', 'menu bw-fmt-menu')
     menu.setAttribute('role', 'menu')
     menu.setAttribute('aria-label', 'Number format')
@@ -3614,6 +3651,14 @@ export class Editor {
     const cur = () => { const t = this.get(id); return t ? fmtSpec(t.fmt?.[c]) : null }
     const entry = (kind, dp, x) => (kind === 'pct' ? '%' : kind === 'num' ? 'num' : x) + (dp == null ? '' : ':' + dp)
     const place = () => {
+      if (parent) {
+        const ir = itemRect?.()
+        if (!ir || !parent.isConnected) return close()
+        const was = over
+        over = !placeSide(menu, parent.getBoundingClientRect(), ir)
+        if (over !== was) { fill(); placeSide(menu, parent.getBoundingClientRect(), ir) } // overlaying: show ←
+        return
+      }
       const a = anchor?.()
       if (!a) return close()
       placeMenu(menu, a)
@@ -3623,6 +3668,7 @@ export class Editor {
       const t = this.get(id)
       if (!t || t.type !== 'table') return close()
       this.setColFormat(t, c, v)
+      changed?.()
       fill()
       place()
     }
@@ -3633,7 +3679,7 @@ export class Editor {
       const head = String(inlineToText(t.rows[0]?.[c] ?? '')).trim()
       menu.textContent = ''
       const lab = h('div', 'bw-fmt-col')
-      if (back) {
+      if (back && (!parent || over)) {
         const bk = h('button', 'bw-fmt-back')
         bk.type = 'button'
         bk.tabIndex = -1
@@ -3722,7 +3768,7 @@ export class Editor {
     const setActive = n => { active = n; items.forEach((x, j) => x.classList.toggle('bw-active', j === n)) }
     const run = x => { if (x?.bwRun && x.getAttribute('aria-disabled') !== 'true') x.bwRun() }
     const onKey = e => {
-      if (e.target.closest?.('.bw-fmt-other')) return
+      if (!keys || e.target.closest?.('.bw-fmt-other')) return
       const k = e.key
       if (k === 'ArrowDown' || k === 'ArrowUp' || ((k === 'ArrowLeft' || k === 'ArrowRight') && items[active]?.classList.contains('bw-fmt-d'))) {
         const step = k === 'ArrowDown' || k === 'ArrowRight' ? 1 : -1
@@ -3730,13 +3776,14 @@ export class Editor {
       } else if ((k === 'Enter' || k === ' ') && active >= 0) run(items[active])
       else if (k === 'Escape' || (k === 'ArrowLeft' && back)) goBack()
       else if (k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta') return
-      else return close()
+      else { close(); if (parent) this.tmenu?.close(); return }
       e.preventDefault(); e.stopPropagation()
     }
-    const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn')) close() }
+    const onDown = e => { if (!menu.contains(e.target) && !parent?.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn')) close() }
     const onView = e => { if (!menu.contains(e.target)) place() }
     const onResize = () => close()
     menu.addEventListener('mousedown', e => { if (!e.target.closest('input')) e.preventDefault() })
+    menu.addEventListener('pointerenter', () => { keys = true })
     menu.addEventListener('pointermove', e => { const x = e.target.closest('.bw-fmt-i, .bw-fmt-d'); if (x) setActive(items.indexOf(x)) })
     menu.addEventListener('click', e => run(e.target.closest('.bw-fmt-i, .bw-fmt-d')))
     const L = [[document, 'keydown', onKey, true], [document, 'mousedown', onDown, true], [window, 'resize', onResize], [window, 'scroll', onView, true]]
@@ -3750,10 +3797,12 @@ export class Editor {
     }
     // back to the table menu (Esc without one: close, the caret is still in its cell)
     const goBack = () => { close(); if (back) back() }
-    this.fmenu = { id, menu, close }
+    const takeKeys = () => { keys = true; if (active < 0) setActive(Math.max(0, items.findIndex(x => x.getAttribute('aria-checked') === 'true'))) }
+    this.fmenu = { id, menu, close, sub: parent, hasKeys: () => keys, takeKeys }
     document.body.append(menu)
     fill()
     place()
+    if (parent && kb) takeKeys()
   }
 
   onfocusin(e) {
