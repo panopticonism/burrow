@@ -12,6 +12,11 @@ import { attachLinks } from './links.js'
 import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
 import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
 import { editTable, tableCan, widthOf } from './tables.js'
+import { asSheet } from './touch.js'
+import { attachKeyBar } from './kbbar.js'
+const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
+// an element that brings up the on-screen keyboard when focused
+const isTextField = e => !!e && e.nodeType === 1 && (e.isContentEditable || e.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color])') && !e.readOnly)
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
@@ -157,6 +162,7 @@ const ROW_KEYS = IS_MAC ? { up: ['⌘⇧↑', 'Meta+Shift+ArrowUp'], down: ['⌘
 // a fixed menu under a button's rect (right-aligned to it) or at a point {x, y}; flips up when there is no
 // room below and stays inside the visual viewport
 function placeMenu(menu, a) {
+  if (asSheet(menu)) return // a phone: a bottom sheet
   const vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight, vw = innerWidth
   menu.style.maxHeight = Math.max(160, vh - 16) + 'px'
   const mw = menu.offsetWidth, mh = menu.offsetHeight, pt = a.right == null
@@ -168,6 +174,7 @@ function placeMenu(menu, a) {
 // a submenu beside its parent menu `pm`, its top level with the item `ir`: right if there's room, else
 // left, else over the parent (narrow screens). Returns false when it had to overlay the parent.
 function placeSide(menu, pm, ir) {
+  if (asSheet(menu)) return false // a phone: a sheet over the parent one (with its ← back)
   const vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight, vw = innerWidth
   menu.style.maxHeight = Math.max(160, vh - 16) + 'px'
   const mw = menu.offsetWidth, mh = menu.offsetHeight
@@ -321,9 +328,11 @@ function syncScroll(ta) {
 function snapCodeSize(el) {
   try {
     const fam = getComputedStyle(el).getPropertyValue('--mono').trim() || 'monospace', c = document.createElement('canvas').getContext('2d')
-    c.font = '13.5px ' + fam
+    // 16px on touch screens: iOS zooms into any text field smaller than that when it's focused.
+    const base = matchMedia('(pointer: coarse)').matches ? 16 : 13.5
+    c.font = base + 'px ' + fam
     const a = c.measureText('0'.repeat(64)).width / 64
-    if (a > 0) el.style.setProperty('--code-fs', 13.5 * (Math.round(a * 64) / 64) / a + 'px')
+    if (a > 0) el.style.setProperty('--code-fs', base * (Math.round(a * 64) / 64) / a + 'px')
   } catch {}
 }
 function codeLabel(b) {
@@ -453,6 +462,7 @@ export class Editor {
     this.render()
     this.slash = attachSlashMenu(this)
     this.links = attachLinks(this, opts.links || {})
+    this.kbar = attachKeyBar(this)
   }
 
   // ---------------------------------------------------------- public API
@@ -523,6 +533,7 @@ export class Editor {
   }
   destroy() {
     this.slash?.destroy()
+    this.kbar?.destroy()
     this.links?.destroy?.()
     this.kmenu?.()
     this.tmenu?.close()
@@ -1207,6 +1218,10 @@ export class Editor {
     if (id && this.get(id)) this.focus(id, 'end')
   }
   selChanged() {
+    // a caret inside an embedded base outside its own inputs (a view tab or button took focus and the browser
+    // moved the selection along): drop it, or phones bring up the keyboard for nothing
+    { const a = sel().anchorNode, el = a && (a.nodeType === 1 ? a : a.parentElement)
+      if (el && sel().isCollapsed && this.root.contains(el) && el.closest('.bw-emb-basev') && !el.closest('input, textarea, select, [contenteditable="true"]')) { sel().removeAllRanges(); return } }
     if (!this.root.isConnected) return
     const s = sel(), root = this.root
     const inRoot = s.rangeCount && root.contains(s.anchorNode) && root.contains(s.focusNode)
@@ -1304,21 +1319,25 @@ export class Editor {
     this.renderProps(focus)
     this.changed()
   }
-  renderProps(focus) {
+  renderProps(focus, typing = false) {
     // replacing the panel blurs its focused field: that blur must not commit again
     this.propBusy = true
+    // on a phone a tap on a chip's × or a checkbox must not raise the keyboard: a text field only gets the
+    // focus back if one had it (the user was typing)
+    const kb = typing || !coarse() || isTextField(document.activeElement)
     try {
       const old = this.root.querySelector(':scope > .bw-props'), n = this.buildProps()
       if (old) { if (n) old.replaceWith(n); else old.remove() } else if (n) this.root.prepend(n)
     } finally { this.propBusy = false }
-    if (focus) this.focusProp(...focus)
+    if (focus) this.focusProp(focus[0], focus[1], kb)
   }
-  focusProp(key, part) {
+  focusProp(key, part, kb = true) {
     const pr = this.root.querySelector(':scope > .bw-props')
     if (!pr) return false
     const row = key == null ? pr : [...pr.querySelectorAll('.bw-prop')].find(r => r.dataset.key === key)
     const el = row && (row.querySelector(`[data-part="${part}"]`) || row.querySelector('[data-part]'))
     if (!el) return false
+    if (!kb && isTextField(el)) return true
     el.focus({ preventScroll: true })
     if (el.matches('textarea, input[type="text"]')) { const n = el.value.length; el.setSelectionRange(n, n) }
     return true
@@ -1327,7 +1346,7 @@ export class Editor {
     if (this.ro) return
     this.propsOpen = true
     this.propDraft = { type: 'text' }
-    this.renderProps([null, 'draft'])
+    this.renderProps([null, 'draft'], true)
   }
 
   buildProps() {
@@ -1881,7 +1900,8 @@ export class Editor {
     }
     const pick = x => { close(false); this.setCodeLang(b, x.bwV, x.bwCustom, st) }
     const outside = e => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(false) }
-    const onView = e => { if (!menu.contains(e.target)) close(false) }
+    // a sheet doesn't hang off the button: the keyboard opening for its filter (which may scroll or resize) leaves it be
+    const onView = e => { if (!menu.contains(e.target) && !menu.classList.contains('as-sheet')) close(false) }
     const close = focus => {
       if (this.lmenu?.menu !== menu) return
       this.lmenu = null
@@ -1911,12 +1931,13 @@ export class Editor {
     const mh = menu.offsetHeight, up = r.bottom + 4 + mh > vh - 8 && r.top - 4 - mh > 8
     menu.style.top = (up ? r.top - 4 - mh : r.bottom + 4) + 'px'
     menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px'
+    asSheet(menu)
     btn.setAttribute('aria-expanded', 'true')
     this.lmenu = { menu, btn, close }
     document.addEventListener('pointerdown', outside, true)
     addEventListener('resize', onView)
     addEventListener('scroll', onView, true)
-    inp.focus({ preventScroll: true })
+    if (!coarse()) inp.focus({ preventScroll: true }) // no keyboard on phones until the filter is tapped
     items[active]?.scrollIntoView({ block: 'center' })
   }
   // set a code block's language (undoable). A typed "dashboard finance" also sets the argument.
@@ -3428,6 +3449,9 @@ export class Editor {
     // keep focus in the table cell when using the table menu
     if (!this.ro && e.button === 2 && e.target.closest?.('.bw-cell') && this.root.contains(e.target) && !e.shiftKey) e.preventDefault()
     if (e.target.closest?.('.bw-tmenu-btn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
+    // buttons in an embedded base (view tabs, toolbar, headers): no caret in the page around them, which on
+    // phones would bring up the keyboard (the base redraws, the tapped button goes and the caret stays)
+    if (e.target.closest?.('.bw-emb-basev') && e.target.closest('button, [role="button"], [role="tab"]') && !e.target.closest('input, textarea, [contenteditable="true"]')) e.preventDefault()
   }
 
   onclick(e) {
@@ -3497,6 +3521,9 @@ export class Editor {
   // A table menu action (tables.js editTable) at cell `at`: the menu's cell, else the caret's, else the
   // last. One undo step. The re-render rebuilds the page and focuses a cell, which would scroll it: the
   // table stays at the same spot on screen instead.
+  // where a change made from a menu or button puts the caret: there, unless that would raise the keyboard on a
+  // touch screen that doesn't have it up (the user wasn't typing)
+  softFocus(f) { return !coarse() || isTextField(document.activeElement) ? f : null }
   tableAct(b, act, at = this.tableCol(b)) {
     if (act === 'delTable') return this.deleteTable(b)
     const sc = scrollParent(this.root), top0 = this.els.get(b.id)?.getBoundingClientRect().top
@@ -3504,7 +3531,7 @@ export class Editor {
     const to = editTable(this.blocks, b, act, at)
     if (!to) { this.pending = null; return }
     this.lastCell = { id: b.id, ...to }
-    this.render({ id: b.id, at: to })
+    this.render(this.softFocus({ id: b.id, at: to }))
     const t = this.els.get(b.id)
     if (sc && t && top0 != null) sc.scrollTop += t.getBoundingClientRect().top - top0
     this.changed()
@@ -3526,7 +3553,7 @@ export class Editor {
     this.blocks.splice(i, 1)
     if (!this.blocks.length) this.blocks.push(mk('p'))
     if (this.lastCell?.id === b.id) this.lastCell = null
-    this.render(target ? { id: target[0], at: target[1] } : { id: this.blocks[0].id })
+    this.render(this.softFocus(target ? { id: target[0], at: target[1] } : { id: this.blocks[0].id }))
     if (sc && top != null) sc.scrollTop = top
     this.changed()
   }
@@ -3637,8 +3664,8 @@ export class Editor {
       e.preventDefault(); e.stopPropagation()
     }
     const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn, .bw-fmt-menu')) close() }
-    const onView = e => { if (menu.contains(e.target) || this.fmenu?.menu.contains(e.target)) return; if (point) close(); else place() }
-    const onResize = () => close()
+    const onView = e => { if (menu.contains(e.target) || this.fmenu?.menu.contains(e.target)) return; if (point && !menu.classList.contains('as-sheet')) close(); else place() }
+    const onResize = () => { if (!menu.classList.contains('as-sheet')) close() }
     const place = () => {
       const a = anchor()
       if (!a) return close()
@@ -3867,7 +3894,7 @@ export class Editor {
     }
     const onDown = e => { if (!menu.contains(e.target) && !parent?.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn')) close() }
     const onView = e => { if (!menu.contains(e.target)) place() }
-    const onResize = () => close()
+    const onResize = () => { if (!menu.classList.contains('as-sheet')) close() }
     menu.addEventListener('mousedown', e => { if (!e.target.closest('input')) e.preventDefault() })
     menu.addEventListener('pointerenter', () => { keys = true })
     menu.addEventListener('pointermove', e => { const x = e.target.closest('.bw-fmt-i, .bw-fmt-d'); if (x) setActive(items.indexOf(x)) })

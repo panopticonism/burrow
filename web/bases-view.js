@@ -3,6 +3,8 @@
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
 import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, optionColor, COLORS, PROP_TYPES } from './bases.js'
 import { fmParse } from './md.js'
+import { asSheet } from './touch.js'
+const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
 
 const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
 const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
@@ -396,6 +398,7 @@ export function renderBase(host, o) {
     const el = h('div', 'bv-pop ' + (opt.cls || ''))
     const P = { el, sel, anchor, closed: false }
     P.place = () => {
+      if (asSheet(el)) return // a phone: every menu, panel and picker is a bottom sheet
       const r = P.anchor.getBoundingClientRect(), vw = innerWidth, vh = innerHeight
       // panels become a full-width sheet on small screens
       if (opt.sheet && vw <= 720) {
@@ -561,7 +564,7 @@ export function renderBase(host, o) {
       paint()
       P.focus = inp
     }, { cls: 'bv-menu bv-addmenu' })
-    pop.focus.focus()
+    if (!coarse()) pop.focus.focus()
   }
 
   // ---- views: add, rename, duplicate, change type, move, delete. Names are unique; the last view stays.
@@ -759,7 +762,7 @@ export function renderBase(host, o) {
       paint()
       P.focus = inp
     }, { cls: 'bv-ppanel', align: 'right', sheet: true })
-    pop.focus.focus()
+    if (!coarse()) pop.focus.focus()
   }
 
   // drag to reorder: header cells (columns) and view tabs. A press that moves 5px starts a drag; a drop
@@ -994,7 +997,7 @@ export function renderBase(host, o) {
         while (field.firstChild !== inp) field.firstChild.remove()
         inp.before(...chosen.map((x, i) => {
           const t = pill(x, colorIn({ options }, x)), b = h('button', 'bv-pill-x'); b.type = 'button'; b.tabIndex = -1; b.innerHTML = IC.x; b.setAttribute('aria-label', 'Remove ' + x)
-          b.onpointerdown = e => e.preventDefault(); b.onclick = () => { chosen.splice(i, 1); if (!multi) return P.close(true, true); paintField(); paintList(); inp.focus() }
+          b.onpointerdown = e => e.preventDefault(); b.onclick = () => { chosen.splice(i, 1); if (!multi) return P.close(true, true); paintField(); paintList(); if (!coarse()) inp.focus() }
           t.append(b); return t
         }))
         inp.placeholder = chosen.length ? '' : multi ? 'Search or add options…' : 'Search or create an option…'
@@ -1007,7 +1010,7 @@ export function renderBase(host, o) {
           if (sel) r.append(Object.assign(h('span', 'bv-opt-check'), { innerHTML: IC.check }))
           if (canColor) {
             const m = h('button', 'bv-opt-more'); m.type = 'button'; m.tabIndex = -1; m.innerHTML = IC.more; m.setAttribute('aria-label', 'Colour for ' + opt.value); m.title = 'Colour'
-            m.onpointerdown = e => e.preventDefault(); m.onclick = e => { e.stopPropagation(); coloring = opt; act = COLORS.indexOf(opt.color); paintList(); inp.focus() }
+            m.onpointerdown = e => e.preventDefault(); m.onclick = e => { e.stopPropagation(); coloring = opt; act = COLORS.indexOf(opt.color); paintList(); if (!coarse()) inp.focus() }
             r.append(m)
           }
         }
@@ -1025,7 +1028,7 @@ export function renderBase(host, o) {
         if (coloring) {
           hint.replaceChildren()
           const bk = h('button', 'bv-pop-back'); bk.type = 'button'; bk.innerHTML = IC.back; bk.setAttribute('aria-label', 'Back to options'); bk.tabIndex = -1
-          bk.onpointerdown = e => e.preventDefault(); bk.onclick = () => { coloring = null; act = -1; paintList(); inp.focus() }
+          bk.onpointerdown = e => e.preventDefault(); bk.onclick = () => { coloring = null; act = -1; paintList(); if (!coarse()) inp.focus() }
           hint.append(bk, 'Colour for ', pill(coloring.value, coloring.color))
           items = COLORS.map(col => ({ col }))
           COLORS.forEach((col, i) => {
@@ -1055,7 +1058,7 @@ export function renderBase(host, o) {
         if (!multi) { chosen = [opt.value]; return P.close(true, true) }
         chosen = chosen.includes(opt.value) ? chosen.filter(x => x !== opt.value) : [...chosen, opt.value]
         q = ''; inp.value = ''
-        paintField(); paintList(); act = options.indexOf(opt); mark(); inp.focus()
+        paintField(); paintList(); act = options.indexOf(opt); mark(); if (!coarse()) inp.focus()
       }
       async function recolor(opt, col) {
         coloring = null; act = options.indexOf(opt)
@@ -1065,7 +1068,7 @@ export function renderBase(host, o) {
           try { await saveText(t => editBase(t, { type: 'property', id, key: 'options', value: keep })); opt.configured = true; recolored = true; c.field.options = options.map(x => ({ ...x })) }
           catch (e) { opt.color = prev; toast(e) }
         }
-        if (!P.closed) { paintField(); paintList(); inp.focus() }
+        if (!P.closed) { paintField(); paintList(); if (!coarse()) inp.focus() }
       }
       inp.oninput = () => { q = inp.value; coloring = null; paintList(); act = q.trim() ? 0 : -1; mark() }
       inp.onkeydown = e => {
@@ -1094,7 +1097,7 @@ export function renderBase(host, o) {
       },
     })
     td.classList.add('bv-open')
-    P.focus.focus({ preventScroll: true })
+    if (!coarse()) P.focus.focus({ preventScroll: true })
   }
 
   function renameInline(a) {

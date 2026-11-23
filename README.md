@@ -20,6 +20,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Print and export:** print a page, or export it as its Markdown file, a self-contained HTML file or a PDF; download a folder as a .zip (see below).
 - **Trash:** deleted pages, folders and files go to the Trash in the sidebar. Preview them, restore them to where they were (missing folders are recreated, history comes back too), or delete them forever. They stay until you empty the trash, or for `BURROW_TRASH_DAYS`.
 - **Look:** light and dark themes, and a mobile layout.
+- **App:** install it on your phone's home screen or as a desktop app (see below).
 
 ### Editor shortcuts
 
@@ -57,6 +58,25 @@ Open http://localhost:8080. The image is built `FROM scratch` and contains only 
 cargo build --release
 BURROW_PASSWORD=change-me ./target/release/burrow
 ```
+
+## Install as an app
+
+Burrow is an installable web app (PWA) with its own icon. On an iPhone or iPad, open it in Safari, tap **Share → Add to Home Screen**. On Android, Chrome's **⋮ → Add to home screen**. On a desktop, Chrome or Edge's install button in the address bar, or Safari's **File → Add to Dock**.
+
+- It opens in its own window and fits around the notch and home indicator.
+- The installed app has its own login on iOS (separate from Safari), so you log in once in the app. Sessions last 30 days but live in the server's memory, so restarting the server logs everyone out.
+- A small service worker (`/sw.js`) keeps the app shell (the page, its scripts and styles, the icons) so the app still opens offline and says it's offline. It never stores notes, files, API responses or share pages, and it fetches from the network first, so a new server build shows up right away. It needs HTTPS (or `localhost`).
+- Installing from a share link opens the app at `/`, which is the owner login.
+
+### Icons
+
+The icons in `web/icons/` are all made from one master, `web/icons/icon.svg`. After changing it, regenerate the rest (favicons, the iOS touch icon, the manifest's regular and maskable icons, Safari's pinned-tab mask) with headless Chrome, then rebuild:
+
+```sh
+node scripts/icons.mjs      # CHROME=/path/to/chrome if it isn't in the usual place
+```
+
+The script needs only Node and Chrome, and writes palette PNGs of a few KB each.
 
 ## Configuration
 

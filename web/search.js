@@ -2,6 +2,7 @@
 // parses (words, "phrases", -exclude, in:Folder, tag:x, key:value). Lazy-loaded
 // (and preloaded on idle) by app.js, which passes its helpers as `ctx`.
 // Note text only ever reaches the DOM as text nodes.
+const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
 
 // ---------- query tokens (pure) ----------
 // The query string is the single source of truth: filter pickers append
@@ -90,7 +91,7 @@ function marked(el, s, ranges) {
 export function open(ctx, query) {
   if (X) {
     if (query != null) { X.input.value = query; X.run() }
-    X.input.focus(); return
+    if (!coarse()) X.input.focus(); return
   }
   const { el, I } = ctx
   const restore = focusKeeper()
@@ -194,11 +195,11 @@ export function open(ctx, query) {
     x.items = []
     const recent = ctx.lsGet('searches', []).slice(0, 5)
     const ex = el('div.sx-help', {}, ...EXAMPLES.map(([t, d]) => el('div.sx-ex', {},
-      el('button.sx-chip.code', { type: 'button', text: t, onclick: () => { input.value = withToken(input.value, t); input.focus(); run() } }),
+      el('button.sx-chip.code', { type: 'button', text: t, onclick: () => { input.value = withToken(input.value, t); if (!coarse()) input.focus(); run() } }),
       el('span', { text: d }))))
     const rec = recent.length > 0 && el('section.sx-sec', {},
       el('h3', { text: 'Recent searches' }),
-      ...recent.map(q => item(el('div.sx-item.sx-recent', {}, el('span.sx-ico', { html: I.clock }), el('span.sx-name', { text: q })), () => { input.value = q + ' '; input.focus(); run() })))
+      ...recent.map(q => item(el('div.sx-item.sx-recent', {}, el('span.sx-ico', { html: I.clock }), el('span.sx-name', { text: q })), () => { input.value = q + ' '; if (!coarse()) input.focus(); run() })))
     list.replaceChildren(...[rec, el('section.sx-sec', {}, el('h3', { text: 'Search syntax' }), ex)].filter(Boolean))
     foot.querySelector('.sx-took').textContent = ''
     select(0, false)
@@ -250,7 +251,7 @@ export function open(ctx, query) {
         el('button.sx-chip-x', { type: 'button', 'aria-label': 'Remove filter ' + text, title: 'Remove', html: I.close, onclick: () => {
           input.value = withoutToken(input.value, t)
           input.value = input.value ? input.value + ' ' : ''
-          input.focus(); run()
+          if (!coarse()) input.focus(); run()
         } }))
     }))
     chips.hidden = !ts.length
@@ -262,7 +263,7 @@ export function open(ctx, query) {
     const p = x.pick; x.pick = null
     try { p.menu.hidePopover?.() } catch {}
     p.menu.remove(); p.anchor.setAttribute('aria-expanded', 'false'); p.anchor.classList.remove('pressed')
-    if (focus) input.focus()
+    if (focus && !coarse()) input.focus()
   }
   // load: a function returning (a promise of) [{label, count?, icon?, pick | sub}]
   async function picker(anchor, title, load, opt = {}) {
@@ -278,7 +279,7 @@ export function open(ctx, query) {
     dlg.append(menu)
     try { menu.showPopover() } catch {}
     box.replaceChildren(el('p.sx-pick-note', { text: 'Loading…' }))
-    place(); filter.focus()
+    place(); if (!coarse()) filter.focus()
     let all
     try { all = await load() } catch { all = null }
     if (x.pick !== p) return
@@ -325,7 +326,7 @@ export function open(ctx, query) {
       menu.style.top = (r.bottom + 4 + h > innerHeight - 8 ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px'
     }
   }
-  const add = tok => { input.value = withToken(input.value, tok); input.focus(); run() }
+  const add = tok => { input.value = withToken(input.value, tok); if (!coarse()) input.focus(); run() }
   function pickFolder(btn) {
     picker(btn, 'Folders', () => [...ctx.nodes().values()].filter(n => n.dir).map(n => n.path).sort((a, b) => a.localeCompare(b))
       .map(p => ({ label: p, icon: I.folder, pick: () => add('in:' + quoteVal(p)) })))
@@ -372,8 +373,8 @@ export function open(ctx, query) {
   })
   document.body.append(dlg)
   dlg.showModal()
+  if (coarse() && document.activeElement === input) input.blur() // showModal() focuses it: no keyboard until it's tapped
   run()
-  input.focus()
-  if (query == null) input.select()
+  if (!coarse()) { input.focus(); if (query == null) input.select() }
   else { const n = input.value.length; input.setSelectionRange(n, n) }
 }

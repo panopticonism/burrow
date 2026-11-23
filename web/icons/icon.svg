@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Burrow app icon master (1024 grid). scripts/icons.mjs derives every icon from this file:
+       #bg is the full-bleed background, #mark the arch, #arch its outline (the silhouette icons use it alone).
+       The arch: centre line r 224 around (512, 556), legs to y 748, 96 wide with round ends. -->
+  <defs>
+    <linearGradient id="burrow-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d3b35"/>
+      <stop offset="1" stop-color="#302f2a"/>
+    </linearGradient>
+    <!-- the soft shade just inside the arch: the way into the burrow -->
+    <linearGradient id="burrow-hole" gradientUnits="userSpaceOnUse" x1="0" y1="380" x2="0" y2="692">
+      <stop offset="0" stop-color="#000" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <g id="bg"><rect width="1024" height="1024" fill="url(#burrow-bg)"/></g>
+  <g id="mark">
+    <path d="M336 748V556A176 176 0 0 1 688 556V748Z" fill="url(#burrow-hole)"/>
+    <path id="arch" d="M240 748V556A272 272 0 0 1 784 556V748A48 48 0 0 1 688 748V556A176 176 0 0 0 336 556V748A48 48 0 0 1 240 748Z" fill="#fdfcfa"/>
+  </g>
+</svg>

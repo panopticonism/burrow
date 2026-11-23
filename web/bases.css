@@ -360,3 +360,23 @@
   .bv-mi .bv-mi-note { display: none; }
 }
 .bv-table td:first-child { min-width: 10rem; }
+
+/* touch screens: room for a finger on the toolbar, in the pickers and menus; bigger hit areas for the small × */
+@media (hover: none) and (pointer: coarse) {
+  .bv-tab, .bv-btn, .bv-tab-input { height: 36px; }
+  .bv-tab-more, .bv-tab-add { height: 36px; width: 32px; }
+  .bv-more { width: 36px; }
+  .bv-mi { min-height: 44px; font-size: 15px; }
+  .bv-opt { min-height: 44px; }
+  .bv-opt-more { width: 36px; height: 36px; }
+  .bv-pop-back { width: 32px; height: 32px; }
+  .bv-check { width: 20px; height: 20px; }
+  .bv-chip-x, .bv-pill-x, .bv-fchip-x { position: relative; }
+  .bv-chip-x::after, .bv-pill-x::after, .bv-fchip-x::after { content: ''; position: absolute; inset: -8px; }
+  .bv-head, .bv-tabs, .bv-th { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .bv-mi:active, .bv-opt:active, .bv-tab:active, .bv-btn:active { background-color: var(--hover); }
+  .bv-cardi:hover { transform: none; } /* a tap leaves :hover stuck on iOS: no card left lifted */
+}
+/* a picker or menu as a bottom sheet (touch.js asSheet): the lists fill it */
+.as-sheet.bv-pop { display: flex; flex-direction: column; overflow: hidden; padding-inline: 4px !important; }
+.as-sheet.bv-pop .bv-sel-list, .as-sheet.bv-pop .bv-pp-body { max-height: none; }

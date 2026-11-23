@@ -1,6 +1,7 @@
 import { Editor } from './editor.js';
 import { splitFrontmatter, fmSet, fmAdd } from './md.js';
 import { safeFileName } from './print.js';
+import { asSheet, swipeDrawer, coarse } from './touch.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -63,9 +64,26 @@ const I = {
   audio: svg('<path d="M6 12.25V3.5l7-1.25v8.5"/><circle cx="4.5" cy="12.25" r="1.75"/><circle cx="11.5" cy="10.75" r="1.75"/>'),
   video: svg('<rect x="1.75" y="3.5" width="9" height="9" rx="1.25"/><path d="M10.75 7l3.5-2v6l-3.5-2"/>'),
   text: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/><path d="M6 8h4M6 10.25h4"/>'),
+  offline: svg('<path d="M2.5 2.5l11 11"/><path d="M8 12.75h.01"/><path d="M6 10.4a3 3 0 0 1 3.6-.3"/><path d="M3.6 8a6.4 6.4 0 0 1 2.3-1.45M8.6 6.4a6.4 6.4 0 0 1 3.8 1.6"/><path d="M1.5 5.6a9.5 9.5 0 0 1 2.6-1.7M7 3.55a9.5 9.5 0 0 1 7.5 2.05"/>'),
   file: svg('<path d="M10.5 5.5l-4.25 4.25a1.25 1.25 0 0 0 1.75 1.75l4.5-4.5a2.5 2.5 0 0 0-3.5-3.5l-4.5 4.5a3.75 3.75 0 0 0 5.3 5.3l3.7-3.7"/>'),
 };
-const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 24v-6a7 7 0 0 1 14 0v6" fill="none" stroke="var(--bg)" stroke-width="3.2" stroke-linecap="round"/></svg>';
+// The app icon's mark (web/icons/icon.svg, on a 32 grid), in the text colour.
+const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7.2" fill="currentColor"/><path d="M9 23.375v-6a7 7 0 0 1 14 0v6" fill="none" stroke="var(--bg)" stroke-width="3" stroke-linecap="round"/></svg>';
+
+// Room to keep popovers from the screen edges: 8px plus the safe-area inset (notch, home indicator).
+// env() can't be read from script, so a hidden probe carries it as padding.
+let edgesC = null;
+function edges() {
+  if (edgesC) return edgesC;
+  const p = document.createElement('div');
+  p.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:var(--sat) var(--sar) var(--sab) var(--sal)';
+  document.body.append(p);
+  const cs = getComputedStyle(p), v = k => 8 + (parseFloat(cs['padding' + k]) || 0);
+  edgesC = { t: v('Top'), r: v('Right'), b: v('Bottom'), l: v('Left') };
+  p.remove();
+  return edgesC;
+}
+addEventListener('resize', () => { edgesC = null; });
 
 const base = p => p.slice(p.lastIndexOf('/') + 1);
 const parentOf = p => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
@@ -188,8 +206,10 @@ async function api(method, url, body) {
   try {
     r = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
-    const e = new Error('Can’t reach the server'); e.status = 0; throw e;
+    setOffline(true);
+    const e = new Error(navigator.onLine === false ? 'You’re offline' : 'Can’t reach the server'); e.status = 0; throw e;
   }
+  setOffline(false);
   let data = null;
   try { data = await r.json(); } catch {}
   if (!r.ok) {
@@ -302,8 +322,17 @@ async function boot() {
       start();
     }
   } catch (e) {
-    card('Burrow', 'Couldn’t load: ' + e.message, el('button.btn.wide', { text: 'Try again', onclick: boot }));
+    if (e.status === 0) showOffline();
+    else card('Burrow', 'Couldn’t load: ' + e.message, el('button.btn.wide', { text: 'Try again', onclick: boot }));
   }
+}
+// The app opened (from the worker's cached shell, say) but the server can't be reached.
+// Coming back online retries on its own.
+function showOffline() {
+  const off = navigator.onLine === false;
+  card(off ? 'You’re offline' : 'Can’t reach Burrow',
+    off ? 'Your notes live on your server. Burrow opens them as soon as you’re back online.' : 'The server isn’t answering. Check that it’s running, then try again.',
+    el('button.btn.wide', { type: 'button', text: 'Try again', onclick: boot }));
 }
 
 function setPerms() {
@@ -381,6 +410,7 @@ function buildShell() {
 
   bindTree();
   bindTitle();
+  if (!S.fileShare) swipeDrawer(U.shell, side, { open: () => U.shell.classList.add('side-open'), close: closeSide, isOpen: () => U.shell.classList.contains('side-open') });
 }
 
 function closeSide() { if (U.shell) U.shell.classList.remove('side-open'); }
@@ -734,8 +764,9 @@ function dropdown(options, { value = options[0][0], label, disabled } = {}) {
     try { list.showPopover(); } catch {}
     const r = btn.getBoundingClientRect(), h = list.offsetHeight;
     list.style.minWidth = r.width + 'px';
-    list.style.left = Math.max(8, Math.min(r.left, innerWidth - list.offsetWidth - 8)) + 'px';
-    list.style.top = (r.bottom + 4 + h > innerHeight - 8 ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px';
+    const E = edges();
+    list.style.left = Math.max(E.l, Math.min(r.left, innerWidth - list.offsetWidth - E.r)) + 'px';
+    list.style.top = (r.bottom + 4 + h > innerHeight - E.b ? Math.max(E.t, r.top - h - 4) : r.bottom + 4) + 'px';
     btn.setAttribute('aria-expanded', 'true'); btn.setAttribute('aria-controls', id);
     document.addEventListener('pointerdown', outside, true);
     (items().find(b => b.getAttribute('aria-selected') === 'true') || items()[0]).focus();
@@ -752,9 +783,11 @@ function placePop(node, anchor, at) {
   document.body.append(node);
   // `at` ({x, y}) opens the menu at a point, e.g. where the user right-clicked
   const r = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y - 4 } : anchor.getBoundingClientRect(), w = node.offsetWidth, h = node.offsetHeight;
-  let x = Math.min(r.left, innerWidth - w - 8), y = r.bottom + 4;
-  if (y + h > innerHeight - 8) y = Math.max(8, r.top - h - 4);
-  node.style.left = Math.max(8, x) + 'px'; node.style.top = y + 'px';
+  const E = edges();
+  let x = Math.min(r.left, innerWidth - w - E.r), y = r.bottom + 4;
+  if (y + h > innerHeight - E.b) y = Math.max(E.t, r.top - h - 4);
+  node.style.left = Math.max(E.l, x) + 'px'; node.style.top = y + 'px';
+  asSheet(node); // a phone: along the bottom edge instead
   node.style.visibility = '';
   anchor.classList.add('pressed');
   pop = { el: node, anchor, sub: null, subItem: null };
@@ -826,8 +859,12 @@ function openSub(parentMenu, item, items, focus) {
   // beside the menu, level with the item: right if there's room, else left, else over it
   const pr = parentMenu.getBoundingClientRect(), ir = item.getBoundingClientRect(), w = s.offsetWidth, h = s.offsetHeight;
   const right = pr.right + 2, left = pr.left - 2 - w;
-  s.style.left = (right + w <= innerWidth - 8 ? right : left >= 8 ? left : Math.max(8, innerWidth - w - 8)) + 'px';
-  s.style.top = Math.max(8, Math.min(ir.top - 5, innerHeight - h - 8)) + 'px';
+  const E = edges();
+  s.style.left = (right + w <= innerWidth - E.r ? right : left >= E.l ? left : Math.max(E.l, innerWidth - w - E.r)) + 'px';
+  s.style.top = Math.max(E.t, Math.min(ir.top - 5, innerHeight - h - E.b)) + 'px';
+  // a phone: a sheet over its parent's, headed by the item it came from (a tap goes back to the parent)
+  if (asSheet(s)) s.prepend(el('button.menu-item.sheet-back', { type: 'button', role: 'menuitem', onclick: () => closeSub(true) },
+    el('span', { html: I.back }), el('span.menu-l', { text: item.textContent })));
   s.style.visibility = '';
   item.setAttribute('aria-expanded', 'true'); item.classList.add('open');
   pop.sub = s; pop.subItem = item;
@@ -922,7 +959,7 @@ function pageMenu(anchor) {
   // a right-aligned menu under the button, like the help popover
   if (pop && pop.anchor === anchor) {
     const r = anchor.getBoundingClientRect(), m = pop.el;
-    m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px';
+    m.style.left = Math.max(edges().l, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - edges().r)) + 'px';
   }
 }
 function rootItems() {
@@ -964,13 +1001,13 @@ function helpPop(anchor) {
   const tbl = rows => el('dl.keys', {}, rows.map(([k, d]) => [el('dt', {}, el('kbd', { text: k })), el('dd', { text: d })]));
   const p = el('div.menu.help-pop', { role: 'dialog', 'aria-label': 'Keyboard shortcuts' },
     el('h3', { text: 'Type at the start of a line, then space' }), tbl(MD_SHORTCUTS),
-    el('h3', { text: 'Keys' }), tbl(KEYS),
-    el('h3', { text: 'Find' }), tbl(NAV_KEYS));
+    el('div.keys-hw', {}, el('h3', { text: 'Keys' }), tbl(KEYS),
+      el('h3', { text: 'Find' }), tbl(NAV_KEYS)));
   p.addEventListener('keydown', e => { if (e.key === 'Escape') { closePop(); anchor.focus(); } });
   placePop(p, anchor);
   // right-align to the button
   const r = anchor.getBoundingClientRect();
-  p.style.left = Math.max(8, Math.min(r.right - p.offsetWidth, innerWidth - p.offsetWidth - 8)) + 'px';
+  p.style.left = Math.max(edges().l, Math.min(r.right - p.offsetWidth, innerWidth - p.offsetWidth - edges().r)) + 'px';
 }
 
 // ---------- dialogs ----------
@@ -1931,6 +1968,37 @@ window.addEventListener('hashchange', () => {
   if (tr) { if (!S.token) S.inTrash && trashM ? trashM.show(tr) : openTrash(tr); return; }
   if (p && (!cur || p !== cur.path)) openPath(p, { replace: true });
 });
+// ---------- offline ----------
+// A quiet pill above the toasts while the network or the server is gone; saves keep retrying
+// (doSave) and go through once a request succeeds again.
+let offline = false;
+function setOffline(on) {
+  if (on === offline) return;
+  offline = on;
+  document.documentElement.classList.toggle('offline', on);
+  if (on) {
+    if (!S.started) return;
+    ensureToasts();
+    U.offline = el('div.offline-pill', { role: 'status' }, el('span', { html: I.offline }),
+      el('span', { text: navigator.onLine === false ? (S.canEdit ? 'You’re offline. Changes save when you reconnect.' : 'You’re offline.') : 'Can’t reach the server. Retrying…' }));
+    U.toasts.prepend(U.offline);
+  } else if (U.offline) { U.offline.remove(); U.offline = null; }
+}
+addEventListener('offline', () => setOffline(true));
+addEventListener('online', () => {
+  if (!S.started) { if (app.querySelector('.card') && !app.querySelector('form')) boot(); return; }
+  setOffline(false);
+  if (cur && cur.dirty && !cur.conflict) { clearTimeout(saveTimer); save(); }
+  poll(); loadTree().catch(() => {});
+});
+// The service worker (web/sw.js) keeps the app shell for offline launches. The owner's app only:
+// a share link visitor gets no worker. It needs a secure context (HTTPS or localhost).
+if ('serviceWorker' in navigator && window.isSecureContext && !S.token) {
+  addEventListener('load', () => { navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}); });
+}
+
+// iOS only applies :active (the touch styles' tap feedback) once the page listens for touches
+if (coarse()) document.addEventListener('touchstart', () => {}, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (!S.started) return;
   if (document.visibilityState === 'hidden') flush(); else poll();

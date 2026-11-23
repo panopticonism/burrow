@@ -201,6 +201,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/", get(assets::index))
         .route("/s/{token}", get(assets::index))
         .route("/assets/{name}", get(assets::serve))
+        .route("/manifest.webmanifest", get(assets::manifest))
+        .route("/sw.js", get(assets::service_worker))
+        .route("/apple-touch-icon.png", get(assets::apple_touch_icon))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/login", post(api::login))
         .route("/api/logout", post(api::logout))
@@ -324,4 +327,64 @@ fn main() {
             fail(format!("server: {e}"));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GET `path` from the real router over a socket: status line and lower-cased headers.
+    async fn fetch(addr: SocketAddr, path: &str) -> (String, Vec<(String, String)>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        s.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let head = text.split("\r\n\r\n").next().unwrap_or("");
+        let mut lines = head.lines();
+        let status = lines.next().unwrap_or("").to_string();
+        let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
+        (status, headers)
+    }
+
+    fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        h.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    #[tokio::test]
+    async fn pwa_routes() {
+        let dir = std::env::temp_dir().join(format!("burrow-pwa-{}", auth::random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(Arc::new(test_state(&dir)));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (st, h) = fetch(addr, "/manifest.webmanifest").await;
+        assert!(st.contains(" 200 "), "{st}");
+        assert_eq!(header(&h, "content-type"), Some("application/manifest+json"));
+        assert_eq!(header(&h, "x-content-type-options"), Some("nosniff"));
+
+        let (st, h) = fetch(addr, "/sw.js").await;
+        assert!(st.contains(" 200 "), "{st}");
+        assert_eq!(header(&h, "content-type"), Some("text/javascript; charset=utf-8"));
+        assert_eq!(header(&h, "cache-control"), Some("no-cache"));
+        assert_eq!(header(&h, "service-worker-allowed"), Some("/"));
+        assert!(header(&h, "etag").is_some());
+
+        for p in ["/apple-touch-icon.png", "/assets/icon-192.png", "/assets/maskable-512.png", "/assets/favicon-32.png"] {
+            let (st, h) = fetch(addr, p).await;
+            assert!(st.contains(" 200 "), "{p}: {st}");
+            assert_eq!(header(&h, "content-type"), Some("image/png"), "{p}");
+        }
+        let (_, h) = fetch(addr, "/assets/favicon.svg").await;
+        assert_eq!(header(&h, "content-type"), Some("image/svg+xml"));
+        let (st, _) = fetch(addr, "/assets/nope.png").await;
+        assert!(st.contains(" 404 "), "{st}");
+        // The page itself is never cached by the browser (the worker keeps its own copy).
+        let (_, h) = fetch(addr, "/").await;
+        assert_eq!(header(&h, "cache-control"), Some("no-cache"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

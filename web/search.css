@@ -1,7 +1,7 @@
 /* Full search overlay (search.js). Uses shell tokens from app.css; key hints share .sw-hint. */
 .sx {
   position: fixed; inset: 8vh 0 auto; margin: 0 auto; padding: 0;
-  width: min(760px, calc(100vw - 32px)); height: min(720px, 84vh);
+  width: min(760px, calc(100vw - 32px - var(--sal) - var(--sar))); height: min(720px, 84vh);
   border: 1px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--fg);
   box-shadow: 0 2px 6px rgba(40, 30, 10, .06), 0 24px 60px -12px rgba(40, 30, 10, .28);
   overflow: hidden;
@@ -145,7 +145,8 @@
 }
 
 @media (max-width: 759px) {
-  .sx, .sx.idle { inset: 0; width: 100%; height: 100%; max-height: none; max-width: none; border: 0; border-radius: 0; }
+  .sx, .sx.idle { inset: 0; width: 100%; height: 100%; max-height: none; max-width: none; border: 0; border-radius: 0;
+    padding: var(--sat) var(--sar) var(--sab) var(--sal); }
   .sx[open] { animation: none; }
   .sx-head { padding-left: 16px; }
   .sx-filters { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 10px; scrollbar-width: none; }
@@ -156,4 +157,14 @@
   .sx-help { grid-template-columns: 1fr; gap: 2px; }
   .sx-ex > span { margin-bottom: 8px; }
   .sx-recent { height: 42px; }
+}
+
+/* touch screens: room for a finger on the filters, the chips' × and the matching lines */
+@media (hover: none) and (pointer: coarse) {
+  .sx-fbtn { height: 36px; padding: 0 10px 0 11px; font-size: 14px; }
+  .sx-chip, .sx-chip.code { height: 32px; }
+  .sx-chip-x { position: relative; width: 26px; height: 26px; }
+  .sx-chip-x::after { content: ''; position: absolute; inset: -5px; }
+  .sx-item.sx-line { min-height: 40px; }
+  .sx-filters, .sx-head > .sx-ico { -webkit-user-select: none; user-select: none; }
 }

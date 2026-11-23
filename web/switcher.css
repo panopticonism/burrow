@@ -1,7 +1,7 @@
 /* Quick switcher (switcher.js). Uses shell tokens from app.css. */
 .sw {
   position: fixed; inset: 12vh 0 auto; margin: 0 auto; padding: 0;
-  width: min(620px, calc(100vw - 32px)); max-height: min(560px, 76vh);
+  width: min(620px, calc(100vw - 32px - var(--sal) - var(--sar))); max-height: min(560px, 76vh);
   border: 1px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--fg);
   box-shadow: 0 2px 6px rgba(40, 30, 10, .06), 0 24px 60px -12px rgba(40, 30, 10, .28);
   overflow: hidden;
@@ -67,7 +67,8 @@
 }
 
 @media (max-width: 759px) {
-  .sw { inset: 0 0 auto; width: 100%; max-width: none; max-height: 72dvh; border-width: 0 0 1px; border-radius: 0 0 14px 14px; }
+  .sw { inset: 0 0 auto; width: 100%; max-width: none; max-height: calc(72dvh + var(--sat)); border-width: 0 0 1px; border-radius: 0 0 14px 14px;
+    padding: var(--sat) var(--sar) 0 var(--sal); }
   .sw[open] { animation-name: sw-drop; }
   @keyframes sw-drop { from { opacity: 0; transform: translateY(-12px); } }
   .sw-item { height: 44px; }

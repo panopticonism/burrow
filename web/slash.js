@@ -1,6 +1,7 @@
 // burrow slash menu: type "/" at the start of a block or after a space to
 // insert or convert blocks. Talks to the editor only through its public API.
 const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
+import { asSheet } from './touch.js'
 const svg = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
 const paths = d => d.replace(/(^|>)(M[^<]*)/g, '$1<path d="$2"/>')
 
@@ -238,6 +239,7 @@ export function openKindMenu(anchor, current, onPick, opts = {}) {
   menu.style.top = (up ? r.top - 6 - h : r.bottom + 6) + 'px'
   menu.style.left = Math.max(8, Math.min(r.left - 4, vw - menu.offsetWidth - 8)) + 'px'
   menu.classList.toggle('slash-up', up)
+  asSheet(menu) // a phone: a bottom sheet
   const pick = n => {
     if (n === kinds.length && sw) {
       // the editor re-renders and reopens the menu; if it doesn't, show the new state here
@@ -257,7 +259,7 @@ export function openKindMenu(anchor, current, onPick, opts = {}) {
     e.preventDefault(); e.stopPropagation()
   }
   const onDown = e => { if (!menu.contains(e.target)) close() }
-  const onView = e => { if (!menu.contains(e.target)) close() }
+  const onView = e => { if (!menu.contains(e.target) && !menu.classList.contains('as-sheet')) close() }
   menu.addEventListener('mousedown', e => e.preventDefault())
   menu.addEventListener('pointermove', e => { const o = e.target.closest('.slash-item'); if (o) setActive(+o.dataset.n) })
   menu.addEventListener('click', e => { const o = e.target.closest('.slash-item'); if (o) pick(+o.dataset.n) })

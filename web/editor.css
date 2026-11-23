@@ -550,3 +550,64 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-fmt-d[aria-disabled="true"] { opacity: .45; cursor: default; background: none; color: var(--muted); }
 @media (pointer: coarse) { .bw-fmt-menu .menu-item { height: 38px; } .bw-fmt-d { height: 34px; min-width: 30px; } .bw-fmt-cur, .bw-fmt-ok { height: 34px; } }
 @media (prefers-reduced-motion: reduce) { .bw-fmt-menu { animation: none; } }
+
+/* ---------- touch screens ----------
+   Text that takes the caret is 16px at least, or iOS zooms the page in when it gets focus (table cells, the
+   formula being edited, callout titles). Controls get room for a finger; hit areas grow with an invisible
+   ::after where growing the control itself would shift the text. */
+@media (pointer: coarse) {
+  .bw-table table, .bw-cell.bw-fx-edit { font-size: 1em; }
+  .bw-co-head { font-size: 16px; }
+}
+@media (hover: none) and (pointer: coarse) {
+  .bw-check { width: 1.25em; height: 1.25em; margin: .18em .3em 0 .15em; }
+  .bw-prop-check { width: 22px; height: 22px; }
+  .bw-tog, .bw-chip-x, .bw-co-icon, .bw-co-fold { position: relative; }
+  .bw-tog::after, .bw-chip-x::after { content: ''; position: absolute; inset: -7px; }
+  .bw-chip { min-height: 28px; }
+  .bw-chip-x { width: 24px; height: 24px; }
+  .bw-co-icon, .bw-co-fold { width: 32px; height: 32px; }
+  .bw-code-head { height: 42px; padding: 0 4px; font-size: 13px; }
+  .bw-code-head button, .bw-code-lang { height: 36px; padding: 0 10px; }
+  .bw-code-wrap { width: 36px; }
+  .bw-props-head { min-height: 34px; }
+  .bw-prop-add { min-height: 36px; }
+  .bw-prop-del { width: 32px; height: 32px; margin-top: 0; }
+  .bw-prop { grid-template-columns: minmax(7rem, 11.5rem) minmax(0, 1fr) 32px; }
+  .bw-prop-k, .bw-prop-v { min-height: 36px; }
+  .bw-props :is(.bw-prop-key, .bw-chip-in, .bw-prop-type, .bw-prop-date) { min-height: 34px; }
+  .bw-tmenu-btn { width: 44px; height: 32px; }
+  .bw-emb-btn { min-height: 32px; padding-inline: 10px; }
+  .bw-code-head, .bw-tmenu-btn, .bw-co-head button, .bw-mark { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+}
+/* menus as bottom sheets on a phone (touch.js asSheet): bigger rows, no key hints */
+.as-sheet.bw-tmenu .menu-item, .as-sheet.bw-fmt-menu .menu-item, .as-sheet .bw-lang-list .menu-item { height: 46px; }
+.as-sheet .bw-tm-k { display: none; }
+.as-sheet .bw-tm-head, .as-sheet .bw-fmt-col { padding: 4px 12px 8px; font-size: 13px; }
+.as-sheet .bw-fmt-back { width: 36px; height: 36px; margin: -8px 2px -8px -8px; }
+.as-sheet .bw-fmt-d { height: 40px; min-width: 40px; font-size: 14px; }
+.as-sheet.bw-lang-menu { display: flex; flex-direction: column; overflow: hidden; padding: 0 0 calc(4px + var(--sab)) !important; }
+.kb-open .as-sheet.bw-lang-menu { padding-bottom: 4px !important; }
+.as-sheet .bw-lang-filter { flex: none; height: 48px; padding: 0 16px; }
+.as-sheet .bw-lang-list { flex: 1; min-height: 0; max-height: none; padding: 6px 8px; }
+.as-sheet.slash-kinds .slash-item { padding: 8px 12px 8px 8px; }
+.as-sheet.slash-kinds .slash-icon { width: 32px; height: 32px; }
+@media (hover: none) and (pointer: coarse) and (max-width: 520px) { .bw-prop { grid-template-columns: minmax(5.5rem, 34%) minmax(0, 1fr) 32px; } }
+
+/* the keyboard bar (kbbar.js): on top of the on-screen keyboard while editing on a touch screen */
+.kbar {
+  position: fixed; z-index: 55; left: 0; right: 0; bottom: var(--kb, 0px); display: flex; align-items: center; gap: 2px;
+  padding: 4px calc(6px + var(--sar)) calc(4px + var(--sab)) calc(6px + var(--sal));
+  background: var(--side-bg); border-top: 1px solid var(--border); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.kbar[hidden] { display: none; }
+.kb-open .kbar { padding-bottom: 4px; }
+.kbar-btn { flex: 0 1 42px; min-width: 32px; height: 42px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px;
+  background: none; color: var(--fg); touch-action: manipulation; }
+.kbar-btn:active:not(:disabled) { background: var(--hover); }
+.kbar-btn:disabled { color: var(--faint); opacity: .5; }
+.kbar-btn svg { width: 20px; height: 20px; }
+.kbar-sep { flex: none; width: 1px; height: 22px; margin: 0 3px; background: var(--border); }
+.kbar-grow { flex: 1; }
+.kbar-done { color: var(--accent); }
+.kbar-on .toasts { bottom: calc(16px + 51px + max(var(--sab), var(--kb, 0px))); }

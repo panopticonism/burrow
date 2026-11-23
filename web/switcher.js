@@ -1,6 +1,7 @@
 // Quick switcher (⌘P / ⌘O): jump to a note, file or folder by fuzzy name.
 // Lazy-loaded (and preloaded on idle) by app.js, which passes its helpers as
 // `ctx`. Everything runs over the tree the app already holds: no network on open.
+const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
 
 // ---------- fuzzy scorer (pure; tests/switcher.test.mjs) ----------
 // One folded char per UTF-16 unit, so match indices line up with the original.
@@ -140,7 +141,7 @@ function marked(ctx, s, idx, off = 0) {
 }
 
 export function open(ctx, query = '') {
-  if (X) { X.input.focus(); X.input.select(); return }
+  if (X) { if (!coarse()) { X.input.focus(); X.input.select() } return }
   const { el, I } = ctx
   const restore = focusKeeper()
   const input = el('input.sw-input', {
@@ -230,6 +231,7 @@ export function open(ctx, query = '') {
   dlg.addEventListener('mousedown', e => { if (e.target === dlg) close() })
   document.body.append(dlg)
   dlg.showModal()
+  if (coarse() && document.activeElement === input) input.blur() // showModal() focuses it: no keyboard until it's tapped
   draw()
-  input.focus(); input.select()
+  if (!coarse()) { input.focus(); input.select() }
 }

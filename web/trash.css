@@ -123,3 +123,9 @@
   .tr-ptitles { flex-basis: calc(100% - 90px); }
   .tr-pacts { width: 100%; justify-content: flex-end; }
 }
+
+/* touch screens: a finger-sized ⋯ */
+@media (hover: none) and (pointer: coarse) {
+  .tr-more { width: 36px; height: 36px; }
+  .tr-restore { height: 36px; }
+}

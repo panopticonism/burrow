@@ -198,8 +198,15 @@ export function attachLinks(editor, opts = {}) {
     // A plain click opens the link. Alt-click places the caret
     // instead, and finishing a drag-selection over a link doesn't open it.
     if (!editor.readOnly && (e.altKey || !getSelection().isCollapsed)) return
+    // A touch screen has no Alt: while you're typing (the keyboard is up), a tap on a link puts the caret in
+    // it and shows its card (Open, Edit, Copy, Remove) instead of leaving the page. Reading, a tap opens it.
+    if (!editor.readOnly && typing && touchy()) return
     e.stopPropagation(); hide(); openHref(a.getAttribute('href'), a)
   }
+  // was the text being edited when this tap began (before the tap itself moves the focus)?
+  let typing = false
+  const touchy = () => matchMedia('(hover: none) and (pointer: coarse)').matches
+  const onPress = e => { typing = e.pointerType === 'touch' && !!root.contains(doc.activeElement) && doc.activeElement.isContentEditable }
   function onSel() {
     if (P || card.contains(doc.activeElement)) return
     const s = getSelection(), a = s.rangeCount && s.isCollapsed && root.contains(s.anchorNode) ? linkIn(s.anchorNode) : null
@@ -231,7 +238,7 @@ export function attachLinks(editor, opts = {}) {
   const onScroll = e => { if (e.target instanceof Node && (pick.contains(e.target) || card.contains(e.target))) return; if (cur) hide(); pos() }
   const onFocus = e => { const a = editor.readOnly && linkIn(e.target); if (a) soon(a) }
   const onFocusOut = e => { if (editor.readOnly && cur && !card.contains(e.relatedTarget)) later() }
-  const L = [[root, 'pointerover', onOver], [root, 'pointerout', onOut], [root, 'click', onClick, true], [root, 'input', onInput], [root, 'focusin', onFocus], [root, 'focusout', onFocusOut],
+  const L = [[root, 'pointerdown', onPress, true], [root, 'pointerover', onOver], [root, 'pointerout', onOut], [root, 'click', onClick, true], [root, 'input', onInput], [root, 'focusin', onFocus], [root, 'focusout', onFocusOut],
     [doc, 'keydown', onKey, true], [doc, 'keyup', onUp, true], [window, 'blur', onBlurW], [doc, 'selectionchange', onSel], [doc, 'mousedown', onDown, true],
     [window, 'scroll', onScroll, true], [window, 'resize', onScroll]]
   for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
