@@ -80,7 +80,7 @@ fn content_type(mime: &str) -> String {
 }
 
 /// `inline|attachment; filename="ascii"; filename*=UTF-8''pct-encoded`.
-fn disposition(inline: bool, name: &str) -> String {
+pub(crate) fn disposition(inline: bool, name: &str) -> String {
     let ascii: String =
         name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
     let mut enc = String::new();
@@ -198,6 +198,9 @@ pub struct FileQuery {
     /// Share token for `<img src>` style requests that can't send headers.
     #[serde(default)]
     s: Option<String>,
+    /// `download=1`: always `Content-Disposition: attachment` (Export → Markdown).
+    #[serde(default)]
+    download: Option<String>,
 }
 
 fn ref_syntax(t: Option<&str>) -> ApiResult<bool> {
@@ -274,7 +277,8 @@ pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> 
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(header::CONTENT_TYPE, hv(&content_type(mime)));
-    h.insert(header::CONTENT_DISPOSITION, hv(&disposition(is_inline(mime), &name)));
+    let download = q.download.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
+    h.insert(header::CONTENT_DISPOSITION, hv(&disposition(is_inline(mime) && !download, &name)));
     if mime == "image/svg+xml" {
         h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
     } else if mime == "application/pdf" {

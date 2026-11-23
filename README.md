@@ -17,6 +17,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Obsidian vaults:** point burrow at an existing vault and untouched notes stay byte-for-byte identical.
 - **Sidebar:** folder tree with drag & drop, rename (or edit the page title), new page/folder, upload and search.
 - **Saving:** autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
+- **Print and export:** print a page, or export it as its Markdown file, a self-contained HTML file or a PDF; download a folder as a .zip (see below).
 - **Trash:** deleted pages, folders and files go to the Trash in the sidebar. Preview them, restore them to where they were (missing folders are recreated, history comes back too), or delete them forever. They stay until you empty the trash, or for `BURROW_TRASH_DAYS`.
 - **Look:** light and dark themes, and a mobile layout.
 
@@ -84,6 +85,15 @@ People with the link see only what you shared:
 
 Manage all links under **Shared links** in the sidebar. Links follow the item they point to when you rename or move it.
 
+## Printing and export
+
+The **⋯** button in the page's top bar (next to **Share**) has **Print…** and **Export › Markdown (.md) / HTML (.html) / PDF**. Share visitors get it too, for what their link shows; an attachment's menu has **Download**.
+
+- **Print…** and **PDF** wait for images, diagrams, formulas, dashboards and base views to finish rendering, then open the print dialog (for a PDF, choose *Save as PDF*). On paper the page is light even in dark mode, the app around it is hidden, collapsed toggles and folded callouts print open (the page itself doesn't change), properties print as a key/value list, wide tables and dashboards shrink to the paper, code wraps, and a web link's address follows it in small type. A print from the browser's own menu gets the same treatment as far as it can be done without waiting (`web/print.css`).
+- **Markdown** downloads the note's file exactly as stored (`GET /api/file?path=…&download=1`).
+- **HTML** saves one file that looks like the read-only page: styles inline (light, with a dark variant), images as data URIs up to 10 MB in total (the rest stay links to the file, relative to the note), diagrams as SVG, KaTeX fonts only when the page has math, no scripts. Links to other notes become plain text; files become links next to the note.
+- **Export folder (.zip)** in a folder's **⋯** menu in the sidebar (or **Export all notes** in the **⋯** next to the name at the top) downloads the folder with its notes and attachments, without `.burrow`, other dotfiles and symlinks (`GET /api/export/zip?path=`). The zip is streamed, uncompressed (STORE), with UTF-8 names and the files' modification times. It's a plain zip, not ZIP64: a folder over 4 GB or 65,535 files is refused with a message. The owner can export any folder; a folder link (view or edit) its folder; a page link has no zip.
+
 ## Tables
 
 Tables are ordinary markdown tables. Cells that start with `=` are spreadsheet formulas (see **Getting started → Formulas** in the sample notes). Table settings are kept in hidden HTML comments on their own line right above the table, so other markdown viewers ignore them:
@@ -142,6 +152,7 @@ Toggles are saved as `<details><summary>`, so GitHub and most other markdown vie
 ```sh
 cargo test                  # server tests
 node tests/md.test.mjs      # markdown parser/serializer tests
+node tests/print.test.mjs   # print and export helpers
 ```
 
 - The server (`src/`) is axum on tokio.

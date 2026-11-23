@@ -1,0 +1,142 @@
+/* burrow print: the open page on paper. Loaded with the app; everything is under @media print.
+   "Print…" (the page menu) prepares the page first (print.js / Editor.printMode): collapsed toggles
+   and folded callouts open, the title is copied into an <h1>, properties become a key/value list,
+   diagrams are drawn in light colours and lazy images are loaded. A print from the browser menu gets
+   the same preparation on `beforeprint`, as far as it can be done synchronously.
+   The HTML export (export.js) inlines this file too, so printing an exported page looks the same. */
+@page { margin: 16mm 15mm 18mm; }
+
+@media print {
+  /* light colours even when the app is dark (the doubled :root outranks every dark-mode block) */
+  :root:root {
+    color-scheme: light;
+    --bg: #fff; --fg: #23221e; --muted: #5f5c55; --faint: #8a867d; --border: #dcd8cf;
+    --accent: #2c6a59; --accent-fg: #fff; --accent-tint: rgba(44, 106, 89, .11); --hover: rgba(60, 50, 30, .05);
+    --code-bg: #f6f4ef; --side-bg: #f7f5f1; --guide: rgba(60, 50, 30, .12);
+    --danger: #b8382c; --danger-tint: rgba(184, 56, 44, .09);
+    --warn-bg: #fbf1dc; --warn-fg: #6b4a0d; --warn-border: #ecd8a8; --info-bg: #e9f2ee; --info-border: #c9ddd4;
+    --shadow: none;
+    --co-note: #0969da; --co-tip: #1a7f37; --co-important: #8250df; --co-warning: #8a5d00; --co-caution: #c9222c;
+    --hl-kw: #a1385a; --hl-str: #2b6a55; --hl-num: #9a560f; --hl-com: #6c675e; --hl-fn: #2d5f99; --hl-type: #74489a;
+    --hl-op: #6a665e; --hl-punct: #6e6b63; --hl-var: #b0452a; --hl-meta: #62711f; --hl-add: #2e6b34; --hl-del: #a3382e;
+    --code-line: #e6e2d9;
+    --fx-1: #2f6bd0; --fx-2: #c2620a; --fx-3: #23885a; --fx-4: #8a4fc4; --fx-5: #0b8296; --fx-6: #c2416f;
+    --bv-gray-bg: #ebe9e4; --bv-gray-fg: #4b4943; --bv-brown-bg: #f1e5da; --bv-brown-fg: #6a4630;
+    --bv-orange-bg: #fbe2cc; --bv-orange-fg: #86420f; --bv-yellow-bg: #f7ebbe; --bv-yellow-fg: #6a500b;
+    --bv-green-bg: #dcede0; --bv-green-fg: #285c35; --bv-blue-bg: #dae7f5; --bv-blue-fg: #234f7c;
+    --bv-purple-bg: #e9e0f5; --bv-purple-fg: #59397f; --bv-pink-bg: #f6deea; --bv-pink-fg: #803058;
+    --bv-red-bg: #f8dbd6; --bv-red-fg: #8a2e24; --bv-pop-bg: #fff; --bv-card-shadow: none;
+  }
+  html, body { background: #fff !important; color: var(--fg); }
+  body { font-size: 10.5pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; caret-color: transparent; }
+  ::selection { background: transparent !important; }
+
+  /* the app around the page scrolls inside a fixed-height shell: let it flow onto pages */
+  html, body, #app, .shell, .main, .scroll { display: block !important; height: auto !important; min-height: 0 !important;
+    overflow: visible !important; position: static !important; }
+  .scroll { container-type: normal; }
+
+  /* hidden: the shell, banners, toasts, menus, dialogs and every piece of editing chrome */
+  .side, .scrim, .top, .sharebar, .banner, .toasts, .menu, dialog, .empty, .hist, .hist-panel, .trash-host,
+  .sw, .sx, .slash, .slash-menu, .bw-fx-guide, .bw-fx-ac, .bw-math-pop, .bw-url-pop, .bw-lang-menu, .bw-tmenu, .bw-fmt-menu,
+  .bw-tmenu-btn, .bw-code-btn, .bw-code-lang > svg, .bw-code-plain, .bw-props-none, .bw-prop-add, .bw-prop-del, .bw-chip-x, .bw-chip-in,
+  .bw-hint, .bw-upl, .bw-emb-btn, .bw-emb-frame, .bw-co-fold, .bw-src,
+  .bv-btn, .bv-more, .bv-tab-add, .bv-tab-more, .bv-addcol, .bv-th-add, .bv-td-add, .bv-pop, .bv-menu, .bv-dropbar,
+  .bv-tab[aria-selected="false"], .fv-head .btn, .fv-src { display: none !important; }
+  .bw-editor .bw-t.bw-empty::before, .bw-co-title.bw-empty::before { content: none !important; }
+  .bw-editor > .bw-p:last-child:has(> .bw-t.bw-empty) { display: none; }
+
+  /* the page: full printable width; the title prints as an h1 */
+  .page, .viewer { max-width: none !important; margin: 0 !important; padding: 0 !important; }
+  .page > .title { display: none !important; }
+  .print-title { display: block !important; margin: 0 0 10pt; font-size: 22pt; line-height: 1.2; font-weight: 700; letter-spacing: -.015em;
+    color: var(--fg); break-after: avoid; overflow-wrap: anywhere; }
+  .bw-editor { padding-bottom: 0 !important; font-size: 10.5pt; line-height: 1.5; cursor: auto; }
+  .bw-b { padding-top: 1.5pt; padding-bottom: 1.5pt; }
+
+  /* properties: a compact key/value list (Editor.printMode puts it in place of the panel) */
+  .bw-editor > .bw-props { display: none !important; }
+  .bw-print-props { display: grid !important; grid-template-columns: max-content minmax(0, 1fr); gap: 1.5pt 12pt; margin: 0 0 12pt;
+    padding: 0 0 8pt; border-bottom: .75pt solid var(--border); font-size: 9pt; line-height: 1.4; break-inside: avoid; }
+  .bw-print-props dt { margin: 0; color: var(--muted); }
+  .bw-print-props dd { margin: 0; color: var(--fg); overflow-wrap: anywhere; }
+  .bw-print-props pre { grid-column: 1 / -1; margin: 0; font: 8.5pt/1.45 var(--mono); white-space: pre-wrap; }
+
+  /* toggles and callouts print open (printMode opens them; these keep the marks right) */
+  .bw-editor > .bw-b[hidden] { display: flex !important; }
+  .bw-tog::before { transform: rotate(90deg); transition: none; }
+  .bw-folded .bw-co > .bw-t { display: block !important; }
+  .bw-co { padding-bottom: 8pt; }
+
+  /* page breaks */
+  .bw-h1, .bw-h2, .bw-h3, .bw-h4, .bw-h5, .bw-h6, .print-title, .bw-co-head, .bw-dashboard h4 { break-after: avoid; }
+  tr, .bw-code-box, .bw-callout, .bw-quote, .bw-emb-image, .bw-editor img, .bw-mermaid:not(.bw-dashw), .bw-mathb, .md-math-d, .katex-display,
+  .bv-cardi, .bw-dash-headline, .bw-print-props { break-inside: avoid; }
+  /* …unless it's taller than a page anyway (printMode measures): then it breaks where it must */
+  .bw-print-long, .bw-print-long .bw-code-box { break-inside: auto !important; }
+  thead { display: table-header-group; }
+
+  /* code: highlighted, light, wrapped instead of scrolled */
+  .bw-code-box { border-color: var(--code-line); background: var(--code-bg) !important; }
+  .bw-code-head { height: 18pt; }
+  .bw-code-lang { opacity: 1 !important; color: var(--muted); }
+  .bw-hl, .bw-ro .bw-hl { position: static !important; overflow: visible !important; white-space: pre-wrap !important; overflow-wrap: anywhere !important;
+    font-size: 8.5pt !important; padding-bottom: 8pt; }
+  .bw-hl > code, .bw-code-body:has(.bw-src) .bw-hl > code { width: auto !important; min-width: 0 !important; padding-right: 0 !important; }
+  .bw-sel, .bw-sel.bw-code .bw-code-box, .bw-flash { background: none !important; box-shadow: none !important; animation: none !important; }
+
+  /* diagrams and math: the result only, never its source; a diagram fits the width */
+  .bw-mermaid .bw-code-box { display: none !important; }
+  .bw-mermaid .bw-diagram { overflow: visible; border-color: var(--border); }
+  .bw-mermaid .bw-diagram > svg { max-width: 100% !important; height: auto; }
+  /* a diagram still drawn in the dark theme (a browser-menu print before the light one was ready) */
+  .bw-diagram[data-theme="dark"] > svg { filter: invert(1) hue-rotate(180deg); }
+  .bw-mathb .bw-math-out, .md-math-d { overflow: visible !important; }
+  .bw-editor .md-math:hover { background: none; }
+
+  /* tables and dashboards fit the paper: no scrolling, no breaking out of the column; cells wrap */
+  .bw-table, .bw-table.bw-xwide, .bw-has-dash .bw-table, .bw-has-dash .bw-table.bw-xwide, .bw-dashw, .bv.bv-w-extra, .bv.bv-w-fit {
+    width: 100% !important; max-width: 100% !important; margin-left: 0 !important; }
+  .bw-editor:not(.bw-has-dash) .bw-table:not(.bw-wide):not(.bw-xwide) > .bw-table-in { width: auto !important; max-width: 100% !important; align-self: stretch; }
+  .bw-editor:not(.bw-ro) .bw-table { padding-top: 0 !important; }
+  .bw-table-box { width: 100% !important; }
+  .bw-table-wrap, .bw-dash-scroll, .bv-scroll { overflow: visible !important; max-height: none !important; }
+  .bw-table table, .bw-dashboard table { width: 100%; font-size: 8.5pt; }
+  .bw-table table { width: auto; max-width: 100%; }
+  .bw-wide table, .bw-xwide table, .bw-has-dash .bw-table table { width: 100%; }
+  .bw-cell, .bw-dashboard th, .bw-dashboard td, .bw-has-dash .bw-table .bw-cell { min-width: 0 !important; white-space: normal !important; overflow-wrap: break-word; padding: 3pt 5pt; }
+  /* a table that wouldn't fit even with its cells wrapped between words (printMode measures) */
+  table.bw-print-squeeze { font-size: 7.5pt !important; }
+  .bw-print-squeeze :is(td, th) { overflow-wrap: anywhere !important; padding: 2pt 3pt !important; }
+  .bw-cell:focus, .bw-cell.bw-cell-target { box-shadow: none !important; }
+  .bw-cell.bw-fx-hl { background-color: transparent !important; }
+  .bw-cell.bw-fx::after { content: none !important; }
+  .bw-dashboard tbody tr:hover td, .bw-has-dash .bw-table tr:hover td.bw-cell { background: inherit; }
+  .bw-has-dash .bw-table tr:nth-child(odd):not(:first-child) td.bw-cell { background: var(--side-bg); }
+
+  /* bases: the current view's rows as rendered; the toolbar shows its name and count only */
+  .bv-head { margin-bottom: 4pt; min-height: 0; }
+  .bv-tab { padding: 0; height: auto; color: var(--fg); background: none !important; }
+  .bv-table thead th { position: static; }
+  .bv-table td, .bv-table td:first-child { min-width: 0; padding: 3pt 5pt; font-size: 8.5pt; }
+  .bv-table td .bv-val { max-width: none; }
+  .bv-cards { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8pt !important; }
+  .bv-cardi { box-shadow: none !important; transform: none !important; }
+  .bv-skel { display: none; }
+
+  /* embeds: images whole; a PDF or other file prints as its card */
+  .bw-editor img { max-width: 100% !important; }
+  .bw-embonly .bw-emb-card, .bw-emb-card { background: none; }
+
+  /* links print as text; an external URL follows in small type when the text doesn't say it */
+  .bw-editor a { color: inherit; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 2pt; }
+  .bw-editor a[data-purl]::after { content: "(" attr(data-purl) ")"; display: inline-block; margin-left: .3em; font-size: 7.5pt; color: var(--muted);
+    text-decoration: none; overflow-wrap: anywhere; }
+  .bv a { text-decoration: none; }
+  :focus-visible { outline: none !important; }
+}
+
+/* off screen everywhere but on paper */
+.print-title, .bw-print-props { display: none; }
+/* printMode measuring how wide a table gets once its cells wrap */
+.bw-print-measure :is(.bw-cell, .bw-dashboard th, .bw-dashboard td, .bv-table td) { white-space: normal !important; min-width: 0 !important; overflow-wrap: break-word; }

@@ -131,7 +131,7 @@ pub fn is_md(name: &str) -> bool {
 
 /// Visible entries of `dir`: (name, is_dir, path, size). Skips dotfiles and
 /// symlinks; non-markdown files are included only when `all` is set.
-fn visible_entries(dir: &Path, all: bool) -> io::Result<Vec<(String, bool, PathBuf, u64)>> {
+pub(crate) fn visible_entries(dir: &Path, all: bool) -> io::Result<Vec<(String, bool, PathBuf, u64)>> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };

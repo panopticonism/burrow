@@ -1,5 +1,6 @@
 import { Editor } from './editor.js';
 import { splitFrontmatter, fmSet, fmAdd } from './md.js';
+import { safeFileName } from './print.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -332,7 +333,8 @@ function buildShell() {
   U.crumbs = el('nav.crumbs', { 'aria-label': 'Breadcrumb' });
   U.status = el('span.status', { 'aria-live': 'polite' });
   U.banner = el('div.banner', { hidden: true, role: 'alert' });
-  U.page = el('article.page', { hidden: true }, U.title, U.host);
+  U.ptitle = el('h1.print-title', { 'aria-hidden': 'true' });
+  U.page = el('article.page', { hidden: true }, U.ptitle, U.title, U.host);
   U.empty = el('div.empty', { hidden: true });
   U.viewer = el('article.viewer', { hidden: true });
   U.trash = el('div.trash-host', { hidden: true });
@@ -340,9 +342,15 @@ function buildShell() {
   U.histBtn = S.canManage ? iconBtn('clock', 'Version history', toggleHistory, '.hist-btn') : null;
   if (U.histBtn) { U.histBtn.hidden = true; U.histBtn.setAttribute('aria-expanded', 'false'); }
   U.shareBtn = share ? null : el('button.btn.small', { type: 'button', text: 'Share', disabled: true, onclick: () => cur && shareDialog(cur.path, false) });
+  // Print and export (and Download for an attachment), for share visitors too
+  U.pageBtn = iconBtn('more', 'Page options', e => pageMenu(e.currentTarget), '.page-btn');
+  U.pageBtn.hidden = true;
+  U.pageBtn.setAttribute('aria-haspopup', 'menu');
+  // the root's menu (new page, share and export all notes); a folder share's is its folder's
+  U.rootBtn = rootItems().length ? el('button.more.brand-more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + (share ? S.info.name : 'all notes'), 'aria-haspopup': 'menu', html: I.more, onclick: e => openMenu(rootItems(), e.currentTarget) }) : null;
 
   const side = el('aside.side', {},
-    el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share ? S.info.name : 'Burrow' })),
+    el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share ? S.info.name : 'Burrow' }), U.rootBtn),
     el('div.search-wrap', {}, U.search),
     S.canManage && el('div.side-actions', {},
       el('button.side-btn', { type: 'button', onclick: () => createNote('') }, el('span', { html: I.plus }), 'New page'),
@@ -359,7 +367,7 @@ function buildShell() {
   U.helpBtn.textContent = '?';
   const top = el('header.top', {},
     !S.fileShare && iconBtn('menu', 'Toggle sidebar', () => U.shell.classList.toggle('side-open'), '.menu-btn'),
-    U.crumbs, el('span.grow'), U.status, U.histBtn, U.shareBtn, U.helpBtn);
+    U.crumbs, el('span.grow'), U.status, U.histBtn, U.shareBtn, U.pageBtn, U.helpBtn);
 
   const shareBar = share && el('div.sharebar', {}, el('span', { html: S.canEdit ? I.link : I.lock }),
     el('span', { text: 'Shared with you · ' }), el('strong', { text: S.canEdit ? 'Can edit' : 'View only' }));
@@ -422,6 +430,7 @@ function showEmpty() {
   if (U.viewer) U.viewer.replaceChildren();
   if (U.shareBtn) U.shareBtn.disabled = true;
   if (U.histBtn) U.histBtn.hidden = true;
+  if (U.pageBtn) U.pageBtn.hidden = true;
   U.crumbs.replaceChildren(); setStatus('');
   const has = S.tree.length > 0;
   fill(U.empty, 
@@ -458,7 +467,7 @@ function renderTree() {
     el('span.twisty', { html: n.dir ? I.chev : '' }),
     el('span.ico', { html: nodeIcon(n) }),
     el('span.name', { text: label(n.path, n.dir) }),
-    (S.canManage || S.canShare) && el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
+    (S.canManage || S.canShare || (n.dir && canZip()) || isFile(n)) && el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
     row.style.setProperty('--depth', depth);
     out.push(row);
     if (isOpen) {
@@ -512,7 +521,9 @@ function bindTree() {
   // Right-click (or the context-menu key) on a row opens the same menu as its ⋯ button.
   t.addEventListener('contextmenu', e => {
     const row = e.target.closest('.row[data-path]');
-    if (!row || e.target.closest('input')) return;
+    if (e.target.closest('input')) return;
+    // the empty space below the pages: the root's menu
+    if (!row) { if (U.rootBtn && !e.target.closest('.row')) { e.preventDefault(); openMenu(rootItems(), U.rootBtn, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null); } return; }
     const n = S.nodes.get(row.dataset.path); if (!n) return;
     e.preventDefault();
     const byKey = !e.clientX && !e.clientY;
@@ -735,7 +746,7 @@ function dropdown(options, { value = options[0][0], label, disabled } = {}) {
 }
 
 let pop = null;
-function closePop() { if (pop) { pop.el.remove(); pop.anchor && pop.anchor.classList.remove('pressed'); pop = null; } }
+function closePop() { if (pop) { closeSub(); pop.el.remove(); pop.anchor && pop.anchor.classList.remove('pressed'); pop = null; } }
 function placePop(node, anchor, at) {
   node.style.visibility = 'hidden';
   document.body.append(node);
@@ -746,35 +757,187 @@ function placePop(node, anchor, at) {
   node.style.left = Math.max(8, x) + 'px'; node.style.top = y + 'px';
   node.style.visibility = '';
   anchor.classList.add('pressed');
-  pop = { el: node, anchor };
+  pop = { el: node, anchor, sub: null, subItem: null };
 }
-document.addEventListener('mousedown', e => { if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target)) closePop(); });
+document.addEventListener('mousedown', e => { if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target) && !(pop.sub && pop.sub.contains(e.target))) closePop(); });
 window.addEventListener('resize', closePop);
 
-// A menu of [label, run, 'danger'?] items (null = separator) at `anchor`, or at point `at`.
-function openMenu(items, anchor, at) {
+// A menu at `anchor`, or at point `at`. Items: [label, run, 'danger'?], null (a separator), or
+// {label, sub: [items]}, which opens a submenu beside it (like the table menu's Format): on hover,
+// click, → or Enter; ← or Esc goes back. Separators at the ends or next to each other are dropped.
+function tidyItems(items) {
+  const out = [];
+  for (const it of items) if (it || (out.length && out[out.length - 1])) out.push(it);
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out;
+}
+function openMenu(items, anchor, at, cls) {
   if (pop && pop.anchor === anchor && !at) return closePop();
   closePop();
+  items = tidyItems(items);
   if (!items.length) return;
-  const m = el('div.menu', { role: 'menu' }, items.map(it => it ? el('button.menu-item' + (it[2] ? '.' + it[2] : ''), {
-    type: 'button', role: 'menuitem', text: it[0], onclick: () => { closePop(); it[1](); },
-  }) : el('hr')));
-  m.addEventListener('keydown', e => {
-    const b = [...m.querySelectorAll('button')], i = b.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown') b[(i + 1) % b.length].focus();
-    else if (e.key === 'ArrowUp') b[(i - 1 + b.length) % b.length].focus();
-    else if (e.key === 'Escape') { closePop(); anchor.focus(); }
-    else return;
-    e.preventDefault();
-  });
+  const m = buildMenu(items, anchor, null);
+  if (cls) m.classList.add(cls);
   placePop(m, anchor, at);
   m.querySelector('button').focus();
+}
+function buildMenu(items, anchor, parent) {
+  const m = el('div.menu' + (parent ? '.submenu' : ''), { role: 'menu' });
+  let hoverT = 0;
+  for (const it of items) {
+    if (!it) { m.append(el('hr')); continue; }
+    const o = Array.isArray(it) ? { label: it[0], run: it[1], cls: it[2] } : it;
+    const b = el('button.menu-item' + (o.cls ? '.' + o.cls : '') + (o.sub ? '.has-sub' : ''), {
+      type: 'button', role: 'menuitem', 'aria-haspopup': o.sub ? 'menu' : null, 'aria-expanded': o.sub ? 'false' : null,
+    }, o.sub ? [el('span.menu-l', { text: o.label }), el('span.menu-sub', { html: I.chev })] : o.label);
+    if (o.sub) {
+      b.addEventListener('click', () => { clearTimeout(hoverT); openSub(m, b, tidyItems(o.sub), true); });
+      b.addEventListener('pointerenter', () => { clearTimeout(hoverT); hoverT = setTimeout(() => openSub(m, b, tidyItems(o.sub), false), 120); });
+      b.addEventListener('pointerleave', () => clearTimeout(hoverT));
+    } else {
+      b.addEventListener('click', () => { closePop(); o.run(); });
+      // moving to another item closes an open submenu (after a pause, so a diagonal move to it survives)
+      if (!parent) b.addEventListener('pointerenter', () => { clearTimeout(hoverT); if (pop && pop.sub) hoverT = setTimeout(() => { if (pop && pop.sub && !pop.sub.matches(':hover')) closeSub(); }, 200); });
+    }
+    m.append(b);
+  }
+  m.addEventListener('keydown', e => {
+    const b = [...m.querySelectorAll(':scope > button')], i = b.indexOf(document.activeElement), a = document.activeElement;
+    if (e.key === 'ArrowDown') b[(i + 1) % b.length].focus();
+    else if (e.key === 'ArrowUp') b[(i - 1 + b.length) % b.length].focus();
+    else if (e.key === 'Home') b[0].focus();
+    else if (e.key === 'End') b[b.length - 1].focus();
+    else if (e.key === 'ArrowRight' && a && a.classList.contains('has-sub')) a.click();
+    else if (parent && (e.key === 'ArrowLeft' || e.key === 'Escape')) closeSub(true);
+    else if (e.key === 'Escape') { closePop(); anchor.focus(); }
+    else if (e.key === 'Tab') { closePop(); return; }
+    else return;
+    e.preventDefault(); e.stopPropagation();
+  });
+  return m;
+}
+function openSub(parentMenu, item, items, focus) {
+  if (!pop || !items.length) return;
+  if (pop.sub && pop.subItem === item) { if (focus) pop.sub.querySelector('button').focus(); return; }
+  closeSub();
+  const s = buildMenu(items, item, parentMenu);
+  s.style.visibility = 'hidden';
+  document.body.append(s);
+  // beside the menu, level with the item: right if there's room, else left, else over it
+  const pr = parentMenu.getBoundingClientRect(), ir = item.getBoundingClientRect(), w = s.offsetWidth, h = s.offsetHeight;
+  const right = pr.right + 2, left = pr.left - 2 - w;
+  s.style.left = (right + w <= innerWidth - 8 ? right : left >= 8 ? left : Math.max(8, innerWidth - w - 8)) + 'px';
+  s.style.top = Math.max(8, Math.min(ir.top - 5, innerHeight - h - 8)) + 'px';
+  s.style.visibility = '';
+  item.setAttribute('aria-expanded', 'true'); item.classList.add('open');
+  pop.sub = s; pop.subItem = item;
+  if (focus) s.querySelector('button').focus();
+}
+function closeSub(refocus) {
+  if (!pop || !pop.sub) return;
+  const item = pop.subItem;
+  pop.sub.remove(); pop.sub = pop.subItem = null;
+  item.setAttribute('aria-expanded', 'false'); item.classList.remove('open');
+  if (refocus) item.focus();
+}
+
+// ---------- print and export (export.js, loaded on first use) ----------
+const canZip = () => !S.fileShare; // the owner, or a folder share (read or edit)
+const tokQ = () => (S.token ? '&s=' + encodeURIComponent(S.token) : '');
+let exportP = null;
+const exportMod = () => (exportP ??= import('./export.js').catch(e => { exportP = null; throw e; }));
+function saveUrl(url, name) {
+  const a = el('a', { href: url, download: name, hidden: true });
+  document.body.append(a); a.click(); a.remove();
+}
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  saveUrl(url, name);
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+// a toast with a spinner while something takes a moment; done() removes it
+function busyToast(msg) {
+  const t = el('div.toast.busy', { role: 'status' }, el('span.toast-spin', { 'aria-hidden': 'true' }), el('span', { text: msg }));
+  U.toasts.append(t);
+  return { done() { t.remove(); } };
+}
+// The page laid out for paper (see print.css): the title as an h1, and the editor's printMode
+// (toggles and callouts open, properties as a list, light diagrams). On for "Print…" and for a
+// print from the browser menu (beforeprint); off again on afterprint.
+let printing = false;
+function printPrep(on) {
+  if (on === printing) return;
+  printing = on;
+  if (on) {
+    closePop();
+    if (U.ptitle && cur) U.ptitle.textContent = cur.file ? base(cur.path) : (U.title.value.trim() || stem(base(cur.path)));
+    if (editor && cur && !cur.file) editor.printMode(true);
+  } else if (editor) editor.printMode(false);
+}
+window.addEventListener('beforeprint', () => { if (S.started && cur) printPrep(true); });
+window.addEventListener('afterprint', () => printPrep(false));
+const EXPORT = {
+  toast, toastErr, busyToast, prepare: printPrep, prepared: () => printing,
+  editor: () => (cur && !cur.file ? editor : null),
+  title: () => (cur ? (U.title.value.trim() && !cur.file ? U.title.value.trim() : stem(base(cur.path))) : 'Untitled'),
+  notePath: () => (cur ? cur.path : ''),
+  text: () => (editor ? editor.markdown() : ''),
+  makeViewer: host => HIST.makeViewer(host),
+  resolve: (raw, kind) => FILES.resolve(raw, kind),
+  isPath: p => S.nodes.has(p),
+  save: saveBlob,
+};
+async function printPage(pdf) {
+  if (!cur || cur.file || !editor) return;
+  try { (await exportMod()).print(EXPORT, { pdf }); } catch (e) { toastErr(e, 'Couldn’t open printing.'); }
+}
+async function exportHtml() {
+  if (!cur || cur.file || !editor) return;
+  try { await (await exportMod()).exportHtml(EXPORT); } catch (e) { toastErr(e, 'Couldn’t export this page.'); }
+}
+// The note's file exactly as it is on the server (not re-serialized), named by the server.
+async function exportMarkdown() {
+  if (!cur || cur.file) return;
+  const c = cur;
+  await flush();
+  if (c !== cur) return;
+  if (c.dirty || c.conflict) return toast('This page has changes that aren’t saved yet. Save them first, then export.', 'err');
+  try { await api('GET', '/api/note/version?path=' + encodeURIComponent(c.path)); } catch (e) { return toastErr(e); }
+  saveUrl('/api/file?path=' + encodeURIComponent(c.path) + '&download=1' + tokQ(), safeFileName(stem(base(c.path)), 'md'));
+}
+async function exportZip(path) {
+  const q = 'path=' + encodeURIComponent(path) + tokQ();
+  let info;
+  try { info = await api('GET', '/api/export/zip?check=1&' + q); } catch (e) { return toastErr(e); }
+  saveUrl('/api/export/zip?' + q, safeFileName(info.name, 'zip'));
+  toast(`Downloading “${info.name}.zip” · ${info.files} file${info.files === 1 ? '' : 's'} · ${fmtSize(info.bytes)}`);
+}
+function pageMenu(anchor) {
+  if (!cur) return;
+  const items = cur.file ? [['Download', () => download(cur.path)]] : [
+    ['Print…', () => printPage(false)],
+    { label: 'Export', sub: [['Markdown (.md)', exportMarkdown], ['HTML (.html)', exportHtml], ['PDF', () => printPage(true)]] },
+  ];
+  openMenu(items, anchor, null, 'page-menu');
+  // a right-aligned menu under the button, like the help popover
+  if (pop && pop.anchor === anchor) {
+    const r = anchor.getBoundingClientRect(), m = pop.el;
+    m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8)) + 'px';
+  }
+}
+function rootItems() {
+  const items = [];
+  if (S.canManage) items.push(['New page', () => createNote('')], ['New folder', () => createFolder('')], ['Upload files…', () => pickUpload('')], null);
+  if (canZip()) items.push([S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
+  if (S.canShare) items.push(['Share all notes…', () => shareDialog('', true)]);
+  return tidyItems(items);
 }
 
 function itemMenu(n, anchor, at) {
   const items = [];
   if (n.dir && S.canManage) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
   if (isFile(n)) items.push(['Download', () => download(n.path)]);
+  if (n.dir && canZip()) items.push(['Export folder (.zip)', () => exportZip(n.path)], null);
   if (S.canManage) items.push(['Rename', () => renameInline(n)]);
   if (S.canShare) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
   if (S.canManage) items.push(null, ['Move to trash', () => del(n), 'danger']);
@@ -1016,6 +1179,7 @@ function updateHeader() {
   document.title = S.fileShare && (S.rootFile || !cur.file) ? t : t + ' · ' + (S.token ? S.info.name : 'Burrow');
   if (U.shareBtn) U.shareBtn.disabled = false;
   if (U.histBtn) U.histBtn.hidden = !!cur.file;
+  if (U.pageBtn) U.pageBtn.hidden = false;
   const parts = cur.path.split('/');
   const crumbs = [];
   if (S.token && !S.fileShare) crumbs.push(S.info.name);
@@ -1655,6 +1819,7 @@ async function openTrash(route) {
   U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
   if (U.shareBtn) U.shareBtn.hidden = true; // nothing to share on the Trash page
   if (U.histBtn) U.histBtn.hidden = true;
+  if (U.pageBtn) U.pageBtn.hidden = true; // nor to print or export
   trashCrumbs([{ text: 'Trash' }]);
   S.inTrash = true; U.trash.hidden = false;
   U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page');

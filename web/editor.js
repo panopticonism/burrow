@@ -6,6 +6,7 @@
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
   fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
 import { loadKatex, katexReady, mathHtml } from './math.js'
+import { propPairs, printUrl } from './print.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachLinks } from './links.js'
 import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
@@ -1957,7 +1958,7 @@ export class Editor {
       try { const now = new Date(); body = dashboardHtml(d.compute(evalMarkdown(this.markdown(), now), now, { skip })) }
       catch (e) { body = `<p class="bw-dash-msg bw-dash-err"><b>Dashboard error:</b> ${escapeHtml(`${e.name}: ${e.message}`)}</p>` }
       el.innerHTML = `<div class="bw-dash-cap">${escapeHtml(d.title)} · calculated from this page</div>${body}`
-    }, () => { el.innerHTML = '<p class="bw-dash-msg bw-dash-err">Could not load this dashboard.</p>' })
+    }, () => { el.dataset.tok = tok; el.innerHTML = '<p class="bw-dash-msg bw-dash-err">Could not load this dashboard.</p>' })
   }
   redrawDashboards() {
     clearTimeout(this.dashTimer)
@@ -2273,27 +2274,112 @@ export class Editor {
     return true
   }
 
+  // light while preparing a print or an export, else the page's colour scheme
+  mermaidTheme() { return this.printLight || !dark() ? 'default' : 'dark' }
+  // Resolves once the diagram shows its render in the current theme. Renders are cached per theme,
+  // so switching to the print theme and back is instant after the first time.
   drawMermaid(b, el) {
-    const theme = dark() ? 'dark' : 'default', key = theme + '\n' + b.text
-    const c = this.mcache.get(b.id)
-    if (c && c.key === key) { el.innerHTML = c.html; return }
-    if (!b.text.trim()) { el.innerHTML = '<div class="bw-diagram-empty">Empty diagram. Click to edit.</div>'; return }
-    if (c) el.innerHTML = c.html
-    else if (!el.firstChild) el.innerHTML = '<div class="bw-diagram-empty">Rendering diagram…</div>'
+    const theme = this.mermaidTheme(), ck = theme + '\n' + b.id
+    const show = (d, html, th) => { d.innerHTML = html; d.dataset.theme = th }
+    const c = this.mcache.get(ck)
+    if (c && c.text === b.text) { show(el, c.html, theme); return Promise.resolve() }
+    if (!b.text.trim()) { el.innerHTML = '<div class="bw-diagram-empty">Empty diagram. Click to edit.</div>'; delete el.dataset.theme; return Promise.resolve() }
+    if (c) show(el, c.html, theme)
+    else if (!el.firstChild) el.innerHTML = '<div class="bw-diagram-empty bw-pending">Rendering diagram…</div>'
     const tok = (this.mtok.get(b.id) || 0) + 1
     this.mtok.set(b.id, tok)
-    renderMermaid(b.text, theme).then(html => {
+    return renderMermaid(b.text, theme).then(html => {
+      this.mcache.set(ck, { text: b.text, html })
       if (this.mtok.get(b.id) !== tok) return
-      this.mcache.set(b.id, { key, html })
       const cur = this.els.get(b.id)?.querySelector('.bw-diagram')
-      if (cur) cur.innerHTML = html
+      if (cur) show(cur, html, theme)
     })
   }
   redrawDiagrams() {
+    const out = []
     for (const b of this.blocks) if (b.type === 'code' && b.lang === 'mermaid') {
       const d = this.els.get(b.id)?.querySelector('.bw-diagram')
-      if (d) this.drawMermaid(b, d)
+      if (d) out.push(this.drawMermaid(b, d))
     }
+    return Promise.all(out)
+  }
+
+  // ---- print. printMode(true) lays the page out for paper without touching the document: collapsed
+  // toggles and folded callouts open, properties become a key/value list, external links get their
+  // URL for print, lazy images load, diagrams switch to light colours. printMode(false) undoes it.
+  printMode(on) {
+    const root = this.root
+    if (!on) {
+      const P = this.printing
+      if (!P) return
+      this.printing = null
+      for (const el of P.shown) if (el.isConnected) el.hidden = true
+      for (const el of P.opened) el.classList.remove('bw-open')
+      for (const el of P.folded) el.classList.add('bw-folded')
+      for (const a of P.purl) delete a.dataset.purl
+      for (const x of P.squeezed) x.classList.remove('bw-print-squeeze')
+      for (const x of P.long) x.classList.remove('bw-print-long')
+      P.props?.remove()
+      if (this.printLight) { this.printLight = false; this.redrawDiagrams() }
+      return
+    }
+    if (this.printing) return
+    const P = this.printing = { shown: [], opened: [], folded: [], purl: [], squeezed: [], long: [], props: null }
+    for (const el of root.querySelectorAll(':scope > .bw-b[hidden]')) { el.hidden = false; P.shown.push(el) }
+    for (const el of root.querySelectorAll(':scope > .bw-toggle:not(.bw-open)')) { el.classList.add('bw-open'); P.opened.push(el) }
+    for (const el of root.querySelectorAll('.bw-callout.bw-folded')) { el.classList.remove('bw-folded'); P.folded.push(el) }
+    for (const a of root.querySelectorAll('a[href]')) {
+      const u = printUrl(a.textContent, a.getAttribute('href'))
+      if (u && !a.closest('.bv')) { a.dataset.purl = u; P.purl.push(a) }
+    }
+    for (const img of root.querySelectorAll('img[loading="lazy"]')) img.loading = 'eager'
+    // Sizes on paper, estimated from the screen layout (print text is ~11.3px, the printable width
+    // ~680px, a page ~900px high). A table wider than the paper even with its cells wrapped between
+    // words may also break inside them; a block taller than a page may break across pages.
+    root.classList.add('bw-print-measure')
+    for (const t of root.querySelectorAll('.bw-table table, .bw-dashboard table, table.bv-table')) {
+      const w0 = t.style.width
+      t.style.width = 'min-content'
+      const fs = parseFloat(getComputedStyle(t).fontSize) || 15, w = t.offsetWidth * 11.3 / fs
+      t.style.width = w0
+      if (w > 660) { t.classList.add('bw-print-squeeze'); P.squeezed.push(t) }
+    }
+    root.classList.remove('bw-print-measure')
+    for (const x of root.querySelectorAll(':scope > :is(.bw-code, .bw-callout, .bw-quote, .bw-mermaid)')) if (x.offsetHeight > 780) { x.classList.add('bw-print-long'); P.long.push(x) }
+    const fm = this.doc.frontmatter
+    if (fm != null) {
+      const F = fmParse(fm), dl = h('dl', 'bw-print-props')
+      dl.contentEditable = 'false'
+      if (F.ok) for (const [k, v] of propPairs(F.props)) dl.append(h('dt', null, k), h('dd', null, v))
+      else if (F.inner.trim()) dl.append(h('pre', null, F.inner.trimEnd()))
+      if (dl.firstChild) { root.prepend(dl); P.props = dl }
+    }
+    if (this.mermaidTheme() !== 'default') { this.printLight = true; this.redrawDiagrams() } else this.printLight = true
+  }
+  // Waits (at most `ms`) until everything the page shows has rendered: diagrams in the print theme,
+  // formulas, dashboards, base views and images (decoded).
+  async settle(ms = 12000) {
+    const root = this.root, end = Date.now() + ms
+    const left = () => Math.max(0, end - Date.now())
+    const within = (p, t = left()) => Promise.race([p, new Promise(r => setTimeout(r, t))])
+    const jobs = [this.redrawDiagrams()]
+    if (root.querySelector('.md-math, .bw-mathb')) {
+      jobs.push(loadKatex().then(() => {
+        this.hydrateMath()
+        for (const b of this.blocks) if (b.type === 'math') { const d = this.els.get(b.id)?.querySelector('.bw-math-out'); if (d) this.drawMath(b, d) }
+      }, () => {}))
+    }
+    await within(Promise.all(jobs))
+    // dashboards, base views and diagrams still on their placeholder
+    const busy = () => root.querySelector('.bw-dashboard:not([data-tok]), .bv-skel, .bw-pending, .md-math:not(.bw-mk)')
+    while (busy() && left() > 0) await new Promise(r => setTimeout(r, 80))
+    const imgs = [...root.querySelectorAll('img')].map(img => {
+      if (img.loading === 'lazy') img.loading = 'eager'
+      const done = img.complete ? Promise.resolve() : new Promise(r => { img.addEventListener('load', r, { once: true }); img.addEventListener('error', r, { once: true }) })
+      return done.then(() => (img.naturalWidth && img.decode ? img.decode().catch(() => {}) : null))
+    })
+    await within(Promise.all(imgs))
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
   }
 
   // ---- math. A $$ block is edited like a diagram: its LaTeX in a code box over a live preview.
@@ -2336,7 +2422,7 @@ export class Editor {
   drawMath(b, el) {
     if (!b.text.trim()) { el.innerHTML = `<div class="bw-diagram-empty">${this.ro ? 'Empty formula' : 'Empty formula. Click to write LaTeX.'}</div>`; return }
     if (katexReady()) { el.innerHTML = mathHtml(b.text, true); return }
-    if (!el.firstChild) el.innerHTML = '<div class="bw-diagram-empty">Rendering formula…</div>'
+    if (!el.firstChild) el.innerHTML = '<div class="bw-diagram-empty bw-pending">Rendering formula…</div>'
     loadKatex().then(() => {
       const cur = this.els.get(b.id)?.querySelector('.bw-math-out')
       if (cur) this.drawMath(b, cur)
