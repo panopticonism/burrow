@@ -23,9 +23,10 @@ fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: boo
     Asset { name, body, ctype, gzip, etag }
 }
 
-static ASSETS: LazyLock<[Asset; 24]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 47]> = LazyLock::new(|| {
     const JS: &str = "text/javascript; charset=utf-8";
     const CSS: &str = "text/css; charset=utf-8";
+    const FONT: &str = "font/woff2";
     [
         asset("app.js", include_bytes!("../web/app.js"), JS, false),
         asset("app.css", include_bytes!("../web/app.css"), CSS, false),
@@ -43,6 +44,7 @@ static ASSETS: LazyLock<[Asset; 24]> = LazyLock::new(|| {
         asset("history.js", include_bytes!("../web/history.js"), JS, false),
         asset("history.css", include_bytes!("../web/history.css"), CSS, false),
         asset("highlight.js", include_bytes!("../web/highlight.js"), JS, false),
+        asset("math.js", include_bytes!("../web/math.js"), JS, false),
         asset("trash.js", include_bytes!("../web/trash.js"), JS, false),
         asset("trash.css", include_bytes!("../web/trash.css"), CSS, false),
         asset("switcher.js", include_bytes!("../web/switcher.js"), JS, false),
@@ -51,6 +53,30 @@ static ASSETS: LazyLock<[Asset; 24]> = LazyLock::new(|| {
         asset("search.css", include_bytes!("../web/search.css"), CSS, false),
         asset("dashboard-finance.js", include_bytes!("../web/dashboard-finance.js"), JS, false),
         asset("mermaid.min.js", include_bytes!("../web/vendor/mermaid.min.js.gz"), "text/javascript", true),
+        // KaTeX 0.19.1 (MIT, web/vendor/katex/LICENSE): loaded only by pages with math. The css points
+        // its @font-face rules at the woff2 files below (/assets/KaTeX_*.woff2); woff2 is served as is.
+        asset("katex.min.js", include_bytes!("../web/vendor/katex/katex.min.js.gz"), "text/javascript", true),
+        asset("katex.min.css", include_bytes!("../web/vendor/katex/katex.min.css.gz"), "text/css", true),
+        asset("KaTeX_AMS-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_AMS-Regular.woff2"), FONT, false),
+        asset("KaTeX_Caligraphic-Bold.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff2"), FONT, false),
+        asset("KaTeX_Caligraphic-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff2"), FONT, false),
+        asset("KaTeX_Fraktur-Bold.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Fraktur-Bold.woff2"), FONT, false),
+        asset("KaTeX_Fraktur-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Fraktur-Regular.woff2"), FONT, false),
+        asset("KaTeX_Main-Bold.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Main-Bold.woff2"), FONT, false),
+        asset("KaTeX_Main-BoldItalic.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Main-BoldItalic.woff2"), FONT, false),
+        asset("KaTeX_Main-Italic.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Main-Italic.woff2"), FONT, false),
+        asset("KaTeX_Main-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Main-Regular.woff2"), FONT, false),
+        asset("KaTeX_Math-BoldItalic.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Math-BoldItalic.woff2"), FONT, false),
+        asset("KaTeX_Math-Italic.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Math-Italic.woff2"), FONT, false),
+        asset("KaTeX_SansSerif-Bold.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_SansSerif-Bold.woff2"), FONT, false),
+        asset("KaTeX_SansSerif-Italic.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_SansSerif-Italic.woff2"), FONT, false),
+        asset("KaTeX_SansSerif-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_SansSerif-Regular.woff2"), FONT, false),
+        asset("KaTeX_Script-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Script-Regular.woff2"), FONT, false),
+        asset("KaTeX_Size1-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Size1-Regular.woff2"), FONT, false),
+        asset("KaTeX_Size2-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Size2-Regular.woff2"), FONT, false),
+        asset("KaTeX_Size3-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Size3-Regular.woff2"), FONT, false),
+        asset("KaTeX_Size4-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Size4-Regular.woff2"), FONT, false),
+        asset("KaTeX_Typewriter-Regular.woff2", include_bytes!("../web/vendor/katex/fonts/KaTeX_Typewriter-Regular.woff2"), FONT, false),
     ]
 });
 

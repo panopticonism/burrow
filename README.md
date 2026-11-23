@@ -8,7 +8,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 ## Features
 
-- **Editor:** block editor with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, Obsidian's `> [!tip]+ Title`), code blocks, dividers, tables (fit, full width or extra wide) and [mermaid](https://mermaid.js.org) diagrams.
+- **Editor:** block editor with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, Obsidian's `> [!tip]+ Title`), code blocks, dividers, tables (fit, full width or extra wide), [mermaid](https://mermaid.js.org) diagrams and LaTeX math (`$…$`, `$$…$$`, rendered with [KaTeX](https://katex.org)).
 - **Selection and undo:** select text across blocks, copy it as markdown, and undo/redo every change, including block moves and type changes.
 - **Links:** inline **bold**, *italic*, ~~strike~~, `code` and links. Link to pages with `[[` or ⌘K; `[[wikilinks]]` resolve like Obsidian, and renaming or moving a page rewrites every link to it.
 - **Images and files:** paste or drop files to upload them. `![[image.png]]` shows the image, PDFs get a preview card, and the sidebar lists every attachment with a viewer.
@@ -35,6 +35,7 @@ Type `/` to pick a block type from a menu, or type these at the start of a line:
 | `--- ` | Divider |
 | ```` ``` ```` + space | Code block |
 | ```` ```mermaid ```` + Enter | Diagram |
+| `$$` + Enter | Math block |
 | `\| a \| b \|` + Enter | Table with headers a, b |
 
 Keys: **Tab** / **Shift+Tab** indent and outdent. **⌘/Ctrl+B / I / E / K** make text bold, italic, inline code or a link; **⌘/Ctrl+Shift+S** strikes it through. **⌘/Ctrl+Enter** ticks a checkbox. **⌘/Ctrl+Z** undoes and **⌘/Ctrl+Shift+Z** redoes. **⌘/Ctrl+S** saves now. Press `?` in the app for the full list.
@@ -128,6 +129,7 @@ node tests/md.test.mjs      # markdown parser/serializer tests
 - The server (`src/`) is axum on tokio.
 - The frontend (`web/`) is plain JavaScript modules with no build step, built into the binary at compile time, so rebuild after editing `web/`.
 - Mermaid is vendored at `web/vendor/mermaid.min.js.gz` (v11.4.1). It's only downloaded by pages that contain a diagram.
+- KaTeX is vendored at `web/vendor/katex/` (v0.19.1, MIT, gzipped js and css plus the woff2 fonts). It's only downloaded by pages that contain math.
 
 ## Not yet
 

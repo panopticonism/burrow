@@ -752,3 +752,83 @@ test('embeds: atomic in the DOM, whatever the editor renders inside them', () =>
   const chip = el('div', {}, [el('span', { 'data-md-raw': '![[x.png]]', 'data-t': 'x.png' }, [txt('edited')])])
   assert.equal(htmlToInline(chip), 'edited')
 })
+
+// ------------------------------------------------------------- math
+
+test('math blocks round-trip exactly', () => {
+  stable('Text\n\n$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n\n$$e^{i\\pi} + 1 = 0$$\n')
+  stable('$$ \\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned} $$\n')
+  stable('- item\n\n  $$\n  x^2\n  $$\n')
+  stable('$$\n$$\n')
+  assert.deepEqual(shape('$$\nx^2\n$$\n\n$$y$$\n'), [['math', 0, 'x^2'], ['math', 0, 'y']])
+  assert.deepEqual(shape('  $$\n  a\n  b\n  $$\n').map(x => x[2]), ['a\nb'])
+})
+
+test('$$ that is not a math block stays text', () => {
+  // inside a code fence
+  assert.deepEqual(shape('```\n$$\nx\n$$\n```\n'), [['code', 0, '$$\nx\n$$']])
+  stable('```\n$$\nx\n$$\n```\n')
+  // unclosed, closed after a blank line, text after the closing $$
+  for (const md of ['$$\nx\n', '$$\nx\n\ny\n$$\n', '$$x$$ and more\n']) {
+    assert.ok(!parse(md).some(b => b.type === 'math'), md)
+    stable(md)
+  }
+})
+
+test('math blocks are written back from their fields', () => {
+  const b = parse('$$\nx\n$$\n')
+  b[0].text = 'y\n\nz'
+  assert.equal(serialize(b), '$$\ny\nz\n$$\n')
+  const one = parse('$$x$$\n')
+  one[0].text = 'y'
+  assert.equal(serialize(one), '$$y$$\n')
+  assert.equal(serialize([mk('math', 'a^2', 0)]), '$$\na^2\n$$\n')
+})
+
+test('inline math follows Obsidian rules', () => {
+  const tex = md => [...inlineToHtml(md).matchAll(/data-math="([^"]*)"/g)].map(m => decode(m[1]))
+  assert.deepEqual(tex('Area $\\pi r^2$ here'), ['\\pi r^2'])
+  assert.deepEqual(tex('Prices like $5 and $10 stay text'), [])
+  assert.deepEqual(tex('$ x$ and $x $ are not math'), [])
+  assert.deepEqual(tex('$x$5 is not math'), [])
+  assert.deepEqual(tex('an escaped \\$x$ dollar'), [])
+  assert.deepEqual(tex('code `$x$` is code'), [])
+  assert.deepEqual(tex('$5 and `$` then'), [])
+  assert.deepEqual(tex('$a\\$b$'), ['a\\$b'])
+  assert.deepEqual(tex('display $$\\sum_k k$$ inline'), ['\\sum_k k'])
+  assert.deepEqual(tex('$a\nb$'), [])
+  assert.match(inlineToHtml('$$x$$'), /md-math-d/)
+  assert.equal(inlineToText('Area $\\pi r^2$.'), 'Area \\pi r^2.')
+})
+
+test('inline math round-trips through the editor DOM', () => {
+  for (const md of ['Area $\\pi r^2$ here', 'Prices like $5 and $10.', 'An escaped \\$20 and $x$.', '**bold $x^2$** and *$y$*',
+    '$a$**b**', 'code `$x$` and `$` alone', 'display $$\\int_0^1 x\\,dx$$ end', 'cost $5, tax $1', '$$ alone and $ alone'])
+    assert.equal(viaDom(md), md, md)
+  // the raw source survives whatever the atom shows (KaTeX output replaces its contents)
+  const d = dom(inlineToHtml('a $x^2$ b'))
+  d.childNodes[1].childNodes = [txt('garbage from katex')]
+  assert.equal(htmlToInline(d), 'a $x^2$ b')
+})
+
+test('a formula opened for editing is read back as its source', () => {
+  const src = t => el('span', { class: 'md-math-src' }, [txt(t)])
+  assert.equal(htmlToInline(el('div', {}, [txt('a '), src('$x+1$'), txt(' b')])), 'a $x+1$ b')
+  // typed past the closing $: the formula and plain text after it
+  assert.equal(htmlToInline(el('div', {}, [txt('a '), src('$x$ more')])), 'a $x$ more')
+  // no longer a formula: plain text, escaped only as far as needed
+  assert.equal(htmlToInline(el('div', {}, [src('$x')])), '$x')
+  // "$y$" typed as plain text (not made a formula) stays text: a dollar gets escaped
+  const typed = htmlToInline(el('div', {}, [txt('typed '), txt('$y$')]))
+  assert.doesNotMatch(inlineToHtml(typed), /md-math/)
+  assert.equal(inlineToText(typed), 'typed $y$')
+})
+
+test('math in tables and callouts round-trips', () => {
+  stable('| Name | Formula |\n| --- | --- |\n| Pythagoras | $a^2 + b^2 = c^2$ |\n| Price | $5 and $10 |\n')
+  stable('> [!tip] Euler $e^{i\\pi}$\n> Area $A = \\pi r^2$, **bold $x$**\n> $$\n> x^2\n> $$\n')
+  const t = parse('| a |\n| - |\n| $x$ |\n')
+  assert.equal(t[0].rows[1][0], '$x$')
+  t[0].rows.push(['$y$'])
+  assert.equal(serialize(t), '| a |\n| - |\n| $x$ |\n| $y$ |\n')
+})

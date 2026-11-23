@@ -31,6 +31,7 @@ const ITEMS = [
   ['Divider', 'Separate sections with a line', 'hr --- divider line separator rule', { type: 'hr' }, 'M3 10h14'],
   ['Code', 'Monospace code block', 'code ``` snippet pre', { type: 'code', lang: '', text: '' }, 'M7 6l-4 4 4 4M13 6l4 4-4 4M11 4.5l-2 11'],
   ['Diagram', 'Mermaid flowchart or chart', 'mermaid diagram chart flow graph sequence', { type: 'code', lang: 'mermaid', text: '' }, '<rect x="2.5" y="3" width="6" height="5" rx="1.2"/><rect x="11.5" y="12" width="6" height="5" rx="1.2"/>M5.5 8v4.5a1 1 0 0 0 1 1h5'],
+  ['Math', 'LaTeX formula, shown typeset', 'math latex katex tex equation formula $$', { type: 'math', text: '' }, 'M15 4.5H6l5 5.5-5 5.5h9'],
   ['Table', 'Rows and columns', 'table grid rows columns cells', { type: 'table', rows: [['', ''], ['', '']] }, '<rect x="3" y="4" width="14" height="12" rx="2"/>M3 8h14M3 12h14M9 4v12'],
   ...[['note', 'info information callout alert admonition ! [!'], ['tip', 'hint idea callout alert admonition success ! [!'],
     ['important', 'callout alert admonition attention key ! [!'], ['warning', 'warn callout alert admonition attention ! [!'],
@@ -160,7 +161,7 @@ export function attachSlashMenu(editor) {
     if (props.type === 'hr') return editor.focus(editor.insertAfter(nid, { type: 'p', text: '' }), 'start')
     editor.focus(nid, text ? 'end' : 'start')
     // Make sure code/diagram land in the textarea and tables in the first cell.
-    const sel = props.type === 'code' ? 'textarea' : props.type === 'table' ? 'td, th' : null, el = sel && blockEl(nid)
+    const sel = props.type === 'code' || props.type === 'math' ? 'textarea' : props.type === 'table' ? 'td, th' : null, el = sel && blockEl(nid)
     if (el && !el.contains(document.activeElement)) el.querySelector(sel)?.focus()
   }
 

@@ -211,6 +211,9 @@ function region(lines, raws, base, out) {
       const [lang = '', ...rest] = m[2].trim().split(/\s+/)
       b = mk('code', body.join('\n'), indent, rest.length ? { lang, arg: rest.join(' ') } : { lang })
       style = { fence: f, info: m[2] }
+    } else if (line.startsWith('$$') && (m = mathBlock(lines, i, col, line))) {
+      b = mk('math', m.text, indent); i = m.end
+      style = { one: m.one }
     } else if ((m = RX.details.exec(line))) {
       const isOpen = /(^|\s)open(\s|=|$)/i.test(m[1] || '')
       let rest = m[2].trim(), title = '', j = i + 1, s = RX.summary.exec(rest)
@@ -282,6 +285,26 @@ function region(lines, raws, base, out) {
     wide = null
   }
   empties(blank.length)
+}
+
+// $$ … $$ math: on one line, or from a line starting with $$ to the next line ending with $$.
+// A blank line, or a $$ inside a line, means it is not one (the lines stay text).
+function mathBlock(lines, i, col, line) {
+  const rest = line.slice(2), e = rest.indexOf('$$')
+  if (e >= 0) return rest.slice(e + 2).trim() ? null : { text: rest.slice(0, e), one: true, end: i + 1 }
+  const body = rest.trim() ? [rest] : []
+  for (let k = i + 1; k < lines.length; k++) {
+    const t = dedent(lines[k], col).trimEnd()
+    if (!t.trim()) return null
+    const d = t.indexOf('$$')
+    if (d >= 0) {
+      if (d !== t.length - 2) return null
+      if (t.slice(0, d).trim()) body.push(t.slice(0, d))
+      return { text: body.join('\n'), one: false, end: k + 1 }
+    }
+    body.push(dedent(lines[k], col))
+  }
+  return null
 }
 
 // how this file indents nested list items: tabs, or spaces (and how many)
@@ -450,6 +473,12 @@ function blockLines(b, pad, num, st) {
       if (text !== '') for (const l of text.split('\n')) out.push(l ? pad + l : '')
       out.push(pad + f)
       return out
+    }
+    case 'math': {
+      // a blank line would end the block (and is not valid TeX)
+      const ls = text.split('\n').filter(l => l.trim())
+      if (st?.one && ls.length <= 1) return [pad + '$$' + (ls[0] ?? '') + '$$']
+      return [pad + '$$', ...ls.map(l => pad + l), pad + '$$']
     }
     case 'table': {
       const rows = b.rows?.length ? b.rows : [['']]
@@ -895,6 +924,49 @@ export function wikilinkMd(target, alias) {
   return '[[' + t + (a && a !== wikiParts(t).display ? '|' + a : '') + ']]'
 }
 
+// Inline math, Obsidian's rules: $tex$ where the opening $ is not followed by white space and the
+// closing one is neither preceded by white space nor followed by a digit ("$5 and $10" stays text),
+// on one line; $$tex$$ is display math (may span lines). \$ is a dollar sign. i: index of the opening $.
+// -> {raw, tex, display, end} or null
+export function mathAt(s, i) {
+  if (s[i] !== '$') return null
+  const d = s[i + 1] === '$'
+  if (!d && (!s[i + 1] || WS.test(s[i + 1]))) return null
+  for (let j = i + (d ? 2 : 1); j < s.length; j++) {
+    const c = s[j]
+    if (c === '\\') { j++; continue }
+    // a code span wins: a $ inside one closes nothing
+    if (c === '`') { const cs = codeEnd(s, j); j = cs ? cs[2] - 1 : j + run(s, j, '`') - 1; continue }
+    if (c === '\n' && !d) return null
+    if (c !== '$') continue
+    if (d) {
+      if (s[j + 1] !== '$') continue
+      const tex = s.slice(i + 2, j)
+      return tex.trim() ? { raw: s.slice(i, j + 2), tex, display: true, end: j + 2 } : null
+    }
+    if (!WS.test(s[j - 1]) && !/[0-9]/.test(s[j + 1] || '')) return { raw: s.slice(i, j + 1), tex: s.slice(i + 1, j), display: false, end: j + 1 }
+  }
+  return null
+}
+// a formula: one atom that keeps its markdown in data-md-raw; the editor renders data-math with KaTeX
+const mathSpan = r => `<span class="md-math${r.display ? ' md-math-d' : ''}" contenteditable="false" data-math="${escapeHtml(r.tex)}" data-md-raw="${escapeHtml(r.raw)}">${escapeHtml(r.tex)}</span>`
+/** text -> [{t} | {raw}]: the formulas in plain text (an inline formula opened for editing shows its source) */
+export function mathSplit(t) {
+  const out = []
+  let last = 0
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] !== '$') continue
+    const r = mathAt(t, i)
+    if (!r) { if (t[i + 1] === '$') i++; continue }
+    if (i > last) out.push({ t: t.slice(last, i) })
+    out.push({ raw: r.raw })
+    last = r.end
+    i = r.end - 1
+  }
+  if (last < t.length) out.push({ t: t.slice(last) })
+  return out
+}
+
 const TRAIL = /[.,:;!?*_~'"\])]$/
 function autolink(t) {
   let out = '', last = 0, m
@@ -921,6 +993,11 @@ function inl(s) {
     const c = s[i]
     if (c === '\\' && PUNCT.test(s[i + 1] || '')) { flush(); out += `<span class="md-esc">${escapeHtml(s[i + 1])}</span>`; i += 2; continue }
     if (c === '\n') { flush(); out += '<br>'; i++; continue }
+    if (c === '$') {
+      const r = mathAt(s, i)
+      if (r) { flush(); out += mathSpan(r); i = r.end; continue }
+      const L = s[i + 1] === '$' ? 2 : 1; buf += s.slice(i, i + L); i += L; continue
+    }
     if (c === '`') {
       const cs = codeEnd(s, i)
       if (cs) {
@@ -1027,6 +1104,12 @@ function collect(node, m, out) {
     } else if (at('data-wikilink') != null) {
       const t = textOf(c)
       if (t) out.push({ raw: wikiOut(md, at('data-wikilink'), at('data-heading'), t), m })
+    } else if (at('data-math') != null && at('data-md-raw') != null) {
+      // a formula is atomic too: it is the markdown it came from
+      out.push({ raw: at('data-md-raw'), m })
+    } else if (/(^|\s)md-math-src(\s|$)/.test(at('class') || '')) {
+      // a formula opened for editing: its text is markdown source (formulas, and plain text around them)
+      for (const p of mathSplit(textOf(c))) out.push(p.raw != null ? { raw: p.raw, m } : { t: p.t, m })
     } else if (at('data-embed') != null && at('data-md-raw') != null) {
       // a rendered embed is atomic: whatever it shows, it is the markdown it came from
       out.push({ raw: at('data-md-raw'), m })
@@ -1066,7 +1149,7 @@ function collect(node, m, out) {
 // a character that may need a backslash; the decision is made by the caller
 function escapable(t, i) {
   const c = t[i]
-  if ('\\*`[]'.includes(c)) return true
+  if ('\\*`[]$'.includes(c)) return true
   if (c === '~') return t[i - 1] === '~' || t[i + 1] === '~'
   if (c === '_') return !(ALNUM.test(t[i - 1] || '') && ALNUM.test(t[i + 1] || ''))
   if (c === '<') return /^<(https?:\/\/|mailto:|\/?u>)/i.test(t.slice(i, i + 9))

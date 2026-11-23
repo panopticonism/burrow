@@ -4,7 +4,8 @@
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
-  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd } from './md.js'
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd, mathAt, mathSplit } from './md.js'
+import { loadKatex, katexReady, mathHtml } from './math.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachLinks } from './links.js'
 import { loadDashboard, DASHBOARDS } from './dashboards.js'
@@ -25,8 +26,9 @@ const h = (tag, cls, text) => {
 }
 const sel = () => getSelection()
 const elOf = n => n && (n.nodeType === 1 ? n : n.parentNode)
-// an embed (![[x]], ![a](file)): one atom, whatever it renders inside
-const isEmb = c => c.nodeType === 1 && c.classList.contains('md-embed')
+// an embed (![[x]], ![a](file)) or a formula ($x$): one atom, whatever it renders inside
+const isEmb = c => c.nodeType === 1 && (c.classList.contains('md-embed') || c.classList.contains('md-math'))
+const isMath = c => c?.nodeType === 1 && c.classList.contains('md-math')
 
 // ---- caret helpers: plain-text offset <-> DOM position (<br> and an embed count as 1)
 function plainLen(node, dropTrailingBr = true) {
@@ -68,7 +70,7 @@ function setCaret(el, off) {
   sel().setBaseAndExtent(n, p, n, p)
 }
 function removeLeading(el, n) {
-  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: t => t.parentElement.closest('.md-embed') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT })
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: t => t.parentElement.closest('.md-embed, .md-math') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT })
   let t
   while (n > 0 && (t = w.nextNode())) { const k = Math.min(n, t.nodeValue.length); t.nodeValue = t.nodeValue.slice(k); n -= k }
 }
@@ -152,6 +154,7 @@ function embedsOnly(t) {
   const rec = x => {
     for (const c of x.childNodes) {
       if (c.nodeType === 3) { if (/\S/.test(c.nodeValue)) return false } else if (c.nodeType !== 1 || c.nodeName === 'BR') continue
+      else if (isMath(c) || c.classList.contains('md-math-src')) return false
       else if (isEmb(c) || c.nodeName === 'IMG') n++
       else if (!/^(A|B|STRONG|I|EM|S|DEL|U|SPAN)$/.test(c.nodeName) || !rec(c)) return false
     }
@@ -287,6 +290,16 @@ const CODE_ICON = {
   wrap: svg('<path d="M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5"/><path d="M10 10.5 8.5 12l1.5 1.5M2.5 12h3"/>'),
   chev: '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>',
 }
+
+// ---- math: the text of an opened formula (line breaks as \n), and a light LaTeX highlight for $$ blocks
+function srcText(n) {
+  let t = ''
+  for (const c of n.childNodes) t += c.nodeType === 3 ? c.nodeValue : c.nodeName === 'BR' ? '\n' : c.nodeType === 1 ? srcText(c) : ''
+  return t
+}
+const texHighlight = src => String(src ?? '').replace(/(%[^\n]*)|(\\(?:[A-Za-z]+|.))|([{}[\]])|([_^&])|(\d+(?:\.\d+)?)|([&<>])/g, (m, com, cmd, br, op, num, ch) =>
+  ch ? (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;')
+  : `<span class="hl-${com ? 'com' : cmd ? 'kw' : br ? 'punct' : op ? 'op' : 'num'}">${escapeHtml(m)}</span>`)
 
 // ---- mermaid (lazy)
 let mermaidP = null, mermaidQ = Promise.resolve(), mermaidTheme = null, mSeq = 0
@@ -461,6 +474,7 @@ export class Editor {
     this.kmenu?.()
     document.removeEventListener('selectionchange', this.onsel)
     document.removeEventListener('pointerdown', this.ondashptr, true)
+    this.mathPopClose()
     this.mo.disconnect()
     this.dropFresh()
     matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', this.onscheme)
@@ -506,7 +520,7 @@ export class Editor {
     this.apiRecord()
     const type = props.type || b.type, wasText = TEXT.has(b.type), isText = TEXT.has(type)
     const c = this.caret(), off = c?.id === id ? c.offset : null
-    const text = props.text ?? (isText ? (wasText ? b.text : '') : type === 'code' && wasText ? inlineToText(b.text) : '')
+    const text = props.text ?? (isText ? (wasText ? b.text : '') : (type === 'code' || type === 'math') && wasText ? inlineToText(b.text) : '')
     const nb = mk(type, text, b.indent, props)
     Object.assign(nb, { id: b.id, type, text, indent: props.indent ?? b.indent })
     if (type === 'toggle' && props.open == null) nb.open = b.type === 'toggle' ? b.open : true
@@ -628,6 +642,7 @@ export class Editor {
     return r
   }
   hydrate(scope = this.root) {
+    this.hydrateMath(scope)
     for (const x of scope.querySelectorAll('.md-embed[data-embed]:not(.bw-emb)')) this.buildEmbed(x)
   }
   // render an embed's contents from what its target resolves to; its markdown stays in data-md-raw
@@ -1141,7 +1156,7 @@ export class Editor {
     const inRoot = s.rangeCount && root.contains(s.anchorNode) && root.contains(s.focusNode)
     const cur = inRoot && !this.ro && document.activeElement === root && s.isCollapsed ? s.anchorNode : null
     // a caret never rests inside an embed: it goes after it
-    const em = cur && elOf(cur).closest('.md-embed')
+    const em = cur && elOf(cur).closest('.md-embed, .md-math')
     if (em && root.contains(em)) { const p = em.parentNode, k = [...p.childNodes].indexOf(em) + 1; return s.setBaseAndExtent(p, k, p, k) }
     // embeds covered by the selection are shown selected
     const rg = inRoot && !s.isCollapsed ? s.getRangeAt(0) : null
@@ -1151,6 +1166,7 @@ export class Editor {
       const p = this.point(cur, s.anchorOffset, false)
       if (p && p.off != null) return setCaret(this.textEl(p.i), p.off)
     }
+    this.mathCaret()
     const w = cur ? elOf(cur).closest('.bw-b') : null
     if (w !== this.curW) { this.curW?.classList.remove('bw-cur'); w?.classList.add('bw-cur'); this.curW = w }
     // highlight non-text blocks covered by a cross-block selection
@@ -1584,6 +1600,7 @@ export class Editor {
     }
     w.contentEditable = 'false'
     if (b.type === 'code') this.renderCode(w, b)
+    else if (b.type === 'math') this.renderMath(w, b)
     else if (b.type === 'table') this.renderTable(w, b)
     else if (b.type === 'hr') { if (!ro) w.tabIndex = 0; w.append(h('hr')) }
     return w
@@ -1914,7 +1931,10 @@ export class Editor {
       t.append(tr)
     })
     wrap.append(t)
-    w.append(wrap)
+    // .bw-table-in holds the table and its controls so they size and centre together
+    const inner = h('div', 'bw-table-in')
+    inner.append(wrap)
+    w.append(inner)
     w.classList.toggle('bw-wide', b.wide === true)
     w.classList.toggle('bw-xwide', b.wide === 'extra')
     if (!this.ro) {
@@ -1937,7 +1957,7 @@ export class Editor {
       wb.lastChild.textContent = !b.wide ? 'Full width' : b.wide === 'extra' ? 'Fit to content' : 'Extra wide'
       wb.title = !b.wide ? 'Stretch to the text width' : b.wide === 'extra' ? 'Shrink to fit the content' : 'Use the whole page width'
       ctl.append(wb)
-      w.append(ctl)
+      inner.append(ctl)
     }
   }
 
@@ -1964,6 +1984,191 @@ export class Editor {
     }
   }
 
+  // ---- math. A $$ block is edited like a diagram: its LaTeX in a code box over a live preview.
+  renderMath(w, b) {
+    w.classList.add('bw-mermaid', 'bw-mathb')
+    const box = h('div', 'bw-code-box'), head = h('div', 'bw-code-head')
+    const copy = h('button', 'bw-code-btn bw-code-copy')
+    copy.type = 'button'
+    copy.innerHTML = CODE_ICON.copy + '<span>Copy</span>'
+    copy.title = 'Copy LaTeX'
+    const lang = h('span', 'bw-code-lang')
+    lang.append(h('span', 'bw-code-lang-t', 'LaTeX'))
+    head.append(copy, lang)
+    const body = h('div', 'bw-code-body'), pre = h('pre', 'bw-hl'), code = h('code')
+    code.innerHTML = texHighlight(b.text)
+    pre.append(code)
+    body.append(pre)
+    if (!this.ro) {
+      pre.setAttribute('aria-hidden', 'true')
+      const ta = h('textarea', 'bw-src')
+      ta.value = b.text
+      ta.spellcheck = false
+      ta.rows = 1
+      ta.setAttribute('aria-label', 'Formula (LaTeX)')
+      ta.setAttribute('autocapitalize', 'off')
+      ta.setAttribute('autocomplete', 'off')
+      ta.addEventListener('scroll', () => syncScroll(ta))
+      body.append(ta)
+    }
+    box.append(head, body)
+    const out = h('div', 'bw-diagram bw-math-out')
+    w.append(box, out)
+    if (!this.codeFs) {
+      this.codeFs = true
+      snapCodeSize(this.root)
+      document.fonts?.ready.then(() => snapCodeSize(this.root))
+    }
+    this.drawMath(b, out)
+  }
+  drawMath(b, el) {
+    if (!b.text.trim()) { el.innerHTML = `<div class="bw-diagram-empty">${this.ro ? 'Empty formula' : 'Empty formula. Click to write LaTeX.'}</div>`; return }
+    if (katexReady()) { el.innerHTML = mathHtml(b.text, true); return }
+    if (!el.firstChild) el.innerHTML = '<div class="bw-diagram-empty">Rendering formula…</div>'
+    loadKatex().then(() => {
+      const cur = this.els.get(b.id)?.querySelector('.bw-math-out')
+      if (cur) this.drawMath(b, cur)
+    }, e => { el.innerHTML = errHtml(e.message) })
+  }
+  // inline formulas render wherever their markup lands (text, table cells, callout titles)
+  hydrateMath(scope = this.root) {
+    const xs = scope.querySelectorAll('.md-math:not(.bw-mk)')
+    if (!xs.length) return
+    if (!katexReady()) {
+      loadKatex().then(() => this.hydrateMath(), () => { for (const x of this.root.querySelectorAll('.md-math:not(.bw-mk)')) x.classList.add('bw-mk', 'bw-math-nok') })
+      return
+    }
+    for (const x of xs) {
+      x.classList.add('bw-mk')
+      x.innerHTML = mathHtml(x.dataset.math ?? '', x.classList.contains('md-math-d'))
+    }
+  }
+
+  // Inline math. A formula is an atom showing the rendered formula. With the caret next to it (or
+  // on a click) it opens into its markdown source, $…$, as plain text in a .md-math-src span, which
+  // htmlToInline reads back as markdown: editing there edits the source. It renders again once the
+  // caret leaves it. While it is open, a preview of the formula floats under it.
+  mathHost(n) {
+    const e = elOf(n)?.closest?.('.bw-t, .bw-cell, .bw-co-title')
+    return e && this.root.contains(e) && e.isContentEditable ? e : null
+  }
+  mathCaret() {
+    if (this.mathBusy) return
+    const s = sel(), open = this.mathOpen
+    const H = !this.ro && s.rangeCount ? this.mathHost(s.focusNode) : null
+    if (open) {
+      if (open.isConnected && H && H.contains(open) && this.mathTouch(H, open, s)) return this.mathPopPlace()
+      this.closeMath(open)
+    }
+    if (!H || !s.isCollapsed || this.composing) return
+    const inside = elOf(s.focusNode).closest('.md-math')
+    if (inside && H.contains(inside)) return this.openMath(inside, 'end')
+    const off = caretOffset(H)
+    for (const x of H.querySelectorAll('.md-math')) {
+      const at = offsetIn(H, x.parentNode, [...x.parentNode.childNodes].indexOf(x))
+      if (at === off - 1) return this.openMath(x, 'end')
+      if (at === off) return this.openMath(x, 'start')
+    }
+  }
+  // the selection's focus (or anchor) is inside the open source or right at its edge
+  mathTouch(H, x, s) {
+    const a = offsetIn(H, x.parentNode, [...x.parentNode.childNodes].indexOf(x)), z = a + plainLen(x, false)
+    const at = (n, o) => { if (!H.contains(n)) return false; const v = offsetIn(H, n, o); return v >= a && v <= z }
+    return at(s.focusNode, s.focusOffset) || (!s.isCollapsed && at(s.anchorNode, s.anchorOffset))
+  }
+  openMath(x, where) {
+    const H = this.mathHost(x)
+    if (!H || this.ro) return
+    if (this.mathOpen && this.mathOpen !== x) this.closeMath(this.mathOpen)
+    if (!x.isConnected || !x.dataset.mdRaw) return
+    const src = h('span', 'md-math-src', x.dataset.mdRaw)
+    src.spellcheck = false
+    this.mathBusy = true
+    x.replaceWith(src)
+    this.mathOpen = src
+    const host = H.classList.contains('bw-t') ? this.root : H
+    if (document.activeElement !== host) host.focus({ preventScroll: true })
+    const tn = src.firstChild, p = where === 'end' ? tn.length : 0
+    sel().setBaseAndExtent(tn, p, tn, p)
+    this.mathBusy = false
+    this.mathPopUpdate()
+  }
+  closeMath(x) {
+    if (this.mathOpen === x) this.mathOpen = null
+    this.mathPopClose()
+    if (!x.isConnected) return
+    const H = elOf(x.parentNode).closest('.bw-t, .bw-cell, .bw-co-title'), s = sel()
+    const keep = H && s.rangeCount && s.isCollapsed && H.contains(s.focusNode)
+    const a = H ? offsetIn(H, x.parentNode, [...x.parentNode.childNodes].indexOf(x)) : 0, L = plainLen(x, false), off = keep ? caretOffset(H) : 0
+    const d = tmpDiv(mathSplit(srcText(x)).map(p => p.raw != null ? inlineToHtml(p.raw) : escapeHtml(p.t).replace(/\n/g, '<br>')).join(''))
+    const n = plainLen(d, false)
+    this.mathBusy = true
+    x.replaceWith(...d.childNodes)
+    if (keep) setCaret(H, off > a ? off - L + n : off)
+    this.mathBusy = false
+    if (!H) return
+    this.hydrateMath(H)
+    if (H.classList.contains('bw-t')) { capEmbed(H); markEmpty(H) }
+  }
+  // typing the closing $ of a formula ($…$ or $$…$$) makes it one, still open for editing
+  mathTyped(e, H) {
+    if (this.composing || !/^insert(Text|ReplacementText)$/.test(e.inputType || '') || !String(e.data ?? '').includes('$')) return this.mathPopUpdate()
+    const s = sel()
+    if (!s.rangeCount || !s.isCollapsed) return this.mathPopUpdate()
+    const n = s.focusNode, p = s.focusOffset
+    if (n?.nodeType !== 3 || !H.contains(n) || elOf(n).closest('.md-math-src, code')) return this.mathPopUpdate()
+    const v = n.nodeValue.slice(0, p), last = mathSplit(v).at(-1)
+    if (last?.raw == null) return
+    const j = v.length - last.raw.length
+    // \$ is a dollar sign
+    if (v[j - 1] === '\\') return
+    const r = document.createRange(), span = h('span', 'md-math-src')
+    span.spellcheck = false
+    r.setStart(n, j)
+    r.setEnd(n, p)
+    this.mathBusy = true
+    r.surroundContents(span)
+    if (this.mathOpen?.isConnected) this.closeMath(this.mathOpen)
+    this.mathOpen = span
+    const tn = span.firstChild
+    sel().setBaseAndExtent(tn, tn.length, tn, tn.length)
+    this.mathBusy = false
+    this.mathPopUpdate()
+  }
+  mathPopUpdate() {
+    const x = this.mathOpen
+    if (!x?.isConnected) return this.mathPopClose()
+    const toks = mathSplit(srcText(x)).filter(p => p.raw != null)
+    if (!toks.length) return this.mathPopClose()
+    let pop = this.mathPop
+    if (!pop) {
+      pop = this.mathPop = h('div', 'bw-math-pop')
+      pop.setAttribute('aria-hidden', 'true')
+      document.body.append(pop)
+      this.onMathView ||= () => this.mathPopPlace()
+      addEventListener('scroll', this.onMathView, true)
+      addEventListener('resize', this.onMathView)
+    }
+    if (katexReady()) pop.innerHTML = toks.map(t => { const r = mathAt(t.raw, 0); return mathHtml(r.tex, r.display) }).join('')
+    else { pop.innerHTML = '<span class="bw-math-pop-wait">Rendering…</span>'; loadKatex().then(() => this.mathPopUpdate(), () => {}) }
+    this.mathPopPlace()
+  }
+  mathPopPlace() {
+    const x = this.mathOpen, pop = this.mathPop
+    if (!x?.isConnected || !pop) return
+    const rs = x.getClientRects(), r = rs[rs.length - 1] || x.getBoundingClientRect()
+    const w = pop.offsetWidth, hh = pop.offsetHeight
+    pop.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px'
+    pop.style.top = (r.bottom + 8 + hh > innerHeight - 8 ? Math.max(8, (rs[0] || r).top - hh - 8) : r.bottom + 8) + 'px'
+  }
+  mathPopClose() {
+    if (!this.mathPop) return
+    this.mathPop.remove()
+    this.mathPop = null
+    removeEventListener('scroll', this.onMathView, true)
+    removeEventListener('resize', this.onMathView)
+  }
+
   focus(id, at = 'start') {
     if (this.ro) return
     const el = this.els.get(id), b = this.get(id)
@@ -1973,7 +2178,7 @@ export class Editor {
       if (document.activeElement !== this.root) this.root.focus({ preventScroll: true })
       setCaret(t, at === 'end' ? plainLen(t) : typeof at === 'number' ? at : 0)
       reveal(t)
-    } else if (b.type === 'code') {
+    } else if (b.type === 'code' || b.type === 'math') {
       if (at === 'lang') return el.querySelector('.bw-code-lang')?.focus()
       const ta = el.querySelector('textarea')
       el.classList.add('bw-editing')
@@ -2075,6 +2280,7 @@ export class Editor {
       if (!c) return
       const { b, t } = c
       if (!t.firstChild) { t.append(h('br')); setCaret(t, 0) }
+      this.mathTyped(e, t)
       b.text = htmlToInline(t)
       markEmpty(t)
       this.afterInput()
@@ -2085,6 +2291,7 @@ export class Editor {
     const c = this.ctx(e)
     if (!c) return
     const { b } = c
+    if (tg.classList.contains('bw-cell') || tg.classList.contains('bw-co-title')) this.mathTyped(e, tg)
     if (tg.classList.contains('bw-cell')) {
       b.rows[+tg.dataset.r][+tg.dataset.c] = htmlToInline(tg).replace(/\n/g, ' ')
     } else if (tg.classList.contains('bw-co-title')) {
@@ -2100,6 +2307,10 @@ export class Editor {
           const d = this.els.get(b.id)?.querySelector('.bw-diagram')
           if (d) this.drawMermaid(b, d)
         }, 400))
+      } else if (b.type === 'math') {
+        const el = this.els.get(b.id), code = el?.querySelector('.bw-hl > code'), d = el?.querySelector('.bw-math-out')
+        if (code) code.innerHTML = texHighlight(b.text)
+        if (d) this.drawMath(b, d)
       }
     } else return
     this.afterInput()
@@ -2460,6 +2671,13 @@ export class Editor {
       this.render({ id: b.id, at: 'start' })
       return this.changed()
     }
+    // $$ and Enter: a math block (a paragraph that is just $$x$$: one holding x)
+    const md = b.type === 'p' && htmlToInline(t).trim(), dm = md && md.startsWith('$$') && (md === '$$' || mathAt(md, 0))
+    if (dm && (dm === true || (dm.display && dm.end === md.length))) {
+      Object.assign(b, { type: 'math', text: dm === true ? '' : dm.tex.trim() })
+      this.render({ id: b.id, at: 'end' })
+      return this.changed()
+    }
     if (b.type === 'p' && /^\|(?:[^|]*\|)+$/.test(plain)) {
       const bare = /^\|+$/.test(plain), n = bare ? Math.max(1, plain.length - 1) : plain.slice(1, -1).split('|').length
       const head = bare ? Array(n).fill('') : plain.slice(1, -1).split('|').map(x => escapeInline(x.trim()))
@@ -2680,7 +2898,7 @@ export class Editor {
   embedSelMarkdown(R) {
     if (!R || !R.native || R.collapsed || R.cross || R.s.off == null) return null
     const rg = sel().getRangeAt(0), t = this.textEl(R.s.i)
-    if (!t || ![...t.querySelectorAll('.md-embed')].some(x => rg.intersectsNode(x))) return null
+    if (!t || ![...t.querySelectorAll('.md-embed, .md-math')].some(x => rg.intersectsNode(x))) return null
     return sliceInline(this.blocks[R.s.i].text, R.s.off, R.e.off)
   }
   oncopy(e) {
@@ -2793,6 +3011,9 @@ export class Editor {
 
   // --------------------------------------------------------------- mouse
   onmousedown(e) {
+    // a formula opens into its source where it was clicked
+    const mx = !this.ro && e.button === 0 && e.target.closest?.('.md-math')
+    if (mx && this.root.contains(mx)) { e.preventDefault(); return this.openMath(mx, 'end') }
     // keep focus in the table cell when using the table buttons
     if (e.target.closest?.('.bw-tbtn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
   }
@@ -2812,7 +3033,7 @@ export class Editor {
       return this.changed()
     }
     const c = this.ctx(e)
-    const cb = c?.b.type === 'code' && tgt.closest('.bw-code-btn, button.bw-code-lang')
+    const cb = (c?.b.type === 'code' || c?.b.type === 'math') && tgt.closest('.bw-code-btn, button.bw-code-lang')
     if (cb) return this.codeAct(c.b, c.w, cb)
     if (c?.b.type === 'toggle' && tgt.closest('.bw-tog')) {
       const st = this.selState()
@@ -2834,7 +3055,7 @@ export class Editor {
     }
     if (c?.b.type === 'table' && tgt.closest('.bw-tbtn')) return this.tableAct(c.b, tgt.closest('.bw-tbtn').dataset.act)
     // Clicking a diagram edits its source. A dashboard has nothing to edit: its tables are just read and selected.
-    if (c?.b.type === 'code' && c.b.lang === 'mermaid' && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
+    if (((c?.b.type === 'code' && c.b.lang === 'mermaid') || c?.b.type === 'math') && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
     if (tgt === this.root && !this.ro) {
       const last = this.blocks.at(-1), el = this.els.get(last.id)
       if (el && e.clientY < el.getBoundingClientRect().bottom) return
@@ -2897,7 +3118,7 @@ export class Editor {
     const c = this.ctx(e)
     if (!c) return
     if (e.target.classList.contains('bw-cell')) this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
-    if (c.b.type === 'code' && c.b.lang === 'mermaid' && !this.ro) {
+    if (((c.b.type === 'code' && c.b.lang === 'mermaid') || c.b.type === 'math') && !this.ro) {
       c.w.classList.add('bw-editing')
       autosize(c.w.querySelector('textarea'))
     }
@@ -2906,6 +3127,6 @@ export class Editor {
   onfocusout(e) {
     if (e.target === this.root && this.curW) { this.curW.classList.remove('bw-cur'); this.curW = null }
     const c = this.ctx(e)
-    if (c?.b.type === 'code' && !c.w.contains(e.relatedTarget)) c.w.classList.remove('bw-editing')
+    if ((c?.b.type === 'code' || c?.b.type === 'math') && !c.w.contains(e.relatedTarget)) c.w.classList.remove('bw-editing')
   }
 }

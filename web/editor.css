@@ -262,11 +262,19 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 /* table */
 .bw-table { flex-direction: column; gap: 4px; }
 .bw-table-wrap { max-width: 100%; overflow-x: auto; }
+.bw-table-in { display: flex; flex-direction: column; gap: 4px; align-self: stretch; min-width: 0; }
+/* Fit to content (the default), like Bases: a table that fits stays on the text column; one that needs more
+   room grows out evenly on both sides to its natural width (capped at 1100px so text-heavy tables wrap
+   instead of spanning the page; Extra wide is for that), then scrolls. Centring an overflowing flex item
+   spills it equally left and right. */
+.bw-editor:not(.bw-has-dash) .bw-table:not(.bw-wide):not(.bw-xwide) > .bw-table-in {
+  align-self: center; width: max-content; min-width: 100%; max-width: max(100%, min(1100px, 96cqw));
+}
 .bw-table table { border-collapse: collapse; font-size: .95em; }
 .bw-cell { border: 1px solid var(--border); padding: 6px 10px; min-width: 5em; vertical-align: top; outline: none; white-space: pre-wrap; text-align: left; }
 .bw-table th.bw-cell { font-weight: 600; background: var(--hover); }
 .bw-cell:focus { box-shadow: inset 0 0 0 2px var(--accent); }
-.bw-table-ctl { display: flex; gap: 4px; opacity: 0; transition: opacity .12s; }
+.bw-table-ctl { display: flex; flex-wrap: wrap; gap: 4px; contain: inline-size; /* the buttons never widen the table */ opacity: 0; transition: opacity .12s; }
 .bw-table:hover .bw-table-ctl, .bw-table:focus-within .bw-table-ctl { opacity: 1; }
 .bw-tbtn { font: inherit; font-size: 12px; color: var(--muted); background: none; border: 1px solid var(--border); border-radius: var(--radius); padding: 1px 8px; cursor: pointer; }
 .bw-tbtn:hover { background: var(--hover); color: var(--fg); }
@@ -411,3 +419,37 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
   100% { background-color: transparent; box-shadow: 0 0 0 4px transparent; }
 }
 @media (prefers-reduced-motion: reduce) { .bw-flash { background-color: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent); } }
+
+/* math (KaTeX, loaded only by pages with a formula). An inline formula is one atom; with the caret
+   at it, it opens into its $…$ source (.md-math-src) and a preview floats under it (.bw-math-pop). */
+.md-math { border-radius: 3px; cursor: text; }
+.md-math .katex { font-size: 1.1em; }
+.md-math:not(.bw-mk), .md-math.bw-math-nok { font: .88em/1.5 var(--mono); color: var(--muted); }
+.md-math-d { display: block; margin: 4px 0; text-align: center; overflow-x: auto; overflow-y: hidden; }
+.md-math-d .katex-display, .bw-math-out .katex-display, .bw-math-pop .katex-display { margin: 0; }
+.bw-editor:not(.bw-ro) .md-math:hover { background: var(--hover); }
+.md-math-src { padding: 1px 3px; border-radius: 4px; background: var(--code-bg); color: var(--fg); font: .88em/1.5 var(--mono);
+  box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.bw-math-pop { position: fixed; z-index: 60; max-width: min(560px, calc(100vw - 16px)); box-sizing: border-box; padding: 8px 12px;
+  overflow-x: auto; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow); pointer-events: none; }
+.bw-math-pop-wait { color: var(--muted); font-size: 13px; }
+/* a formula KaTeX can't read: its source, muted, underlined; the message as a tooltip or below */
+.bw-math-err { font: .88em/1.5 var(--mono); color: var(--muted); text-decoration: underline wavy color-mix(in srgb, var(--danger) 60%, transparent);
+  text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
+.bw-math-err-d { display: flex; flex-direction: column; align-items: center; gap: 2px; text-decoration: none; white-space: pre-wrap; }
+.bw-math-err-d .bw-math-err-src { text-decoration: inherit; text-decoration-line: underline; text-decoration-style: wavy;
+  text-decoration-color: color-mix(in srgb, var(--danger) 60%, transparent); }
+.bw-math-err-msg { font: 12px/1.4 var(--font); color: var(--danger); }
+/* $$ blocks: edited like diagrams (source above, live preview below) */
+.bw-math { flex-direction: column; gap: 0; }
+.bw-math > * { margin-left: 0; }
+.bw-mathb .bw-math-out { justify-content: safe center; padding: 8px 12px; border-color: transparent;
+  transition: background-color .12s ease-out, border-color .12s ease-out; }
+.bw-mathb .bw-math-out .katex { font-size: 1.15em; }
+.bw-editor:not(.bw-ro) .bw-mathb:not(.bw-editing) .bw-math-out:hover { background: var(--hover); }
+.bw-mathb.bw-editing .bw-math-out { border-color: var(--code-line); }
+.bw-sel.bw-math { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: var(--radius); }
+@media (prefers-reduced-motion: reduce) { .bw-mathb .bw-math-out { transition: none; } }
+/* KaTeX draws roots, arrows and big delimiters as stretched svgs: undo the app's icon and diagram svg sizing */
+:is(.md-math, .bw-math-out, .bw-math-pop) .katex svg { width: 100%; height: inherit; max-width: none; }
