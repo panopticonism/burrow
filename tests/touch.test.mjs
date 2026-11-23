@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { keyboardInset, drawerSwipe } from '../web/touch.js'
-import { barState } from '../web/kbbar.js'
+import { barState, undoScroll } from '../web/kbbar.js'
 
 test('keyboard inset: what the keyboard covers of the layout viewport', () => {
   assert.equal(keyboardInset(852, 852, 0), 0) // no keyboard
@@ -42,4 +42,13 @@ test('keyboard bar: which buttons apply where the caret is', () => {
   assert.equal(title.link, true); assert.equal(title.indent, false)
   const none = barState(null, { canUndo: true, canRedo: true })
   assert.ok(Object.values(none).every(v => v === false))
+})
+
+test('undoScroll: a scroll the caret did not need is undone, a needed one is kept', () => {
+  const band = { bandTop: 60, bandBottom: 400 }
+  // scrollTop grew by 200, so the content (and caret) moved up 200px: now at 180, without the scroll at 380
+  assert.equal(undoScroll({ caretTop: 180, caretBottom: 204, moved: 200, ...band }), false) // 380..404 would be hidden: keep
+  assert.equal(undoScroll({ caretTop: 150, caretBottom: 174, moved: 200, ...band }), true) // 350..374 was in view: undo
+  assert.equal(undoScroll({ caretTop: 150, caretBottom: 174, moved: 0, ...band }), false) // nothing moved
+  assert.equal(undoScroll({ caretTop: 200, caretBottom: 224, moved: -180, ...band }), false) // 20..44 above the band: keep
 })

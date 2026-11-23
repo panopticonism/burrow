@@ -27,6 +27,16 @@ export function barState(where, { canUndo = false, canRedo = false } = {}) {
   }
 }
 
+// After an edit, should a scroll of the note be undone? Only when the caret would still be in view at the old
+// position: iOS scrolls the caret to the bottom edge after Enter even when it was plainly visible. `caretTop` /
+// `caretBottom` are where the caret is now, `moved` how far the note scrolled (new − old scrollTop), and
+// [bandTop, bandBottom] the visible band (under the top bar, above the keyboard bar). Pure, tested.
+export function undoScroll({ caretTop, caretBottom, moved, bandTop, bandBottom }) {
+  if (!moved) return false
+  const top = caretTop + moved, bottom = caretBottom + moved // where the caret would sit without the scroll
+  return top >= bandTop && bottom <= bandBottom
+}
+
 export function attachKeyBar(editor) {
   const root = editor.root
   if (editor.readOnly || typeof matchMedia !== 'function') return { destroy() {} }
@@ -43,7 +53,7 @@ export function attachKeyBar(editor) {
     // never take the focus (that would close the keyboard): act on the press's click
     b.addEventListener('pointerdown', e => e.preventDefault())
     b.addEventListener('mousedown', e => e.preventDefault())
-    b.addEventListener('click', e => { e.preventDefault(); if (!b.disabled) { run(); later() } })
+    b.addEventListener('click', e => { e.preventDefault(); if (!b.disabled) { hold(); run(); later() } })
     B[k] = b
     return b
   }
@@ -105,10 +115,36 @@ export function attachKeyBar(editor) {
     if (sc && sc !== document.body) sc.scrollTop += r.bottom - limit
   }
   const onFocus = () => setTimeout(later)
-  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later]]
-  for (const [t, n, f] of L) t.addEventListener(n, f)
+  // Hold the note still for a moment after an edit: undo any scroll (iOS's own, after Enter or a toolbar action)
+  // that the caret didn't need. A scroll it did need (the caret went under the keyboard) stays.
+  let guard = null
+  const scroller = () => { let sc = root.parentElement; while (sc && sc !== document.body && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement; return sc && sc !== document.body ? sc : null }
+  const hold = () => {
+    if (!on) return
+    const sc = scroller()
+    if (!sc) return
+    if (guard) { guard.until = performance.now() + 450; return }
+    guard = { sc, top: sc.scrollTop, until: performance.now() + 450 }
+    const tick = () => {
+      if (!guard) return
+      const g = guard, now = performance.now()
+      const moved = g.sc.scrollTop - g.top, r = moved && editor.caretRect(), vv = window.visualViewport
+      if (r && vv && (r.height || r.top)) {
+        const sr = g.sc.getBoundingClientRect()
+        const band = { bandTop: Math.max(sr.top, vv.offsetTop), bandBottom: Math.min(sr.bottom, vv.offsetTop + vv.height - bar.offsetHeight - 12) }
+        if (undoScroll({ caretTop: r.top, caretBottom: r.bottom, moved, ...band })) g.sc.scrollTop = g.top
+        else g.top = g.sc.scrollTop // a needed scroll: keep it, and hold from there
+      }
+      if (now < g.until) requestAnimationFrame(tick); else guard = null
+    }
+    requestAnimationFrame(tick)
+  }
+  const onEditKey = e => { if (coarse() && (e.type === 'beforeinput' || e.key === 'Enter' || e.key === 'Backspace')) hold() }
+  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later], [root, 'beforeinput', onEditKey, true], [root, 'keydown', onEditKey, true]]
+  // (capture: the snapshot is taken before the editor handles the key)
+  for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
   return {
     update: later,
-    destroy() { for (const [t, n, f] of L) t.removeEventListener(n, f); cancelAnimationFrame(raf); bar.remove(); document.documentElement.classList.remove('kbar-on') },
+    destroy() { for (const [t, n, f, c] of L) t.removeEventListener(n, f, !!c); guard = null; cancelAnimationFrame(raf); bar.remove(); document.documentElement.classList.remove('kbar-on') },
   }
 }
