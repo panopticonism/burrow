@@ -1,4 +1,4 @@
-//! Filesystem model: path validation, resolution, tree walk, search, atomic writes.
+//! Filesystem model: path validation, resolution, tree walk, atomic writes.
 
 use std::fs;
 use std::io::{self, Write};
@@ -187,73 +187,6 @@ pub fn md_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-#[derive(Serialize, Debug)]
-pub struct Hit {
-    pub path: String,
-    pub title: String,
-    pub snippet: String,
-}
-
-const SNIPPET: usize = 160;
-
-/// Trim a line to ~160 chars around the match (char-boundary safe).
-pub fn snippet(line: &str, q_lower: &str) -> String {
-    let line = line.trim();
-    let chars: Vec<char> = line.chars().collect();
-    if chars.len() <= SNIPPET {
-        return line.to_string();
-    }
-    let lower = line.to_lowercase();
-    let at = if q_lower.is_empty() { None } else { lower.find(q_lower) };
-    let at_char = at.map(|b| lower[..b].chars().count()).unwrap_or(0);
-    let start = at_char.saturating_sub(60).min(chars.len().saturating_sub(SNIPPET));
-    let end = (start + SNIPPET).min(chars.len());
-    let mut s = String::new();
-    if start > 0 {
-        s.push('…');
-    }
-    s.extend(&chars[start..end]);
-    if end < chars.len() {
-        s.push('…');
-    }
-    s
-}
-
-/// Search files: filename matches first, then content matches; ≤ `limit` results.
-pub fn search(files: &[(String, PathBuf)], q: &str, limit: usize) -> Vec<Hit> {
-    let q = q.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let mut by_name = Vec::new();
-    let mut by_content = Vec::new();
-    for (path, abs) in files {
-        if by_name.len() >= limit {
-            break;
-        }
-        let name = basename(path);
-        let title = name.strip_suffix(".md").unwrap_or(name).to_string();
-        let name_hit = name.to_lowercase().contains(&q);
-        if !name_hit && by_content.len() >= limit {
-            continue;
-        }
-        let content = match fs::read(abs) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(_) => continue,
-        };
-        let line = content.lines().find(|l| l.to_lowercase().contains(&q));
-        if name_hit {
-            let line = line.or_else(|| content.lines().find(|l| !l.trim().is_empty())).unwrap_or("");
-            by_name.push(Hit { path: path.clone(), title, snippet: snippet(line, &q) });
-        } else if let Some(line) = line {
-            by_content.push(Hit { path: path.clone(), title, snippet: snippet(line, &q) });
-        }
-    }
-    by_name.extend(by_content);
-    by_name.truncate(limit);
-    by_name
-}
-
 /// Write via a temp file in the same directory, then rename over the target.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
@@ -327,15 +260,6 @@ mod tests {
         assert_eq!(numbered("New folder", 3, false), "New folder 3");
     }
 
-    #[test]
-    fn snippet_is_char_safe() {
-        let line = "é".repeat(400) + "needle" + &"ü".repeat(400);
-        let s = snippet(&line, "needle");
-        assert!(s.contains("needle"));
-        assert!(s.chars().count() <= SNIPPET + 2);
-        assert_eq!(snippet("  short line ", "x"), "short line");
-    }
-
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("burrow-test-{tag}-{}", crate::auth::random_hex(6)));
         fs::create_dir_all(&d).unwrap();
@@ -360,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_and_search() {
+    fn tree_and_md_files() {
         let root = tmpdir("tree");
         fs::create_dir_all(root.join("b dir")).unwrap();
         fs::create_dir_all(root.join(".burrow")).unwrap();
@@ -375,11 +299,8 @@ mod tests {
         assert_eq!(t[0].children.as_ref().unwrap()[0].path, "b dir/find.md");
         let mut files = Vec::new();
         md_files(&root, "", &mut files);
-        let hits = search(&files, "FIND", 50);
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].path, "b dir/find.md"); // filename match first
-        assert_eq!(hits[1].path, "apple.md");
-        assert_eq!(hits[1].snippet, "find me here");
+        let paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(paths, ["b dir/find.md", "apple.md", "Zed.md"]);
         // all=1 lists attachments; notes get kind "note"; dotfiles stay hidden.
         let t = tree(&root, "", true).unwrap();
         let names: Vec<_> = t.iter().map(|n| n.name.as_str()).collect();

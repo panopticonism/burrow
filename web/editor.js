@@ -419,6 +419,42 @@ export class Editor {
     const i = this.visible().find(() => true)
     if (i != null) this.focus(this.blocks[i].id, 'start')
   }
+  // Search hit -> scroll the block holding `text` (a cleaned snippet, maybe
+  // trimmed with …) to the middle and flash it. `line` (1-based in the file)
+  // picks among blocks with the same text. False when nothing matches.
+  revealText(text, line) {
+    const norm = s => String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+    const needle = norm(String(text ?? '').split('…').sort((a, b) => norm(b).length - norm(a).length)[0])
+    if (!needle) return false
+    const texts = this.blocks.map(b => norm(this.els.get(b.id)?.textContent))
+    let hits = this.blocks.map((_, i) => i).filter(i => texts[i].includes(needle))
+    // a snippet can span inline markup the block renders differently: try its first words
+    if (!hits.length && needle.length > 24) { const head = needle.slice(0, 24); hits = this.blocks.map((_, i) => i).filter(i => texts[i].includes(head)) }
+    let target
+    if (hits.length) {
+      // the k-th source line with this text above `line` -> the k-th block
+      let k = 0
+      if (hits.length > 1 && line > 0) {
+        const src = this.markdown().split(/\r?\n/)
+        for (let n = 0; n < Math.min(line - 1, src.length); n++) if (norm(src[n]).includes(needle)) k++
+      }
+      const i = hits[Math.min(k, hits.length - 1)]
+      if (this.hiddenFlags()[i]) { this.openAncestors(i); this.render() }
+      target = this.els.get(this.blocks[i].id)
+    } else {
+      // only in the front matter: the properties panel
+      target = this.root.querySelector('.bw-props')
+      if (!target) return false
+    }
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    target.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' })
+    target.classList.remove('bw-flash')
+    void target.offsetWidth // restart the animation
+    target.classList.add('bw-flash')
+    clearTimeout(this.flashT)
+    this.flashT = setTimeout(() => target.classList.remove('bw-flash'), 1800)
+    return true
+  }
   destroy() {
     this.slash?.destroy()
     this.links?.destroy?.()

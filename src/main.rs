@@ -11,6 +11,7 @@ mod links;
 mod migrate;
 mod notes;
 mod props;
+mod search;
 mod shares;
 mod trash;
 
@@ -54,6 +55,8 @@ pub struct AppState {
     pub history_days: u64,
     /// Trash retention in days (`BURROW_TRASH_DAYS`, default 0 = forever).
     pub trash_days: u64,
+    /// Parsed notes for `/api/search`.
+    pub search_cache: search::Cache,
 }
 
 fn max_upload_from_env() -> u64 {
@@ -143,6 +146,7 @@ fn build_state() -> AppState {
         max_upload: max_upload_from_env(),
         history_days: history_days_from_env(),
         trash_days: trash_days_from_env(),
+        search_cache: search::Cache::default(),
     }
 }
 
@@ -164,6 +168,7 @@ pub fn test_state(root: &Path) -> AppState {
         max_upload: 1024,
         history_days: 365,
         trash_days: 0,
+        search_cache: search::Cache::default(),
     }
 }
 
@@ -209,7 +214,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/folder", post(api::create_folder))
         .route("/api/move", post(api::move_item))
         .route("/api/delete", post(api::delete_item))
-        .route("/api/search", get(api::search))
+        .route("/api/search", get(search::get_search))
+        .route("/api/search/facets", get(search::get_facets))
         .route("/api/props", get(props::get_props))
         .route("/api/base-rows", get(bases::get_base_rows))
         .route("/api/file", get(files::get_file))

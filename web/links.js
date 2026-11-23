@@ -228,7 +228,7 @@ export function attachLinks(editor, opts = {}) {
   const onUp = e => { if (!e.altKey) root.classList.remove('lk-alt') }
   const onBlurW = () => root.classList.remove('lk-alt')
   const onDown = e => { if (P && !pick.contains(e.target)) close(); if (cur && !card.contains(e.target)) hide() }
-  const onScroll = e => { if (pick.contains(e.target) || card.contains(e.target)) return; if (cur) hide(); pos() }
+  const onScroll = e => { if (e.target instanceof Node && (pick.contains(e.target) || card.contains(e.target))) return; if (cur) hide(); pos() }
   const onFocus = e => { const a = editor.readOnly && linkIn(e.target); if (a) soon(a) }
   const onFocusOut = e => { if (editor.readOnly && cur && !card.contains(e.relatedTarget)) later() }
   const L = [[root, 'pointerover', onOver], [root, 'pointerout', onOut], [root, 'click', onClick, true], [root, 'input', onInput], [root, 'focusin', onFocus], [root, 'focusout', onFocusOut],

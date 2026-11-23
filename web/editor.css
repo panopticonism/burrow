@@ -403,3 +403,11 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 /* in-app link box (callout titles; replaces the browser prompt) */
 .bw-url-pop { position: fixed; z-index: 60; padding: 6px; }
 .bw-url-pop input { width: min(300px, calc(100vw - 40px)); }
+
+/* search reveal (revealText): the block a search hit points at glows, then fades */
+.bw-flash { border-radius: 4px; animation: bw-flash 1.6s cubic-bezier(.33, 0, .2, 1) both; }
+@keyframes bw-flash {
+  0%, 35% { background-color: color-mix(in srgb, var(--accent) 20%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent); }
+  100% { background-color: transparent; box-shadow: 0 0 0 4px transparent; }
+}
+@media (prefers-reduced-motion: reduce) { .bw-flash { background-color: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent); } }

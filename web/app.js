@@ -10,7 +10,7 @@ const S = {
   refs: { path: null, list: [], byRaw: new Map() }, refsApi: null,
   moving: false, renaming: false, drag: null, pending: null, timers: [],
 };
-let U = {}, editor = null, cur = null, loading = false, saveTimer = 0, saveP = null, openSeq = 0, searchSeq = 0;
+let U = {}, editor = null, cur = null, loading = false, saveTimer = 0, saveP = null, openSeq = 0;
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
 
@@ -224,6 +224,8 @@ function teardown() {
   cur = null; editor = null; saveP = null;
   histCall('close');
   closePop();
+  if (swM) swM.close(false);
+  if (sxM) sxM.close(false);
   document.querySelectorAll('dialog').forEach(d => d.remove());
 }
 
@@ -321,9 +323,10 @@ function iconBtn(icon, title, onclick, extra = '') {
 
 function buildShell() {
   const share = !!S.token;
-  U.search = el('input.search', { type: 'search', placeholder: 'Search', 'aria-label': 'Search notes', autocomplete: 'off', spellcheck: 'false' });
+  // Opens the full search overlay (search.js); the field look says where to type.
+  U.search = el('button.search-btn', { type: 'button', 'aria-label': 'Search notes', 'aria-keyshortcuts': isMac ? 'Meta+Shift+F' : 'Control+Shift+F', onclick: () => { closeSide(); openSearch(); } },
+    el('span.search-icon', { html: I.search }), el('span.search-ph', { text: 'Search' }), el('kbd.search-kbd', { text: isMac ? '⌘⇧F' : 'Ctrl+⇧F' }));
   U.tree = el('nav.tree', { 'aria-label': 'Pages' });
-  U.results = el('div.results', { hidden: true });
   U.title = el('input.title', { type: 'text', placeholder: 'Untitled', 'aria-label': 'Page title', spellcheck: 'false' });
   U.host = el('div.editor-host');
   U.crumbs = el('nav.crumbs', { 'aria-label': 'Breadcrumb' });
@@ -340,12 +343,12 @@ function buildShell() {
 
   const side = el('aside.side', {},
     el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share ? S.info.name : 'Burrow' })),
-    el('label.search-wrap', {}, el('span.search-icon', { html: I.search }), U.search),
+    el('div.search-wrap', {}, U.search),
     S.canManage && el('div.side-actions', {},
       el('button.side-btn', { type: 'button', onclick: () => createNote('') }, el('span', { html: I.plus }), 'New page'),
       el('button.side-btn', { type: 'button', onclick: () => createFolder('') }, el('span', { html: I.newFolder }), 'New folder'),
       el('button.side-btn', { type: 'button', title: 'Upload files (or drop them on a folder)', onclick: () => pickUpload('') }, el('span', { html: I.upload }), 'Upload')),
-    el('div.side-scroll', {}, U.tree, U.results),
+    el('div.side-scroll', {}, U.tree),
     !share && el('div.side-foot', {},
       el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.link }), 'Shared links'),
       U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
@@ -370,12 +373,6 @@ function buildShell() {
 
   bindTree();
   bindTitle();
-  let st = 0;
-  U.search.addEventListener('input', () => { clearTimeout(st); st = setTimeout(runSearch, 180); });
-  U.search.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { U.search.value = ''; runSearch(); }
-    else if (e.key === 'Enter') { const f = U.results.querySelector('.result'); if (f) f.click(); }
-  });
 }
 
 function closeSide() { if (U.shell) U.shell.classList.remove('side-open'); }
@@ -406,6 +403,8 @@ async function start() {
     cur.version = pend.version; onChange();
     toast('Restored your unsaved changes');
   }
+  // The switcher and search should open instantly the first time: fetch them when idle.
+  (window.requestIdleCallback || (f => setTimeout(f, 1500)))(() => { if (S.started) { switcherMod().catch(() => {}); searchMod().catch(() => {}); } });
   S.timers.push(setInterval(poll, 10000), setInterval(() => {
     if (document.visibilityState === 'visible' && !S.renaming && !S.drag && !S.moving) { loadTree().catch(() => {}); trashCount(); }
   }, 30000));
@@ -477,6 +476,14 @@ function markActive() {
   if (!U.tree) return;
   U.tree.querySelectorAll('.row.active').forEach(r => r.classList.remove('active'));
   if (cur) { const r = rowFor(cur.path); if (r) { r.classList.add('active'); r.setAttribute('aria-current', 'page'); } }
+}
+// Scroll the open page's row into view in the sidebar (only if it's out of sight).
+function revealActive() {
+  const r = U.tree && U.tree.querySelector('.row.active'); if (!r) return;
+  let sc = r.parentElement; while (sc && sc !== document.body && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement;
+  if (!sc || sc === document.body) return;
+  const a = r.getBoundingClientRect(), b = sc.getBoundingClientRect();
+  if (a.top < b.top || a.bottom > b.bottom) sc.scrollTop += a.top - b.top - (b.height - a.height) / 2; // off-screen: centre it
 }
 const rowFor = p => [...U.tree.querySelectorAll('.row[data-path]')].find(r => r.dataset.path === p);
 
@@ -632,6 +639,7 @@ async function move(from, to) {
   propsChanged();
   const s = openSet(), ns = new Set([...s].map(p => remap(p, from, to)));
   saveOpen(ns);
+  lsSet('recent', lsGet('recent', []).map(p => remap(p, from, to)));
   try { await loadTree(); } catch (e) { toastErr(e); }
   if (cur && !cur.file && r && Array.isArray(r.updated) && r.updated.includes(cur.path)) {
     if (cur.dirty || saveP) { clearTimeout(saveTimer); cur.conflict = true; setStatus('Not saved', 'err'); banner('conflict'); }
@@ -783,13 +791,17 @@ const KEYS = [
   [MOD + (isMac ? '↵' : 'Enter'), 'Toggle to-do'], ['Tab / ' + (isMac ? '⇧Tab' : 'Shift+Tab'), 'Indent / outdent'],
   ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],
 ];
+const NAV_KEYS = [
+  [MOD + 'P', 'Jump to a note'], [MOD + (isMac ? '⇧F' : 'Shift+F'), 'Search all notes'],
+];
 function helpPop(anchor) {
   if (pop && pop.anchor === anchor) return closePop();
   closePop();
   const tbl = rows => el('dl.keys', {}, rows.map(([k, d]) => [el('dt', {}, el('kbd', { text: k })), el('dd', { text: d })]));
   const p = el('div.menu.help-pop', { role: 'dialog', 'aria-label': 'Keyboard shortcuts' },
     el('h3', { text: 'Type at the start of a line, then space' }), tbl(MD_SHORTCUTS),
-    el('h3', { text: 'Keys' }), tbl(KEYS));
+    el('h3', { text: 'Keys' }), tbl(KEYS),
+    el('h3', { text: 'Find' }), tbl(NAV_KEYS));
   p.addEventListener('keydown', e => { if (e.key === 'Escape') { closePop(); anchor.focus(); } });
   placePop(p, anchor);
   // right-align to the button
@@ -990,8 +1002,8 @@ async function openNote(path, opt = {}) {
   loading = true;
   try { editor.load(r.content); cur.saved = editor.markdown(); } finally { loading = false; }
   updateHeader(); hideBanner(); setStatus('');
-  setHash(path, opt.replace); lsSet('last', path);
-  expandTo(path); markActive(); closeSide();
+  setHash(path, opt.replace); lsSet('last', path); addRecent(path);
+  expandTo(path); markActive(); revealActive(); closeSide();
   U.scroll.scrollTop = 0;
   histCall('noteChanged');
 }
@@ -1256,8 +1268,8 @@ async function openFile(path, opt = {}) {
   renderViewer();
   updateHeader();
   histCall('noteChanged');
-  setHash(path, opt.replace); lsSet('last', path);
-  expandTo(path); markActive(); closeSide();
+  setHash(path, opt.replace); lsSet('last', path); addRecent(path);
+  expandTo(path); markActive(); revealActive(); closeSide();
   U.scroll.scrollTop = 0;
 }
 
@@ -1571,22 +1583,6 @@ function commitTitle() {
   return titleP;
 }
 
-// ---------- search ----------
-async function runSearch() {
-  const q = U.search.value.trim(), seq = ++searchSeq;
-  if (!q) { U.results.hidden = true; U.tree.hidden = false; return; }
-  let r;
-  try { r = await api('GET', '/api/search?q=' + encodeURIComponent(q)); } catch (e) { return toastErr(e); }
-  if (seq !== searchSeq || !U.results) return;
-  U.tree.hidden = true; U.results.hidden = false;
-  U.results.replaceChildren(
-    el('p.results-head', { text: r.length ? `${r.length}${r.length >= 50 ? '+' : ''} result${r.length === 1 ? '' : 's'}` : 'No pages match “' + q + '”' }),
-    ...r.map(x => el('button.result' + (cur && cur.path === x.path ? '.active' : ''), { type: 'button', onclick: () => openNote(x.path) },
-      el('span.r-title', { text: x.title || stem(base(x.path)) }),
-      parentOf(x.path) && el('span.r-path', { text: parentOf(x.path) }),
-      x.snippet && el('span.r-snip', { text: x.snippet }))));
-}
-
 // ---------- version history (history.js + .css, loaded on first open) ----------
 let histP = null, histM = null;
 function cssOnce(href) {
@@ -1703,7 +1699,55 @@ const TRASH_CTX = {
   open: (path, isDir) => (isDir ? revealFolder(path) : setHash(path)),
 };
 
+// ---------- quick switcher and search (switcher.js / search.js + .css, preloaded on idle) ----------
+let swP = null, swM = null, sxP = null, sxM = null;
+const switcherMod = () => (swP ??= Promise.all([import('./switcher.js'), cssOnce('/assets/switcher.css')]).then(([m]) => (swM = m), e => { swP = null; throw e; }));
+const searchMod = () => (sxP ??= Promise.all([import('./search.js'), cssOnce('/assets/search.css')]).then(([m]) => (sxM = m), e => { sxP = null; throw e; }));
+function addRecent(path) { lsSet('recent', [path, ...lsGet('recent', []).filter(p => p !== path)].slice(0, 20)); }
+const curDir = () => (cur ? parentOf(cur.path) : '');
+// Open a note, then (for a search hit) scroll to the matching block and flash it.
+async function openAt(path, at) {
+  if (!cur || cur.path !== path) await openPath(path);
+  if (at && cur && cur.path === path && !cur.file && editor) requestAnimationFrame(() => editor && editor.revealText(at.text, at.line));
+}
+// Shift+Enter in the switcher: a note named after the query, next to the open one.
+async function createNamed(name) {
+  const v = cleanName(name);
+  if (!v || !S.canManage) return;
+  const want = join(curDir(), v + '.md');
+  if (S.nodes.has(want)) return openPath(want);
+  try {
+    const r = await api('POST', '/api/note', { path: want, unique: true });
+    await loadTree();
+    propsChanged();
+    await openNote(r.path);
+    if (cur && cur.path === r.path && editor) editor.focusStart();
+  } catch (e) { toastErr(e); }
+}
+const NAV = {
+  el, I, api, toastErr, lsGet, lsSet, isMac, nodeIcon,
+  nodes: () => S.nodes, cur: () => cur, dir: curDir, recent: () => lsGet('recent', []),
+  canCreate: () => S.canManage,
+  go: n => (n.dir ? revealFolder(n.path) : openPath(n.path)),
+  create: createNamed, openAt,
+  search: q => openSearch(q),
+};
+function openSwitcher() { switcherMod().then(m => S.started && m.open(NAV), e => toastErr(e, 'Couldn’t open the switcher.')); }
+function openSearch(q) { searchMod().then(m => S.started && m.open(NAV, q), e => toastErr(e, 'Couldn’t open search.')); }
+
 // ---------- global ----------
+// ⌘P / ⌘O and ⌘⇧F, also from inside the editor (capture: before anything else sees them).
+window.addEventListener('keydown', e => {
+  if (!S.started || e.altKey || !(isMac ? e.metaKey : e.ctrlKey)) return;
+  const k = e.key.toLowerCase();
+  const sw = !e.shiftKey && (k === 'p' || k === 'o'), sx = e.shiftKey && k === 'f';
+  if (!sw && !sx) return;
+  // another dialog (share, confirm) keeps the keyboard
+  if ([...document.querySelectorAll('dialog[open]')].some(d => !d.matches('.sw, .sx'))) return;
+  e.preventDefault(); e.stopPropagation();
+  if (sw) { if (swM && swM.isOpen()) swM.close(); else { if (sxM) sxM.close(false); openSwitcher(); } }
+  else { if (swM && swM.isOpen()) swM.close(false); openSearch(); }
+}, true);
 window.addEventListener('keydown', e => {
   if (!S.started) return;
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {

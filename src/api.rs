@@ -473,33 +473,6 @@ pub(crate) fn delete_real(st: &AppState, real: &str, by: &str) -> ApiResult<std:
     Ok(dest)
 }
 
-#[derive(Deserialize)]
-pub struct SearchQuery {
-    #[serde(default)]
-    q: String,
-}
-
-pub async fn search(State(st): St, headers: HeaderMap, Q(q): Q<SearchQuery>) -> ApiResult<Json<Value>> {
-    let scope = st.scope(&headers)?;
-    if q.q.len() > 512 {
-        return Err(ApiError::bad("query too long"));
-    }
-    let hits = blocking(move || {
-        let abs = resolve(&st.root, &scope.base)?;
-        let mut files = Vec::new();
-        if scope.file {
-            if abs.is_file() && notes::is_md(&scope.base) {
-                files.push((basename(&scope.base).to_string(), abs));
-            }
-        } else if abs.is_dir() {
-            notes::md_files(&abs, "", &mut files);
-        }
-        Ok(notes::search(&files, &q.q, 50))
-    })
-    .await?;
-    Ok(Json(json!(hits)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
