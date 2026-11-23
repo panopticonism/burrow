@@ -8,7 +8,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 ## Features
 
-- **Editor:** block editor with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, Obsidian's `> [!tip]+ Title`), code blocks, dividers, tables (fit, full width or extra wide), [mermaid](https://mermaid.js.org) diagrams and LaTeX math (`$…$`, `$$…$$`, rendered with [KaTeX](https://katex.org)).
+- **Editor:** block editor with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, Obsidian's `> [!tip]+ Title`), code blocks, dividers, tables (fit, full width or extra wide; rows, columns, formats and width from a menu above the table or a right-click), [mermaid](https://mermaid.js.org) diagrams and LaTeX math (`$…$`, `$$…$$`, rendered with [KaTeX](https://katex.org)).
 - **Selection and undo:** select text across blocks, copy it as markdown, and undo/redo every change, including block moves and type changes.
 - **Links:** inline **bold**, *italic*, ~~strike~~, `code` and links. Link to pages with `[[` or ⌘K; `[[wikilinks]]` resolve like Obsidian, and renaming or moving a page rewrites every link to it.
 - **Images and files:** paste or drop files to upload them. `![[image.png]]` shows the image, PDFs get a preview card, and the sidebar lists every attachment with a viewer.
@@ -88,8 +88,8 @@ Manage all links under **Shared links** in the sidebar. Links follow the item th
 
 Tables are ordinary markdown tables. Cells that start with `=` are spreadsheet formulas (see **Getting started → Formulas** in the sample notes). Table settings are kept in hidden HTML comments on their own line right above the table, so other markdown viewers ignore them:
 
-- `<!-- burrow:wide -->` stretches the table to the text width, `<!-- burrow:extra-wide -->` to the page width (the **Full width** button below a table).
-- `<!-- burrow:format B=kr:0 C=%:1 D=num:2 -->` gives columns a number format (the **Format** button). Each entry is `COLUMN=KIND[:DECIMALS][:pre|:suf]`, columns by letter (`A`, `B`, …, `AA`):
+- `<!-- burrow:wide -->` stretches the table to the text width, `<!-- burrow:extra-wide -->` to the page width (**Width** in the table menu: the **⋯** above a table's top-right corner, or right-click a cell).
+- `<!-- burrow:format B=kr:0 C=%:1 D=num:2 -->` gives columns a number format (**Format** in the table menu). Each entry is `COLUMN=KIND[:DECIMALS][:pre|:suf]`, columns by letter (`A`, `B`, …, `AA`):
   - `num`: a number with thousands separators;
   - `%`: a percentage (0.34 shows as `34 %`; a cell written `34 %` is 0.34);
   - a currency: `kr`, `NOK`, `$`, `€` or any other 1–8 characters without spaces that don't start with a digit. A symbol goes before the number (`$1,234`), letters after it (`1.234 kr`); add `:pre` or `:suf` to change that (`NOK:0:pre` shows `NOK 1.234`);

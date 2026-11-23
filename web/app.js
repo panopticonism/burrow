@@ -382,7 +382,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink }, files: FILES });
+  editor = new Editor(U.host, { readOnly: !S.canEdit, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink }, files: FILES });
   U.title.readOnly = !S.canManage;
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
@@ -789,6 +789,7 @@ const MD_SHORTCUTS = [
 const KEYS = [
   [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], ['[[', 'Link to a page'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'],
   [MOD + (isMac ? '↵' : 'Enter'), 'Toggle to-do'], ['Tab / ' + (isMac ? '⇧Tab' : 'Shift+Tab'), 'Indent / outdent'],
+  [MOD + (isMac ? '⇧↑ / ⌘⇧↓' : 'Shift+↑ / ↓'), 'Table: insert a row above / below'], [isMac ? '⇧F10' : 'Shift+F10', 'Table menu (or right-click a cell)'],
   ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],
 ];
 const NAV_KEYS = [

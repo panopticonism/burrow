@@ -9,7 +9,8 @@ import { loadKatex, katexReady, mathHtml } from './math.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachLinks } from './links.js'
 import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
-import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, adjustPage, shiftFormula, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
+import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
+import { editTable, tableCan, widthOf } from './tables.js'
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
@@ -127,11 +128,41 @@ function fmtDate(v) {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', ...(v.length > 10 ? { hour: '2-digit', minute: '2-digit' } : {}) })
 }
 const CHEV = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>'
-const CHEVRON = '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>'
 const CHECK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>'
-const WIDE_ICON = {
-  on: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4v12M17.5 4v12M5.5 10h9M8 7.5L5.5 10 8 12.5M12 7.5l2.5 2.5-2.5 2.5"/></svg>',
-  off: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4v12M2.5 10h4.5M5 7.5L7.5 10 5 12.5M17.5 10H13M15 7.5L12.5 10l2.5 2.5"/></svg>',
+// the table menu's icons (16px, one stroke) and its row shortcuts
+const tmSvg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const TM_IC = {
+  more: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.5" cy="8" r="1.15"/></svg>',
+  rowAbove: tmSvg('<rect x="2.5" y="8.5" width="11" height="5" rx="1"/><path d="M8 2.25v4.5M5.75 4.5h4.5"/>'),
+  rowBelow: tmSvg('<rect x="2.5" y="2.5" width="11" height="5" rx="1"/><path d="M8 9.25v4.5M5.75 11.5h4.5"/>'),
+  delRow: tmSvg('<rect x="2.5" y="5.5" width="11" height="5" rx="1"/><path d="M6.75 6.75l2.5 2.5M9.25 6.75l-2.5 2.5"/>'),
+  colLeft: tmSvg('<rect x="8.5" y="2.5" width="5" height="11" rx="1"/><path d="M2.25 8h4.5M4.5 5.75v4.5"/>'),
+  colRight: tmSvg('<rect x="2.5" y="2.5" width="5" height="11" rx="1"/><path d="M9.25 8h4.5M11.5 5.75v4.5"/>'),
+  moveLeft: tmSvg('<path d="M12.5 8h-9M7 4.5L3.5 8 7 11.5"/>'),
+  moveRight: tmSvg('<path d="M3.5 8h9M9 4.5l3.5 3.5L9 11.5"/>'),
+  delCol: tmSvg('<rect x="5.5" y="2.5" width="5" height="11" rx="1"/><path d="M6.75 6.75l2.5 2.5M9.25 6.75l-2.5 2.5"/>'),
+  format: tmSvg('<path d="M6.25 2.5l-1 11M10.75 2.5l-1 11M3 5.75h10.5M2.5 10.25h10.5"/>'),
+  fit: tmSvg('<path d="M8 3v10M2 8h3.5M3.75 6L5.75 8l-2 2M14 8h-3.5M12.25 6l-2 2 2 2"/>'),
+  full: tmSvg('<path d="M2.75 3.5v9M13.25 3.5v9M5.5 8h5"/>'),
+  extra: tmSvg('<path d="M2 3v10M14 3v10M4.5 8h7M6.5 6l-2 2 2 2M9.5 6l2 2-2 2"/>'),
+  trash: tmSvg('<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>'),
+  next: tmSvg('<path d="M6.25 4.5L9.75 8l-3.5 3.5"/>'),
+  back: tmSvg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
+}
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
+const MOD_K = IS_MAC ? '⌘' : 'Ctrl+'
+const ROW_KEYS = IS_MAC ? { up: ['⌘⇧↑', 'Meta+Shift+ArrowUp'], down: ['⌘⇧↓', 'Meta+Shift+ArrowDown'] }
+  : { up: ['Ctrl+Shift+↑', 'Control+Shift+ArrowUp'], down: ['Ctrl+Shift+↓', 'Control+Shift+ArrowDown'] }
+// a fixed menu under a button's rect (right-aligned to it) or at a point {x, y}; flips up when there is no
+// room below and stays inside the visual viewport
+function placeMenu(menu, a) {
+  const vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight, vw = innerWidth
+  menu.style.maxHeight = Math.max(160, vh - 16) + 'px'
+  const mw = menu.offsetWidth, mh = menu.offsetHeight, pt = a.right == null
+  const below = pt ? a.y : a.bottom + 4, above = (pt ? a.y : a.top - 4) - mh
+  const top = below + mh > vh - 8 && above > 8 ? above : Math.max(8, Math.min(below, vh - mh - 8))
+  menu.style.top = Math.round(top) + 'px'
+  menu.style.left = Math.round(Math.max(8, Math.min(pt ? a.x : a.right - mw, vw - mw - 8))) + 'px'
 }
 // climb out of elements a DOM point sits at the very end of (so new content lands after a link, not in it)
 function edgeOut(node, off, el) {
@@ -370,6 +401,7 @@ export class Editor {
   constructor(rootEl, opts = {}) {
     const { readOnly = false, onChange = () => {} } = opts
     this.root = rootEl
+    this.confirm = opts.confirm || null // ({title, body, ok, danger}) -> Promise<boolean>, the app's dialog
     this.ro = !!readOnly
     this.onChange = onChange
     this.blocks = [mk('p')]
@@ -394,7 +426,7 @@ export class Editor {
     this.fresh = new Map() // raw -> local preview of a file uploaded in this session, until refs know it
     this.embOpen = new Set() // PDFs with their inline preview open (by markdown)
     rootEl.classList.add('bw-editor')
-    for (const t of ['input', 'beforeinput', 'keydown', 'paste', 'copy', 'cut', 'click', 'mousedown', 'change', 'focusin', 'focusout', 'dragstart', 'dragover', 'dragleave', 'drop', 'compositionstart', 'compositionend']) rootEl.addEventListener(t, this)
+    for (const t of ['input', 'beforeinput', 'keydown', 'paste', 'copy', 'cut', 'click', 'mousedown', 'contextmenu', 'change', 'focusin', 'focusout', 'dragstart', 'dragover', 'dragleave', 'drop', 'compositionstart', 'compositionend']) rootEl.addEventListener(t, this)
     // embeds are rendered wherever their markup lands (render, native edits, table cells)
     this.mo = new MutationObserver(() => this.hydrate())
     this.mo.observe(rootEl, { childList: true, subtree: true })
@@ -423,6 +455,7 @@ export class Editor {
     this.dropFresh()
     this.kmenu?.()
     this.lmenu?.close(false)
+    this.tmenu?.close()
     this.fmenu?.close()
     this.clearHistory()
     this.render()
@@ -433,7 +466,7 @@ export class Editor {
     return serialize(blank ? [] : B, { ...this.doc, frontmatter: this.doc.frontmatter || '' })
   }
   get frontmatter() { return this.doc.frontmatter }
-  setReadOnly(v) { this.lmenu?.close(false); this.ro = !!v; this.pending = this.group = null; this.propDraft = null; this.coOpen.clear(); this.slash?.close(); this.render() }
+  setReadOnly(v) { this.lmenu?.close(false); this.tmenu?.close(); this.fmenu?.close(); this.ro = !!v; this.pending = this.group = null; this.propDraft = null; this.coOpen.clear(); this.slash?.close(); this.render() }
   get readOnly() { return this.ro }
   focusStart() {
     const i = this.visible().find(() => true)
@@ -479,6 +512,7 @@ export class Editor {
     this.slash?.destroy()
     this.links?.destroy?.()
     this.kmenu?.()
+    this.tmenu?.close()
     this.fmenu?.close()
     document.removeEventListener('selectionchange', this.onsel)
     document.removeEventListener('pointerdown', this.ondashptr, true)
@@ -1944,43 +1978,25 @@ export class Editor {
       t.append(tr)
     })
     wrap.append(t)
-    // .bw-table-in holds the table and its controls so they size and centre together
-    const inner = h('div', 'bw-table-in')
-    inner.append(wrap)
+    // .bw-table-in sizes and centres the table (see the width modes in editor.css); .bw-table-box is
+    // exactly as wide as the table, so the menu handle sits on its top-right corner in every mode
+    const inner = h('div', 'bw-table-in'), box = h('div', 'bw-table-box')
+    box.append(wrap)
+    inner.append(box)
     w.append(inner)
     w.classList.toggle('bw-wide', b.wide === true)
     w.classList.toggle('bw-xwide', b.wide === 'extra')
     if (!this.ro) {
-      const ctl = h('div', 'bw-table-ctl')
-      for (const [label, act, title] of [['+ Row', 'addRow'], ['+ Column', 'addCol'], ['− Row', 'delRow'], ['− Column', 'delCol'], ['←', 'colLeft', 'Move column left'], ['→', 'colRight', 'Move column right']]) {
-        const btn = h('button', 'bw-tbtn' + (title ? ' bw-tbtn-move' : ''), label)
-        btn.type = 'button'
-        if (title) { btn.title = title; btn.setAttribute('aria-label', title) }
-        btn.tabIndex = -1
-        btn.dataset.act = act
-        ctl.append(btn)
-      }
-      // number format of the caret's column (Auto, Number, Currency, Percent; decimals)
-      const fb = h('button', 'bw-tbtn bw-tbtn-fmt')
-      fb.type = 'button'
-      fb.tabIndex = -1
-      fb.dataset.act = 'fmt'
-      fb.title = 'Number format of this column'
-      fb.setAttribute('aria-haspopup', 'menu')
-      fb.setAttribute('aria-expanded', String(this.fmenu?.id === b.id))
-      fb.innerHTML = '<span>Format</span>' + CHEVRON
-      ctl.append(fb)
-      const wb = h('button', 'bw-tbtn bw-tbtn-wide')
-      wb.type = 'button'
-      wb.tabIndex = -1
-      wb.dataset.act = 'wide'
-      // cycles Fit to content -> Full width (text column) -> Extra wide (main area) -> Fit to content
-      wb.setAttribute('aria-pressed', String(!!b.wide))
-      wb.innerHTML = (b.wide === 'extra' ? WIDE_ICON.off : WIDE_ICON.on) + '<span></span>'
-      wb.lastChild.textContent = !b.wide ? 'Full width' : b.wide === 'extra' ? 'Fit to content' : 'Extra wide'
-      wb.title = !b.wide ? 'Stretch to the text width' : b.wide === 'extra' ? 'Shrink to fit the content' : 'Use the whole page width'
-      ctl.append(wb)
-      inner.append(ctl)
+      // the table menu (rows, columns, format, width, delete); also on right-click and the context menu key
+      const mb = h('button', 'bw-tmenu-btn')
+      mb.type = 'button'
+      mb.tabIndex = -1
+      mb.title = 'Table options'
+      mb.setAttribute('aria-label', 'Table options')
+      mb.setAttribute('aria-haspopup', 'menu')
+      mb.setAttribute('aria-expanded', String(this.tmenu?.id === b.id || this.fmenu?.id === b.id))
+      mb.innerHTML = TM_IC.more
+      box.append(mb)
     }
   }
 
@@ -3096,6 +3112,18 @@ export class Editor {
   keyCell(e, { b, i, t }) {
     if (t.classList.contains('bw-fx-edit') ? this.fxKey(e, t) : this.keyFormat(e, t)) return
     const r = +t.dataset.r, c = +t.dataset.c, nr = b.rows.length, nc = b.rows[0].length
+    // the table menu, and its row shortcuts (⌘⇧↑ / ⌘⇧↓, Ctrl+Shift elsewhere: insert a row above / below)
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey)) {
+      e.preventDefault()
+      this.tmKey = Date.now()
+      return this.openTableMenu(b, { at: { r, c }, kb: true })
+    }
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.shiftKey && !e.altKey && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
+      const act = e.key === 'ArrowUp' ? 'rowAbove' : 'rowBelow'
+      e.preventDefault()
+      if (tableCan(b, act, { r, c })) this.tableAct(b, act, { r, c })
+      return
+    }
     const go = (rr, cc) => this.focus(b.id, { r: rr, c: cc })
     const addRow = () => { this.record(); b.rows.push(Array(nc).fill('')); this.render(); this.changed() }
     if (e.key === 'Tab') {
@@ -3299,8 +3327,9 @@ export class Editor {
     // a formula opens into its source where it was clicked
     const mx = !this.ro && e.button === 0 && e.target.closest?.('.md-math')
     if (mx && this.root.contains(mx)) { e.preventDefault(); return this.openMath(mx, 'end') }
-    // keep focus in the table cell when using the table buttons
-    if (e.target.closest?.('.bw-tbtn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
+    // keep focus in the table cell when using the table menu
+    if (!this.ro && e.button === 2 && e.target.closest?.('.bw-cell') && this.root.contains(e.target) && !e.shiftKey) e.preventDefault()
+    if (e.target.closest?.('.bw-tmenu-btn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
   }
 
   onclick(e) {
@@ -3342,8 +3371,7 @@ export class Editor {
       const ic = tgt.closest('.bw-co-icon')
       if (ic && !this.ro) return this.kmenu ? this.kmenu() : this.openKinds(c.b, ic)
     }
-    if (c?.b.type === 'table' && tgt.closest('.bw-tbtn-fmt')) return this.openFmtMenu(c.b)
-    if (c?.b.type === 'table' && tgt.closest('.bw-tbtn')) return this.tableAct(c.b, tgt.closest('.bw-tbtn').dataset.act)
+    if (c?.b.type === 'table' && tgt.closest('.bw-tmenu-btn') && !this.ro) return this.openTableMenu(c.b, { kb: e.detail === 0 })
     // Clicking a diagram edits its source. A dashboard has nothing to edit: its tables are just read and selected.
     if (((c?.b.type === 'code' && c.b.lang === 'mermaid') || c?.b.type === 'math') && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
     if (tgt === this.root && !this.ro) {
@@ -3368,57 +3396,186 @@ export class Editor {
     this.changed()
   }
 
-  tableAct(b, act) {
-    // The re-render below rebuilds the page and focuses a cell, which would scroll it.
-    // Keep the table at the same spot on screen instead.
-    const sc = scrollParent(this.root), el0 = this.els.get(b.id), top0 = el0?.getBoundingClientRect().top
-    const keep = () => {
-      const t = this.els.get(b.id)
-      if (sc && t && top0 != null) sc.scrollTop += t.getBoundingClientRect().top - top0
-    }
+  // A table menu action (tables.js editTable) at cell `at`: the menu's cell, else the caret's, else the
+  // last. One undo step. The re-render rebuilds the page and focuses a cell, which would scroll it: the
+  // table stays at the same spot on screen instead.
+  tableAct(b, act, at = this.tableCol(b)) {
+    if (act === 'delTable') return this.deleteTable(b)
+    const sc = scrollParent(this.root), top0 = this.els.get(b.id)?.getBoundingClientRect().top
     this.record()
-    const nc = b.rows[0].length, cur = this.lastCell?.id === b.id ? this.lastCell : null
-    let r = cur ? Math.min(cur.r, b.rows.length - 1) : b.rows.length - 1, c = cur ? Math.min(cur.c, nc - 1) : nc - 1
-    // formulas keep pointing at the same cells (same as in a spreadsheet), see formulas.js adjustPage
-    const fx = (axis, map, insert) => {
-      const ts = pageTables(this.blocks)
-      if (hasFormulas(ts)) adjustPage(ts, ts.findIndex(t => t.id === b.id), axis, map, insert)
-    }
-    if (act === 'addRow') {
-      const at = r + 1, row = Array(nc).fill('')
-      b.rows.splice(at, 0, row)
-      fx('row', i => i < at ? i : i + 1, at)
-      // fill-down: the formulas of the row above, their relative references one row further
-      if (r > 0) b.rows[r].forEach((v, k) => { if (isFormula(v)) row[k] = shiftFormula(v, 1, 0) })
-      r++
-    }
-    if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); b.fmt?.splice(c + 1, 0, null); fx('col', i => i <= c ? i : i + 1); c++ }
-    if (act === 'delRow') { const d = r; b.rows.splice(r, 1); fx('row', i => i < d ? i : i === d ? -1 : i - 1); r = Math.max(0, r - 1) }
-    if (act === 'delCol') { const d = c; for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); b.fmt?.splice(c, 1); fx('col', i => i < d ? i : i === d ? -1 : i - 1); c = Math.max(0, c - 1) }
-    if (act === 'colLeft' || act === 'colRight') {
-      // swap the current column (cells and alignment) with its neighbour; the cursor follows it
-      const d = act === 'colLeft' ? c - 1 : c + 1
-      if (d < 0 || d >= nc) return
-      for (const row of b.rows) [row[c], row[d]] = [row[d], row[c]]
-      ;[b.align[c], b.align[d]] = [b.align[d], b.align[c]]
-      if (b.fmt) [b.fmt[c], b.fmt[d]] = [b.fmt[d] ?? null, b.fmt[c] ?? null]
-      const c0 = c
-      fx('col', i => i === c0 ? d : i === d ? c0 : i)
-      c = d
-    }
-    if (act === 'wide') { if (!b.wide) b.wide = true; else if (b.wide === true) b.wide = 'extra'; else { delete b.wide; delete b.wideSep } }
-    // a column's format moves with it (and goes when it is deleted), like its formula references
-    if (b.fmt) { const f = normFmt(b.fmt); if (f) b.fmt = f; else delete b.fmt }
-    if (!b.rows.length || !b.rows[0].length) {
-      Object.assign(b, { type: 'p', text: '' })
-      for (const k of ['rows', 'align', 'wide', 'wideSep', 'fmt']) delete b[k]
-      this.render({ id: b.id })
-    } else {
-      this.lastCell = { id: b.id, r, c }
-      this.render({ id: b.id, at: { r, c } })
-    }
-    keep()
+    const to = editTable(this.blocks, b, act, at)
+    if (!to) { this.pending = null; return }
+    this.lastCell = { id: b.id, ...to }
+    this.render({ id: b.id, at: to })
+    const t = this.els.get(b.id)
+    if (sc && t && top0 != null) sc.scrollTop += t.getBoundingClientRect().top - top0
     this.changed()
+  }
+  // Delete table: asks first (opts.confirm, the app's dialog), then removes the block; undo brings it back.
+  async deleteTable(b) {
+    const st = this.selState(), sc = scrollParent(this.root)
+    if (this.confirm) {
+      const nr = b.rows.length - 1, nc = b.rows[0]?.length || 0
+      const size = `${nr} row${nr === 1 ? '' : 's'} and ${nc} column${nc === 1 ? '' : 's'}`
+      const ok = await this.confirm({ title: 'Delete this table?', body: `The table and its ${size} are removed from the page. You can undo this with ${MOD_K}Z.`, ok: 'Delete table', danger: true })
+      if (!ok) return this.restoreSel(st)
+    }
+    const i = this.idx(b)
+    if (this.ro || i < 0 || this.blocks[i].type !== 'table') return
+    const top = sc?.scrollTop, p = this.prevVisible(i), n = this.nextVisible(i)
+    const target = p >= 0 ? [this.blocks[p].id, 'end'] : n >= 0 ? [this.blocks[n].id, 'start'] : null
+    this.record()
+    this.blocks.splice(i, 1)
+    if (!this.blocks.length) this.blocks.push(mk('p'))
+    if (this.lastCell?.id === b.id) this.lastCell = null
+    this.render(target ? { id: target[0], at: target[1] } : { id: this.blocks[0].id })
+    if (sc && top != null) sc.scrollTop = top
+    this.changed()
+  }
+
+  // ---- the table menu: the ⋯ handle above the table's top-right corner, a right-click on a cell, or the
+  // context menu key / Shift+F10 in a cell. Like the Format menu, the caret stays where it is and keys are
+  // read while the menu is open (arrows, Home/End, Enter, → into Format, Esc). Rows and columns act on
+  // `at`: the clicked cell, else the caret's, else the last focused one. `point` opens it at the pointer.
+  openTableMenu(b, { point = null, at = null, kb = false, active: want = null } = {}) {
+    const open = this.tmenu || this.fmenu
+    if (open) { open.close(); if (open.id === b.id && !point && !kb && !want) return }
+    const id = b.id
+    at = at || this.tableCol(b)
+    this.lastCell = { id, r: at.r, c: at.c }
+    const anchor = point ? () => point : () => this.els.get(id)?.querySelector('.bw-tmenu-btn')?.getBoundingClientRect()
+    const menu = h('div', 'menu bw-tmenu')
+    menu.setAttribute('role', 'menu')
+    menu.setAttribute('aria-label', 'Table')
+    let items = [], active = -1
+    const cellEl = () => this.els.get(id)?.querySelector(`.bw-cell[data-r="${at.r}"][data-c="${at.c}"]`)
+    const fill = () => {
+      const t = this.get(id)
+      if (!t || t.type !== 'table') return close()
+      at = { r: Math.min(at.r, t.rows.length - 1), c: Math.min(at.c, t.rows[0].length - 1) }
+      const { r, c } = at, head = String(inlineToText(t.rows[0]?.[c] ?? '')).trim()
+      const lab = h('div', 'bw-tm-head')
+      lab.append(h('b', null, 'Column ' + colName(c)), document.createTextNode((head ? ' · ' + head : '') + (r ? ', row ' + (r + 1) : ', header row')))
+      lab.title = lab.textContent
+      menu.textContent = ''
+      menu.append(lab)
+      items = []
+      const sp = fmtSpec(t.fmt?.[c]), wd = widthOf(t)
+      const item = ({ label, icon, act, key, why, role = 'menuitem', on, cls, sub, run }) => {
+        const x = h('div', 'menu-item bw-tm-i' + (cls ? ' ' + cls : ''))
+        x.setAttribute('role', role)
+        if (on != null) x.setAttribute('aria-checked', String(on))
+        const ok = !act || tableCan(t, act, at)
+        if (!ok) { x.setAttribute('aria-disabled', 'true'); if (why) x.title = why }
+        x.append(Object.assign(h('span', 'bw-tm-ic'), { innerHTML: icon || '' }), h('span', 'bw-tm-l', label))
+        if (sub) { x.setAttribute('aria-haspopup', 'menu'); x.append(h('span', 'bw-tm-v', sub), Object.assign(h('span', 'bw-tm-ic bw-tm-sub'), { innerHTML: TM_IC.next })) }
+        if (key) { x.append(h('kbd', 'bw-tm-k', key[0])); x.setAttribute('aria-keyshortcuts', key[1]) }
+        if (on != null) x.append(Object.assign(h('span', 'dd-check'), { innerHTML: on ? CHECK : '' }))
+        x.bwAct = act || null
+        x.bwRun = ok ? run || (() => { close(); this.tableAct(this.get(id), act, at) }) : null
+        items.push(x)
+        menu.append(x)
+        return x
+      }
+      const hr = () => menu.append(h('hr'))
+      item({ label: 'Insert row above', icon: TM_IC.rowAbove, act: 'rowAbove', key: ROW_KEYS.up, why: 'The header stays the first row' })
+      item({ label: 'Insert row below', icon: TM_IC.rowBelow, act: 'rowBelow', key: ROW_KEYS.down })
+      item({ label: 'Delete row', icon: TM_IC.delRow, act: 'delRow', why: 'A table keeps at least one row. Use Delete table.' })
+      hr()
+      item({ label: 'Insert column left', icon: TM_IC.colLeft, act: 'colLeft' })
+      item({ label: 'Insert column right', icon: TM_IC.colRight, act: 'colRight' })
+      item({ label: 'Move column left', icon: TM_IC.moveLeft, act: 'moveLeft', why: 'Already the first column' })
+      item({ label: 'Move column right', icon: TM_IC.moveRight, act: 'moveRight', why: 'Already the last column' })
+      item({ label: 'Delete column', icon: TM_IC.delCol, act: 'delCol', why: 'A table keeps at least one column. Use Delete table.' })
+      hr()
+      const fmtName = !sp ? 'Auto' : sp.kind === 'num' ? 'Number' : sp.kind === 'pct' ? 'Percent' : sp.cur
+      item({ label: 'Format', icon: TM_IC.format, sub: fmtName, cls: 'bw-tm-fmt', run: () => toFormat() })
+      hr()
+      menu.append(h('div', 'bw-tm-label', 'Width'))
+      for (const [w, label, icon] of [['fit', 'Fit to content', TM_IC.fit], ['full', 'Full width', TM_IC.full], ['extra', 'Extra wide', TM_IC.extra]])
+        item({ label, icon, act: w, role: 'menuitemradio', on: wd === w, run: wd === w ? () => close(true) : null })
+      hr()
+      item({ label: 'Delete table', icon: TM_IC.trash, act: 'delTable', cls: 'danger' })
+      if (active >= items.length) active = -1
+      setActive(active)
+    }
+    const enabled = x => x.getAttribute('aria-disabled') !== 'true'
+    const setActive = n => { active = n; items.forEach((x, j) => x.classList.toggle('bw-active', j === n)) }
+    const step = d => {
+      for (let k = 1; k <= items.length; k++) {
+        const j = ((active < 0 ? (d > 0 ? -1 : 0) : active) + d * k + items.length * 2) % items.length
+        if (enabled(items[j])) return setActive(j)
+      }
+    }
+    const run = x => { if (x?.bwRun && enabled(x)) x.bwRun() }
+    const toFormat = () => {
+      close()
+      const t = this.get(id)
+      if (t) this.openFmtMenu(t, { anchor, back: () => this.openTableMenu(this.get(id), { point, at, active: 'fmt' }) })
+    }
+    const onKey = e => {
+      if (e.isComposing) return
+      const k = e.key
+      if (k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta') return
+      if (k === 'ArrowDown' || k === 'ArrowUp') step(k === 'ArrowDown' ? 1 : -1)
+      else if (k === 'Home' || k === 'End') { setActive(-1); step(k === 'Home' ? 1 : -1) }
+      else if ((k === 'Enter' || k === ' ') && active >= 0) run(items[active])
+      else if (k === 'ArrowRight' && items[active]?.classList.contains('bw-tm-fmt')) run(items[active])
+      else if (k === 'Escape' || k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) { if (k !== 'Escape') this.tmKey = Date.now(); close(true) }
+      else return close()
+      e.preventDefault(); e.stopPropagation()
+    }
+    const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn')) close() }
+    const onView = e => { if (menu.contains(e.target)) return; if (point) close(); else place() }
+    const onResize = () => close()
+    const place = () => {
+      const a = anchor()
+      if (!a) return close()
+      placeMenu(menu, a)
+    }
+    menu.addEventListener('mousedown', e => e.preventDefault())
+    menu.addEventListener('pointermove', e => { const x = e.target.closest('.bw-tm-i'); if (x && enabled(x)) setActive(items.indexOf(x)) })
+    menu.addEventListener('pointerleave', () => setActive(-1))
+    menu.addEventListener('click', e => run(e.target.closest('.bw-tm-i')))
+    const L = [[document, 'keydown', onKey, true], [document, 'mousedown', onDown, true], [window, 'resize', onResize], [window, 'scroll', onView, true]]
+    for (const [t, n, f, cap] of L) t.addEventListener(n, f, !!cap)
+    // without the caret in the table, the cell the menu acts on is outlined while it is open
+    const mark = () => { const x = cellEl(); if (x && x !== document.activeElement) x.classList.add('bw-cell-target') }
+    const close = (refocus = false) => {
+      if (this.tmenu?.menu !== menu) return
+      this.tmenu = null
+      menu.remove()
+      for (const [t, n, f, cap] of L) t.removeEventListener(n, f, !!cap)
+      this.els.get(id)?.querySelectorAll('.bw-cell-target').forEach(x => x.classList.remove('bw-cell-target'))
+      if (!this.fmenu) this.els.get(id)?.querySelector('.bw-tmenu-btn')?.setAttribute('aria-expanded', 'false')
+      // Esc goes back to the cell the menu was about
+      if (refocus) { const x = cellEl(); if (x && !this.els.get(id)?.contains(document.activeElement)) this.focus(id, at) }
+    }
+    this.tmenu = { id, menu, close }
+    document.body.append(menu)
+    fill()
+    if (want === 'fmt' || kb) setActive(Math.max(0, items.findIndex(x => want === 'fmt' ? x.classList.contains('bw-tm-fmt') : enabled(x))))
+    place()
+    this.els.get(id)?.querySelector('.bw-tmenu-btn')?.setAttribute('aria-expanded', 'true')
+    mark()
+  }
+  // a right-click on a cell opens the table menu at the pointer. Shift+right-click (and a long press on
+  // touch screens) keeps the browser's own menu. The caret and the selection stay when the cell already
+  // has them; another cell gets the caret where it was clicked.
+  oncontextmenu(e) {
+    if (this.ro || e.shiftKey) return
+    const td = e.target.closest?.('.bw-cell'), c = td && this.ctx(e)
+    if (!c || c.b.type !== 'table' || e.pointerType === 'touch') return
+    e.preventDefault()
+    // the context menu key already opened (or closed) it: keyCell / the menu's keys
+    if (Date.now() - (this.tmKey || 0) < 800) return
+    if (document.activeElement !== td) {
+      td.focus({ preventScroll: true })
+      const p = !td.classList.contains('bw-fx') && (document.caretPositionFromPoint?.(e.clientX, e.clientY) || document.caretRangeFromPoint?.(e.clientX, e.clientY))
+      const node = p && (p.offsetNode || p.startContainer), off = p && (p.offset ?? p.startOffset)
+      if (node && td.contains(node)) sel().setBaseAndExtent(node, off, node, off); else setCaret(td, plainLen(td))
+    }
+    this.openTableMenu(c.b, { point: { x: e.clientX, y: e.clientY }, at: { r: +td.dataset.r, c: +td.dataset.c } })
   }
 
   // the column the table actions apply to: the caret's, else the last
@@ -3442,27 +3599,25 @@ export class Editor {
     if (sc && t && top0 != null) sc.scrollTop += t.getBoundingClientRect().top - top0
     this.changed()
   }
-  // The Format menu: Auto, Number, Currency (kr), Currency (other…), Percent, and Decimals.
-  // The caret stays in its cell (keys are read while the menu is open); a pick applies at once
-  // and the menu stays open so a kind and its decimals can be chosen in one go.
-  openFmtMenu(b) {
-    if (this.fmenu) { const same = this.fmenu.id === b.id; this.fmenu.close(); if (same) return }
+  // The Format menu (table menu → Format): Auto, Number, Currency (kr), Currency (other…), Percent, and
+  // Decimals. The caret stays in its cell (keys are read while the menu is open); a pick applies at once
+  // and the menu stays open so a kind and its decimals can be chosen in one go. It opens where the table
+  // menu was (`anchor` -> the handle's rect or a point); `back` (the back button, ← or Esc) reopens that.
+  openFmtMenu(b, { anchor, back = null } = {}) {
+    this.fmenu?.close()
     const { c } = this.tableCol(b), id = b.id
     const menu = h('div', 'menu bw-fmt-menu')
     menu.setAttribute('role', 'menu')
     menu.setAttribute('aria-label', 'Number format')
     let items = [], active = -1, other = false
-    const btnOf = () => this.els.get(id)?.querySelector('.bw-tbtn-fmt')
+    const btnOf = () => this.els.get(id)?.querySelector('.bw-tmenu-btn')
     const cur = () => { const t = this.get(id); return t ? fmtSpec(t.fmt?.[c]) : null }
     const entry = (kind, dp, x) => (kind === 'pct' ? '%' : kind === 'num' ? 'num' : x) + (dp == null ? '' : ':' + dp)
     const place = () => {
-      const btn = btnOf()
-      if (!btn) return close()
-      const r = btn.getBoundingClientRect(), vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight
-      const mh = menu.offsetHeight, up = r.bottom + 4 + mh > vh - 8 && r.top - 4 - mh > 8
-      menu.style.top = (up ? r.top - 4 - mh : r.bottom + 4) + 'px'
-      menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px'
-      btn.setAttribute('aria-expanded', 'true')
+      const a = anchor?.()
+      if (!a) return close()
+      placeMenu(menu, a)
+      btnOf()?.setAttribute('aria-expanded', 'true')
     }
     const apply = v => {
       const t = this.get(id)
@@ -3478,7 +3633,20 @@ export class Editor {
       const head = String(inlineToText(t.rows[0]?.[c] ?? '')).trim()
       menu.textContent = ''
       const lab = h('div', 'bw-fmt-col')
-      lab.append(h('b', null, colName(c)), document.createTextNode(head ? ' · ' + head : ''))
+      if (back) {
+        const bk = h('button', 'bw-fmt-back')
+        bk.type = 'button'
+        bk.tabIndex = -1
+        bk.title = 'Back to the table menu'
+        bk.setAttribute('aria-label', 'Back to the table menu')
+        bk.innerHTML = TM_IC.back
+        bk.onclick = goBack
+        lab.append(bk)
+      }
+      const lt = h('span', 'bw-fmt-colt')
+      lt.append(h('b', null, 'Format'), document.createTextNode(' · Column ' + colName(c) + (head ? ' · ' + head : '')))
+      lab.append(lt)
+      lab.title = lt.textContent
       menu.append(lab)
       items = []
       const item = (label, on, run, eg, cls) => {
@@ -3560,11 +3728,12 @@ export class Editor {
         const step = k === 'ArrowDown' || k === 'ArrowRight' ? 1 : -1
         setActive(((active < 0 && step < 0 ? 0 : active) + step + items.length) % items.length)
       } else if ((k === 'Enter' || k === ' ') && active >= 0) run(items[active])
-      else if (k === 'Escape') close()
+      else if (k === 'Escape' || (k === 'ArrowLeft' && back)) goBack()
+      else if (k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta') return
       else return close()
       e.preventDefault(); e.stopPropagation()
     }
-    const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tbtn-fmt')) close() }
+    const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tmenu-btn')) close() }
     const onView = e => { if (!menu.contains(e.target)) place() }
     const onResize = () => close()
     menu.addEventListener('mousedown', e => { if (!e.target.closest('input')) e.preventDefault() })
@@ -3577,8 +3746,10 @@ export class Editor {
       this.fmenu = null
       menu.remove()
       for (const [t, n, f, cap] of L) t.removeEventListener(n, f, !!cap)
-      btnOf()?.setAttribute('aria-expanded', 'false')
+      if (!this.tmenu) btnOf()?.setAttribute('aria-expanded', 'false')
     }
+    // back to the table menu (Esc without one: close, the caret is still in its cell)
+    const goBack = () => { close(); if (back) back() }
     this.fmenu = { id, menu, close }
     document.body.append(menu)
     fill()

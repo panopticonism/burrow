@@ -23,7 +23,7 @@ fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: boo
     Asset { name, body, ctype, gzip, etag }
 }
 
-static ASSETS: LazyLock<[Asset; 48]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 49]> = LazyLock::new(|| {
     const JS: &str = "text/javascript; charset=utf-8";
     const CSS: &str = "text/css; charset=utf-8";
     const FONT: &str = "font/woff2";
@@ -53,6 +53,7 @@ static ASSETS: LazyLock<[Asset; 48]> = LazyLock::new(|| {
         asset("search.css", include_bytes!("../web/search.css"), CSS, false),
         asset("dashboard-finance.js", include_bytes!("../web/dashboard-finance.js"), JS, false),
         asset("formulas.js", include_bytes!("../web/formulas.js"), JS, false),
+        asset("tables.js", include_bytes!("../web/tables.js"), JS, false),
         asset("mermaid.min.js", include_bytes!("../web/vendor/mermaid.min.js.gz"), "text/javascript", true),
         // KaTeX 0.19.1 (MIT, web/vendor/katex/LICENSE): loaded only by pages with math. The css points
         // its @font-face rules at the woff2 files below (/assets/KaTeX_*.woff2); woff2 is served as is.
