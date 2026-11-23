@@ -27,14 +27,12 @@ export function barState(where, { canUndo = false, canRedo = false } = {}) {
   }
 }
 
-// After an edit, should a scroll of the note be undone? Only when the caret would still be in view at the old
-// position: iOS scrolls the caret to the bottom edge after Enter even when it was plainly visible. `caretTop` /
-// `caretBottom` are where the caret is now, `moved` how far the note scrolled (new − old scrollTop), and
-// [bandTop, bandBottom] the visible band (under the top bar, above the keyboard bar). Pure, tested.
-export function undoScroll({ caretTop, caretBottom, moved, bandTop, bandBottom }) {
-  if (!moved) return false
-  const top = caretTop + moved, bottom = caretBottom + moved // where the caret would sit without the scroll
-  return top >= bandTop && bottom <= bandBottom
+// How far to scroll so a caret spanning [top, bottom] shows inside [bandTop, bandBottom]: 0 when it already
+// does, else the smallest move (positive = scroll down). Pure, tested.
+export function needScroll(top, bottom, bandTop, bandBottom) {
+  if (bottom > bandBottom) return bottom - bandBottom
+  if (top < bandTop) return top - bandTop
+  return 0
 }
 
 export function attachKeyBar(editor) {
@@ -101,50 +99,64 @@ export function attachKeyBar(editor) {
     const s = barState(w, { canUndo: editor.undoStack.length > 0 || !!editor.pending, canRedo: editor.redoStack.length > 0 })
     for (const k in s) B[k].disabled = !s[k]
     if (!on) { on = true; bar.hidden = false; document.documentElement.classList.add('kbar-on') }
-    reveal()
   }
   function later() { if (!raf) raf = requestAnimationFrame(update) }
-  // keep the caret above the bar (iOS scrolls it above the keyboard, but doesn't know about the bar)
-  function reveal() {
-    const r = editor.caretRect(), vv = window.visualViewport
-    if (!r || !vv || (!r.height && !r.top)) return
-    const limit = vv.offsetTop + vv.height - bar.offsetHeight - 12
-    if (r.bottom <= limit) return
-    let sc = root.parentElement
-    while (sc && sc !== document.body && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement
-    if (sc && sc !== document.body) sc.scrollTop += r.bottom - limit
-  }
   const onFocus = () => setTimeout(later)
-  // Hold the note still for a moment after an edit: undo any scroll (iOS's own, after Enter or a toolbar action)
-  // that the caret didn't need. A scroll it did need (the caret went under the keyboard) stays.
+  // Typing doesn't scroll, unless the caret would be hidden: for a moment after every edit (a key, Enter, a
+  // toolbar button) the note and the page are held where they were, whatever tries to move them (iOS reveals
+  // the caret after Enter even when it's in view; a re-render can nudge the scroll position). If the caret is
+  // hidden under the keyboard bar, `fit` moves the held position by just enough. A finger on the screen lets go
+  // at once, so the user's own scrolling is never fought.
   let guard = null
   const scroller = () => { let sc = root.parentElement; while (sc && sc !== document.body && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement; return sc && sc !== document.body ? sc : null }
+  // The one scroll typing may cause: when the caret (a new line after Enter, say) is hidden under the keyboard
+  // bar or above the top, the held position moves by just enough to show it.
+  const fit = g => {
+    const r = editor.caretRect()
+    if (!r || (!r.height && !r.top)) return
+    const vv = window.visualViewport, sr = g.sc.getBoundingClientRect(), off = g.sc.scrollTop - g.top
+    const top = r.top + off, bottom = r.bottom + off // where the caret is with the note at the held position
+    const bandTop = Math.max(sr.top, vv ? vv.offsetTop : 0) + 8
+    const bandBottom = Math.min(sr.bottom, vv ? vv.offsetTop + vv.height : innerHeight) - (on ? bar.offsetHeight : 0) - 12
+    const d = needScroll(top, bottom, bandTop, bandBottom)
+    if (d) g.top = Math.max(0, Math.min(g.sc.scrollHeight - g.sc.clientHeight, g.top + d))
+  }
+  const pin = () => {
+    const g = guard
+    if (!g) return
+    fit(g)
+    if (g.sc.scrollTop !== g.top) g.sc.scrollTop = g.top
+    const vv = window.visualViewport
+    if (scrollY || (vv && vv.offsetTop)) scrollTo(0, 0)
+  }
+  const release = () => {
+    if (!guard) return
+    const g = guard
+    guard = null
+    clearTimeout(g.t)
+    g.sc.removeEventListener('scroll', pin)
+    removeEventListener('scroll', pin)
+    window.visualViewport?.removeEventListener('scroll', pin)
+  }
   const hold = () => {
-    if (!on) return
+    if (!on || !coarse()) return
+    if (guard) { clearTimeout(guard.t); guard.t = setTimeout(release, 700); return }
     const sc = scroller()
     if (!sc) return
-    if (guard) { guard.until = performance.now() + 450; return }
-    guard = { sc, top: sc.scrollTop, until: performance.now() + 450 }
-    const tick = () => {
-      if (!guard) return
-      const g = guard, now = performance.now()
-      const moved = g.sc.scrollTop - g.top, r = moved && editor.caretRect(), vv = window.visualViewport
-      if (r && vv && (r.height || r.top)) {
-        const sr = g.sc.getBoundingClientRect()
-        const band = { bandTop: Math.max(sr.top, vv.offsetTop), bandBottom: Math.min(sr.bottom, vv.offsetTop + vv.height - bar.offsetHeight - 12) }
-        if (undoScroll({ caretTop: r.top, caretBottom: r.bottom, moved, ...band })) g.sc.scrollTop = g.top
-        else g.top = g.sc.scrollTop // a needed scroll: keep it, and hold from there
-      }
-      if (now < g.until) requestAnimationFrame(tick); else guard = null
-    }
+    guard = { sc, top: sc.scrollTop, t: setTimeout(release, 700) }
+    sc.addEventListener('scroll', pin)
+    addEventListener('scroll', pin)
+    window.visualViewport?.addEventListener('scroll', pin)
+    const tick = () => { if (guard) { pin(); requestAnimationFrame(tick) } }
     requestAnimationFrame(tick)
   }
-  const onEditKey = e => { if (coarse() && (e.type === 'beforeinput' || e.key === 'Enter' || e.key === 'Backspace')) hold() }
-  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later], [root, 'beforeinput', onEditKey, true], [root, 'keydown', onEditKey, true]]
+  const onEditKey = e => { if (coarse() && (e.type === 'beforeinput' || e.type === 'input' || e.key === 'Enter' || e.key === 'Backspace')) hold() }
+  const onTouch = () => release() // the user scrolls: never fight it
+  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later], [root, 'beforeinput', onEditKey, true], [root, 'keydown', onEditKey, true], [root, 'input', onEditKey, true], [document, 'touchstart', onTouch, true]]
   // (capture: the snapshot is taken before the editor handles the key)
   for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
   return {
     update: later,
-    destroy() { for (const [t, n, f, c] of L) t.removeEventListener(n, f, !!c); guard = null; cancelAnimationFrame(raf); bar.remove(); document.documentElement.classList.remove('kbar-on') },
+    destroy() { for (const [t, n, f, c] of L) t.removeEventListener(n, f, !!c); release(); cancelAnimationFrame(raf); bar.remove(); document.documentElement.classList.remove('kbar-on') },
   }
 }

@@ -31,7 +31,7 @@ function wireKeyboard() {
     // iOS pans the whole page up to show the caret otherwise, pushing the top bar off-screen. The note's
     // own scroll area keeps the caret in view instead (the editor and the keyboard bar do that).
     root.style.setProperty('--vvh', Math.round(vv.height) + 'px')
-    if (kb + vv.offsetTop > 80 && (vv.offsetTop > 0 || scrollY > 0)) requestAnimationFrame(() => scrollTo(0, 0))
+    if (kb + vv.offsetTop > 80 && (vv.offsetTop > 0 || scrollY > 0)) scrollTo(0, 0)
     if (kb === last) return
     last = kb
     root.style.setProperty('--kb', kb + 'px')

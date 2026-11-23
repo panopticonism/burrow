@@ -283,6 +283,7 @@ const cloneBlocks = bs => bs.map(b => {
   return c
 })
 function reveal(el) {
+  if (coarse()) return // on touch screens typing never scrolls the page (the user scrolls themselves)
   // against what's visible (above the on-screen keyboard), scrolling only the note's scroll area:
   // scrollIntoView would also pan the whole page on iOS while the keyboard is up
   const r = el.getBoundingClientRect(), vv = window.visualViewport

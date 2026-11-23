@@ -504,3 +504,13 @@ input::placeholder { color: var(--faint); }
 @media (hover: none) and (pointer: coarse) {
   html.kb-open, html.kb-open body, html.kb-open #app { height: var(--vvh, 100%); overflow: hidden; }
 }
+
+/* Phones: the page is exactly as tall as the screen until its content is taller (no scrolling an empty page
+   into blank space); the editor fills what's left, so a tap below the last line still lands in it. The
+   desktop's extra space below the text (30vh + 30vh) isn't needed: with the keyboard up the app ends above
+   it, and the keyboard bar gets room of its own. */
+@media (max-width: 759px) and (hover: none) and (pointer: coarse) {
+  .page:not([hidden]) { display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; padding-bottom: calc(24px + var(--sab)); }
+  .page:not([hidden]) > .editor-host { flex: 1 0 auto; padding-bottom: 24px; }
+  html.kbar-on .page:not([hidden]) { padding-bottom: 72px; }
+}
