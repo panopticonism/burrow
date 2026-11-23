@@ -84,11 +84,28 @@ People with the link see only what you shared:
 
 Manage all links under **Shared links** in the sidebar. Links follow the item they point to when you rename or move it.
 
+## Tables
+
+Tables are ordinary markdown tables. Cells that start with `=` are spreadsheet formulas (see **Getting started → Formulas** in the sample notes). Table settings are kept in hidden HTML comments on their own line right above the table, so other markdown viewers ignore them:
+
+- `<!-- burrow:wide -->` stretches the table to the text width, `<!-- burrow:extra-wide -->` to the page width (the **Full width** button below a table).
+- `<!-- burrow:format B=kr:0 C=%:1 D=num:2 -->` gives columns a number format (the **Format** button). Each entry is `COLUMN=KIND[:DECIMALS][:pre|:suf]`, columns by letter (`A`, `B`, …, `AA`):
+  - `num`: a number with thousands separators;
+  - `%`: a percentage (0.34 shows as `34 %`; a cell written `34 %` is 0.34);
+  - a currency: `kr`, `NOK`, `$`, `€` or any other 1–8 characters without spaces that don't start with a digit. A symbol goes before the number (`$1,234`), letters after it (`1.234 kr`); add `:pre` or `:suf` to change that (`NOK:0:pre` shows `NOK 1.234`);
+  - `DECIMALS`: `0` to `4`. Without it a number shows as many as it needs, at most 2 (a currency 0 or 2).
+
+  Every number in the column shows in its format, literal or formula result, with the page's separators (`48.000,5` on a page that writes numbers the Norwegian way). As in Excel, a number written with a unit of its own shows in the column's (`$5` in a `kr` column shows `5 kr`). Text, dates and the header row stay as written, a cell shows what is written in it while you edit it, and halves round up. Only the display changes: the file keeps your cells as written and formulas and dashboards use the exact values. A column without a format shows numbers as written (Auto). Moving, inserting or deleting columns updates the letters; deleting a column drops its format.
+
+Both comments can be used together, in either order. A comment burrow can't read (an unknown kind, decimals above 4, a column twice) is left in the file untouched and shows as text.
+
 ## Dashboards
 
 A ` ```dashboard <name> ` block is a live, read-only view that burrow calculates in the browser from the tables on the same page. The file stores only your data and the empty block. Calculators live in `web/dashboard-<name>.js` and must be listed in `web/dashboards.js`, so a note can never load arbitrary code.
 
 - `finance`: balances, growth, pension and ASK tables computed from the page's Balances, Salary, Personfradrag, ASK deposits, Expenses, Accounts, Pay and Deposits tables. See **Getting started → Dashboard demo** in the sample notes.
+
+Words after the name that start with `-` leave sections out, in any order: ` ```dashboard finance -budget -ask ` skips the Monthly budget and ASK deposits sections, for pages that keep those as formula tables (see `finance-formulas` below). Everything else is calculated exactly as without the flags.
 
 ## Migrations
 
@@ -103,6 +120,7 @@ docker exec burrow /burrow migrate <name> --apply           # writes; originals 
 Migrations are idempotent. `--dir <folder>` points at a folder other than `$BURROW_NOTES_DIR`.
 
 - `dashboard-block`: replaces an earlier app's `<!-- finance-dashboard -->` marker with a ` ```dashboard finance ` block.
+- `finance-formulas`: turns the finance dashboard's Monthly budget and ASK deposits sections into ordinary tables with spreadsheet formulas, inserted right after the ` ```dashboard finance ` block, and adds `-budget -ask` to the block. The formulas read the Data tables by heading (Salary, Pay, Personfradrag and Expenses for the budget; ASK deposits, Accounts and Balances for the ASK room) and give the numbers the dashboard showed; the dashboard's fixed defaults (10 % / 5 % pension until a Salary row sets one) go in a small Budget assumptions table. Column formats (`<!-- burrow:format … -->`, see **Tables**) make the tables show amounts and rates the way the dashboard did (`48.000 kr`, `34,0 %`); Budget inputs mixes dates, amounts and rates in one column, so it has none. It writes one budget row per Expenses row and one ASK row per year it finds; for new ones, add a row and fill the formulas down. A page needs a dashboard block without those flags, Salary and Expenses tables for the budget, and an ASK deposits table for the ASK room; a part is skipped when its headings (Monthly budget, Budget assumptions, Budget inputs, Payslip, Budget expenses, Available to save, ASK room) already exist on the page or a Data heading it reads appears twice. Run `dashboard-block` first on an earlier app pages.
 
 ## Storage layout
 

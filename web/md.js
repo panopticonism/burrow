@@ -33,6 +33,79 @@ export const CALLOUT = /^[ \t]*\[!([A-Za-z][\w-]*)\]([+-]?)(?:[ \t]+(.*?))?[ \t]
 export const WIDE = '<!-- burrow:wide -->' // table stretched to the text column
 export const XWIDE = '<!-- burrow:extra-wide -->' // table using the main area's width, past the column
 
+// Column number formats: <!-- burrow:format B=kr:0 C=%:1 D=num:2 --> on its own line right above a
+// table (above or below a wide marker). Each entry is COLUMN=KIND[:DECIMALS][:pre|:suf]:
+//   num             a number with thousands separators
+//   %               a percentage (0.34 shows as 34 %)
+//   kr, NOK, $, €…  a currency: any 1–8 characters without spaces (not starting with a digit).
+//                   A symbol ($, €, £) goes before the number, a word (kr, NOK, USD) after it;
+//                   :pre or :suf overrides that.
+//   DECIMALS        0–4; left out, as many as the value needs (at most 2; a currency 0 or 2).
+// Columns go by letter (A, B, …, AA). Formats change only what a cell shows, never its value or
+// the file's cells. A line that does not read exactly like this is kept as an ordinary paragraph.
+// On a table block: b.fmt, an array by column index of the entries' values as written ('kr:0').
+const FMT_LINE = /^<!--[ \t]+burrow:format[ \t]+(.*?)[ \t]+-->$/
+const CUR = /^[^\s\d:=<>"'`|\\%+\-.,][^\s:=<>"'`|\\%]{0,7}$/u
+const fmtCol = s => { let n = 0; for (const ch of s) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1 }
+const fmtName = c => { let s = ''; c++; while (c > 0) { const m = (c - 1) % 26; s = String.fromCharCode(65 + m) + s; c = (c - m - 1) / 26 } return s }
+
+/** a format entry's value ('kr:0', '%:1', '$:2:suf') -> {kind: 'num'|'pct'|'cur', cur, pre, dp} or null */
+export function fmtSpec(v) {
+  if (typeof v !== 'string' || !v) return null
+  const [kind, ...rest] = v.split(':')
+  let dp = null, pos = null
+  for (const p of rest) {
+    if (/^[0-4]$/.test(p) && dp == null) dp = +p
+    else if ((p === 'pre' || p === 'suf') && pos == null) pos = p
+    else return null
+  }
+  if (kind === 'num' || kind === '%') return pos ? null : { kind: kind === '%' ? 'pct' : 'num', dp }
+  if (!CUR.test(kind) || ['num', 'auto', 'pre', 'suf'].includes(kind.toLowerCase())) return null
+  return { kind: 'cur', cur: kind, pre: pos ? pos === 'pre' : !/\p{L}/u.test(kind), dp }
+}
+/** a format line -> b.fmt (array by column), or null when it is not one */
+export function parseFormatLine(line) {
+  const m = FMT_LINE.exec(String(line ?? '').trim())
+  if (!m) return null
+  const out = []
+  for (const e of m[1].split(/[ \t]+/)) {
+    const x = /^([A-Z]{1,3})=(.+)$/.exec(e)
+    if (!x || !fmtSpec(x[2])) return null
+    const c = fmtCol(x[1])
+    if (out[c] != null) return null
+    out[c] = x[2]
+  }
+  return normFmt(out)
+}
+/** b.fmt without trailing gaps; null when no column has a format */
+export function normFmt(fmt) {
+  if (!Array.isArray(fmt)) return null
+  const a = Array.from(fmt, v => fmtSpec(v) ? v : null)
+  while (a.length && a.at(-1) == null) a.pop()
+  return a.length ? a : null
+}
+/** b.fmt -> its comment line (columns in order), or '' when there is none */
+export function formatLine(fmt) {
+  const a = normFmt(fmt)
+  return a ? '<!-- burrow:format ' + a.map((v, c) => v == null ? null : fmtName(c) + '=' + v).filter(Boolean).join(' ') + ' -->' : ''
+}
+const metaOf = t => t === WIDE ? { t: 'wide', kind: true } : t === XWIDE ? { t: 'wide', kind: 'extra' } : (t = parseFormatLine(t)) ? { t: 'fmt', fmt: t } : null
+// marker lines (wide, format) from line i down to a table, one blank line allowed after each
+function metaGroup(lines, i) {
+  const items = []
+  for (let k = i; ;) {
+    const m = metaOf(lines[k].trim())
+    if (!m || items.some(x => x.t === m.t)) return null
+    items.push({ ...m, k })
+    const j = lines[k + 1]?.trim() ? k + 1 : k + 2
+    if (j >= lines.length || !lines[j].trim()) return null
+    if (j > k + 1) items.push({ t: 'blank', k: k + 1 })
+    if (tableStart(lines[j].trim(), lines[j + 1]?.trim())) return { s: i, j, items }
+    k = j
+  }
+}
+const metaSig = b => JSON.stringify([b.wide || null, !!(b.wide && b.wideSep), normFmt(b.fmt)])
+
 export function mk(type = 'p', text = '', indent = 0, extra) {
   const b = { id: uid(), type, text, indent }
   if (type === 'todo') b.checked = false
@@ -158,7 +231,7 @@ function seal(b) {
 
 function region(lines, raws, base, out) {
   const stack = []
-  let blank = [], prev = null, i = 0, wide = null
+  let blank = [], prev = null, i = 0, wide = null // wide: the marker lines above a table (metaGroup)
   const empties = n => {
     for (let k = 0; k < n; k++) {
       const e = mk('p', '', base)
@@ -177,10 +250,11 @@ function region(lines, raws, base, out) {
     const blanks = blank.length
     const col = lead(raw), line = dedent(raw, col).trimEnd()
     const next = i + 1 < lines.length ? lines[i + 1].trim() : undefined
-    // <!-- burrow:wide --> / <!-- burrow:extra-wide --> right before a table (one blank line allowed)
-    if (line === WIDE || line === XWIDE) {
-      const j = lines[i + 1]?.trim() ? i + 1 : i + 2
-      if (j < lines.length && lines[j].trim() && tableStart(lines[j].trim(), lines[j + 1]?.trim())) { wide = { sep: j > i + 1, s: i, kind: line === XWIDE ? 'extra' : true }; i = j; continue }
+    // <!-- burrow:wide --> / <!-- burrow:extra-wide --> / <!-- burrow:format … --> right before a table
+    // (in either order, one blank line allowed after each)
+    if (line.startsWith('<!--') && metaOf(line)) {
+      const g = metaGroup(lines, i)
+      if (g) { wide = g; i = g.j; continue }
     }
     if (prev && !blanks && prev.type === 'p' && !prev.text.includes('\n') && /^(=+|-+)$/.test(line)) {
       prev.type = line[0] === '=' ? 'h1' : 'h2'
@@ -273,8 +347,14 @@ function region(lines, raws, base, out) {
       while (i < lines.length && lines[i].trim() && lines[i].includes('|')) { rowRaw.push(raws[i]); rows.push(cells(lines[i++])) }
       for (const r of rows) { r.length = align.length; for (let c = 0; c < r.length; c++) r[c] ??= '' }
       b = mk('table', '', indent, { rows, align })
-      if (wide) { b.wide = wide.kind; if (wide.sep) b.wideSep = true }
-      style = { rowRaw, rowSig: rows.map(r => JSON.stringify(r)), delimRaw: raws[h + 1], alignSig: JSON.stringify(align), wideLines: wide ? raws.slice(wide.s, h) : null, wideKind: wide ? wide.kind : null }
+      let meta = null
+      if (wide) {
+        const w = wide.items.find(x => x.t === 'wide'), f = wide.items.find(x => x.t === 'fmt')
+        if (w) { b.wide = w.kind; if (wide.items[wide.items.indexOf(w) + 1]?.t === 'blank') b.wideSep = true }
+        if (f) b.fmt = f.fmt
+        meta = { lines: raws.slice(wide.s, h), items: wide.items.map(x => ({ ...x, raw: raws[x.k], k: undefined })), sig: metaSig(b) }
+      }
+      style = { rowRaw, rowSig: rows.map(r => JSON.stringify(r)), delimRaw: raws[h + 1], alignSig: JSON.stringify(align), meta }
     } else {
       b = mk('p', line, indent); i++
     }
@@ -424,8 +504,11 @@ function ser(bs, i, end, shift, L, ctx, base) {
     }
     if (same) L.push(...src.lines)
     else L.push(...blockLines(b, pad, num, src && src.type === b.type && src.pad === pad ? src : null))
-    // a paragraph that reads as the wide marker must not turn the next table wide
-    if (b.type === 'p' && i + 1 < end && bs[i + 1].type === 'table' && (L.at(-1) === pad + WIDE || L.at(-1) === pad + XWIDE)) L[L.length - 1] = pad + '\\' + L.at(-1).slice(pad.length)
+    // a paragraph that reads as a table marker (wide, format) must not attach to the next table. One
+    // kept as written before a table that has markers of its own was not attached in the file either.
+    const nx = i + 1 < end ? bs[i + 1] : null
+    if (b.type === 'p' && nx?.type === 'table' && L.at(-1).startsWith(pad) && metaOf(L.at(-1).slice(pad.length)) && (!same || !(nx.wide || normFmt(nx.fmt))))
+      L[L.length - 1] = pad + '\\' + L.at(-1).slice(pad.length)
     prev = b
     i++
   }
@@ -437,6 +520,24 @@ export function escapeLine(l) {
   if (/^\d{1,9}[.)](\s|$)/.test(l)) return l.replace(/^(\d+)/, '$1\\')
   if (/^(#{1,6}(\s|$)|[-*+](\s|$)|>|`{3}|~{3}|(=+|-+)\s*$|\||<\/?(details|summary)\b)/i.test(l) || RX.hr.test(l)) return '\\' + l
   return l
+}
+
+// the marker lines above a table: as written while they mean the same, else the written ones edited
+// (a marker that changed is rewritten in place, a new one added: wide on top, format right above the table)
+function metaLines(b, pad, st) {
+  if (st && st.sig === metaSig(b)) return st.lines
+  const fmt = normFmt(b.fmt), items = (st?.items || []).map(x => ({ ...x }))
+  const drop = t => { const i = items.findIndex(x => x.t === t); if (i >= 0) items.splice(i, items[i + 1]?.t === 'blank' ? 2 : 1) }
+  const w = items.find(x => x.t === 'wide')
+  if (!b.wide) drop('wide')
+  else if (!w) items.unshift({ t: 'wide', raw: pad + (b.wide === 'extra' ? XWIDE : WIDE) }, ...(b.wideSep ? [{ t: 'blank', raw: '' }] : []))
+  else if (w.kind !== b.wide) w.raw = pad + (b.wide === 'extra' ? XWIDE : WIDE)
+  const f = items.find(x => x.t === 'fmt')
+  if (!fmt) drop('fmt')
+  else if (!f) items.push({ t: 'fmt', raw: pad + formatLine(fmt) })
+  else if (JSON.stringify(f.fmt) !== JSON.stringify(fmt)) f.raw = /^[ \t]*/.exec(f.raw)[0] + formatLine(fmt)
+  while (items[0]?.t === 'blank') items.shift()
+  return items.map(x => x.raw)
 }
 
 // lines of a changed block. st: its source (same type and pad), used to keep its style
@@ -494,9 +595,8 @@ function blockLines(b, pad, num, st) {
       }
       const align = cols.map(c => b.align?.[c] || null)
       const a = st && st.alignSig === JSON.stringify(align) ? st.delimRaw : pad + '| ' + align.map(x => ({ left: ':---', center: ':---:', right: '---:' })[x] || '---').join(' | ') + ' |'
-      const wide = !b.wide ? [] : st?.wideLines && !!st.wideLines.length && st.wideKind === b.wide && (st.wideLines.length > 1) === !!b.wideSep ? st.wideLines : [pad + (b.wide === 'extra' ? XWIDE : WIDE), ...(b.wideSep ? [''] : [])]
       const head = row(rows[0])
-      return [...wide, head, a, ...rows.slice(1).map(row)]
+      return [...metaLines(b, pad, st?.meta), head, a, ...rows.slice(1).map(row)]
     }
   }
   // p and list items: one line per text line, blank lines dropped

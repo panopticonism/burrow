@@ -10,7 +10,9 @@
 //
 // Numbers in cells are read the way people write them here: "12.000 kr", "12.345,50", "9,2 %",
 // "1 234,5", "1234.5", "-5", "−5", "$3", "€4", "10 NOK". A percent reads as a fraction (9,2 % is
-// 0.092). Blank cells are 0 in arithmetic and skipped by AVERAGE and COUNT.
+// 0.092). Blank cells are 0 in arithmetic and skipped by AVERAGE and COUNT. Dates written as text
+// (2025-06, 2025-06-15) count as dates in arithmetic, in criteria ("<="&TODAY()) and in lookups
+// (XLOOKUP, MATCH, LOOKUP, MAXIFS, MINIFS); MAXIFS and MINIFS return the winning cell as written.
 //
 // Results are shown in the format of the first number the formula reads that has a unit (kr,
 // $, %, …), else of the first number: its unit and its thousands and decimal separators. Decimals:
@@ -23,7 +25,7 @@
 // reads no formatted number uses the page's style: Norwegian (12.000,5) when most numbers on the
 // page are written that way.
 
-import { parse, serialize, inlineToText } from './md.js'
+import { parse, serialize, inlineToText, fmtSpec } from './md.js'
 
 export const isFormula = s => typeof s === 'string' && s[0] === '='
 
@@ -131,6 +133,55 @@ export function formatNumber(n, f, page = PLAIN) {
   const sgn = neg && /[1-9]/.test(body) ? (f?.minus || '-') : ''
   if (f?.pct) return sgn + (f.pre || '') + body + (f.suf || page.pct)
   return sgn + (f?.pre || '') + body + (f?.suf || '')
+}
+
+// Column formats (<!-- burrow:format … --> above a table, see md.js) change what a column's cells
+// show, like a number format in Excel: every number in the column, a literal or a formula result,
+// is shown in the format, with the page's separators (pageStyle) and the format's decimals. A
+// literal written with its own unit shows in the column's (a "$5" cell in a kr column shows 5 kr;
+// "34 %" is 0.34, and 0.34 in a % column shows 34 %). Text, dates, errors and the header row are
+// shown as usual. Only the display changes: values, the file and evalMarkdown's output do not.
+
+// |x| rounded to dp decimals, as a string. Halves round up, like Math.round and the finance
+// dashboard (-400.5 shows as -400); binary noise is ignored (2.675 is 2.68).
+function fixed(x, dp) {
+  const p = 10 ** dp, v = Math.round(Number((x * p).toPrecision(15)))
+  return (Math.abs(v) / p).toFixed(dp)
+}
+
+/** n in a column format (fmtSpec(...) or its text) on a page with style `page` */
+export function formatAs(n, spec, page = PLAIN) {
+  if (typeof spec === 'string') spec = fmtSpec(spec)
+  if (!spec) return formatNumber(n, null, page)
+  const dec = page.dec || '.', thou = page.thou || (dec === ',' ? '.' : ',')
+  const x = spec.kind === 'pct' ? n * 100 : n
+  let dp = spec.dp
+  if (dp == null) {
+    const s = fixed(x, 2), nat = s.endsWith('00') ? 0 : s.endsWith('0') ? 1 : 2
+    dp = spec.kind === 'cur' && nat ? 2 : nat
+  }
+  let [int, frac] = fixed(x, dp).split('.')
+  // a percentage has no thousands separators (as in Excel's 0.0 %)
+  if (int.length > 3 && spec.kind !== 'pct') int = int.replace(/\B(?=(\d{3})+$)/g, thou)
+  const body = int + (frac ? dec + frac : '')
+  const sgn = x < 0 && /[1-9]/.test(body) ? '-' : '' // never -0
+  if (spec.kind === 'pct') return sgn + body + (page.pct || '%')
+  if (spec.kind === 'num') return sgn + body
+  const word = /\p{L}/u.test(spec.cur)
+  return spec.pre ? sgn + spec.cur + (word ? ' ' : '') + body : sgn + body + ' ' + spec.cur
+}
+
+/**
+ * What a table cell shows under its column's format: the formatted number, or null when the
+ * format does not apply (no format, text, a date, an error). raw: the cell's markdown; res: its
+ * formula result (evaluate().get), for a formula cell.
+ */
+export function formatCell(raw, res, spec, page = PLAIN) {
+  if (typeof spec === 'string') spec = fmtSpec(spec)
+  if (!spec || raw == null) return null
+  if (isFormula(raw)) return res && !res.err && res.v?.k === 'n' && !res.v.f?.date ? formatAs(res.v.n, spec, page) : null
+  const x = numInfo(inlineToText(raw).trim())
+  return x ? formatAs(x.n, spec, page) : null
 }
 
 // ------------------------------------------------------------------ values
@@ -419,7 +470,11 @@ export function evaluate(tables, opts = {}) {
       case 'bool': return B(n.v)
       case 'err': return ERR(n.v, n.v === '#REF!' ? 'A referenced cell was deleted' : `${n.v} in the formula`)
       case 'none': return BLANK
-      case 'name': fail('#NAME?', `Unknown name “${n.v}”`)
+      case 'name': {
+        const k = n.v.toLowerCase()
+        if (ctx.vars?.has(k)) return ctx.vars.get(k)
+        fail('#NAME?', `Unknown name “${n.v}”`)
+      }
       case 'ref': {
         const tok = n.tok
         if (tok.b || tok.cols) return rangeOf(tok, ctx)
@@ -538,7 +593,16 @@ export function evaluate(tables, opts = {}) {
     const r = mode === 'up' ? Math.ceil(v) : mode === 'down' ? Math.floor(v) : Math.round(v)
     return Math.sign(x) * r / p
   }
+  // a date written as text ("2025-06") as its serial number, for comparing with dates
+  const dateNum = v => v.k === 'n' ? v.n : v.k === 's' ? dateText(v.s) : null
   function crit(cv) {
+    // a date criterion ("<="&TODAY(), "2025-01", a date value) compares dates, also ones written as text
+    const dop = cv.k === 's' ? /^(<>|<=|>=|=|<|>)?\s*(\d{4}-\d{2}(?:-\d{2})?)\s*$/.exec(cv.s) : null
+    const dx = dop ? dateText(dop[2]) : cv.k === 'n' && cv.f?.date ? cv.n : null
+    if (dx != null) {
+      const op = dop?.[1] || '='
+      return v => { const d = dateNum(v); if (d == null) return op === '<>'; const e = d - dx; return op === '=' ? e === 0 : op === '<>' ? e !== 0 : op === '<' ? e < 0 : op === '>' ? e > 0 : op === '<=' ? e <= 0 : e >= 0 }
+    }
     if (cv.k === 'n' || cv.k === 'b') return v => cmp(v, cv) === 0
     if (cv.k === '0') return v => v.k === '0'
     const m = /^(<>|<=|>=|=|<|>)?(.*)$/s.exec(cv.s), op = m[1] || '=', rhs = m[2]
@@ -575,6 +639,81 @@ export function evaluate(tables, opts = {}) {
     if (!n) fail('#DIV/0!', 'No cells match, so there is nothing to average')
     return N(sum / n, f)
   }
+  // SUMIFS, COUNTIFS, AVERAGEIFS, MAXIFS, MINIFS: (value range,) then range/criterion pairs
+  function multiIfs(name, args, ctx) {
+    const lead = name === 'COUNTIFS' ? 0 : 1
+    if (args.length < lead + 2 || (args.length - lead) % 2) fail('#ERROR!', `${name} takes ${lead ? 'a range, then ' : ''}pairs of a range and a criterion`)
+    const cells = a => { const r = ev(a, ctx); return r.k === 'r' ? r.v : [r] }
+    const vals = lead ? cells(args[0]) : null
+    const tests = []
+    for (let i = lead; i < args.length; i += 2) {
+      const cs = cells(args[i])
+      if (vals && cs.length !== vals.length || tests.length && cs.length !== tests[0][0].length) fail('#VALUE!', `The ranges in ${name} must be the same size`)
+      tests.push([cs, crit(one(args[i + 1], ctx))])
+    }
+    const hit = i => tests.every(([cs, t]) => cs[i].k !== 'e' && t(cs[i]))
+    const n0 = tests[0][0].length
+    if (name === 'COUNTIFS') { let n = 0; for (let i = 0; i < n0; i++) if (hit(i)) n++; return N(n, INT) }
+    let n = 0, sum = 0, best = null, bestN = 0
+    const fs = []
+    for (let i = 0; i < n0; i++) {
+      if (!hit(i)) continue
+      const w = vals[i]
+      if (w.k === 'e') throw new FxError(w.e, w.why)
+      if (name === 'MAXIFS' || name === 'MINIFS') {
+        // numbers, and dates written as text (the result is that cell's value, so "2025-06" stays text)
+        const x = w.k === 'n' ? w.n : w.k === 's' ? dateText(w.s) : null
+        if (x == null) continue
+        if (!best || (name === 'MAXIFS' ? x > bestN : x < bestN)) { best = w; bestN = x }
+        continue
+      }
+      if (w.k !== 'n') continue
+      n++; sum += w.n
+      fs.push(w.f)
+    }
+    if (name === 'MAXIFS' || name === 'MINIFS') return best || N(0)
+    if (name === 'SUMIFS') return N(sum, pick(...fs))
+    if (!n) fail('#DIV/0!', 'No cells match, so there is nothing to average')
+    return N(sum / n, pick(...fs))
+  }
+  // lookups compare dates written as text as dates, and text case-insensitively
+  const lkey = v => v.k === 's' && dateText(v.s) != null ? N(dateText(v.s)) : v
+  const wild = s => new RegExp('^' + s.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/~?[*?]/g, t => t === '*' ? '.*' : t === '?' ? '.' : '\\' + t[1]) + '$', 'is')
+  function lookupIndex(x, list, mode, last) {
+    // mode 0 exact, -1 exact or next smaller, 1 exact or next larger, 2 wildcard; last: search from the end
+    const key = lkey(x), re = mode === 2 && x.k === 's' ? wild(x.s) : null
+    let at = -1, near = -1, nearV = null
+    const order = list.map((_, i) => i)
+    if (last) order.reverse()
+    for (const i of order) {
+      const v = list[i]
+      if (v.k === '0' || v.k === 'e') continue
+      if (re ? v.k === 's' && re.test(v.s) : cmp(lkey(v), key) === 0) { at = i; break }
+      if (mode === -1 || mode === 1) {
+        const k = lkey(v), d = cmp(k, key)
+        if ((k.k === 'n') !== (key.k === 'n') || (mode === -1 ? d > 0 : d < 0)) continue
+        if (near < 0 || (mode === -1 ? cmp(k, nearV) > 0 : cmp(k, nearV) < 0)) { near = i; nearV = k }
+      }
+    }
+    return at >= 0 ? at : near
+  }
+  // MATCH and LOOKUP on sorted data: the last value that is <= x (type 1) or >= x (type -1)
+  function sortedIndex(x, list, type) {
+    const key = lkey(x)
+    let at = -1
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i]
+      if (v.k === '0' || v.k === 'e') continue
+      const k = lkey(v)
+      if ((k.k === 'n') !== (key.k === 'n')) continue
+      const d = cmp(k, key)
+      if (type === 1 ? d <= 0 : d >= 0) at = i
+      else if (type === 1) break
+    }
+    return at
+  }
+  const rangeArg = (a, ctx) => { const r = ev(a, ctx); return r.k === 'r' ? r : { k: 'r', v: [scalar(r)], w: 1, h: 1 } }
+  const intArg = (a, ctx) => Math.trunc(toNum(one(a, ctx)).n)
   function datePart(name, args, ctx) {
     arity(name, args, 1)
     const v = one(args[0], ctx)
@@ -649,6 +788,84 @@ export function evaluate(tables, opts = {}) {
       case 'LOWER': arity(name, args, 1); return S(text(one(args[0], ctx)).toLowerCase())
       case 'TODAY': arity(name, args, 0); return N(serial(today.getFullYear(), today.getMonth() + 1, today.getDate()), { date: true })
       case 'YEAR': case 'MONTH': case 'DAY': return datePart(name, args, ctx)
+      case 'INT': { arity(name, args, 1); const x = toNum(one(args[0], ctx)); return N(Math.floor(x.n), x.f) }
+      case 'ISNUMBER': {
+        arity(name, args, 1)
+        try { return B(one(args[0], ctx).k === 'n') } catch (e) { if (!(e instanceof FxError)) throw e; return B(false) }
+      }
+      case 'SEARCH': case 'FIND': {
+        // position (from 1) of the first text in the second; SEARCH ignores case and takes * and ? wildcards
+        arity(name, args, 2, 3)
+        const f = text(one(args[0], ctx)), w = text(one(args[1], ctx)), from = args[2] ? intArg(args[2], ctx) : 1
+        if (from < 1 || from > w.length + 1) fail('#VALUE!', `${name}: the start is outside the text`)
+        let i
+        if (name === 'FIND') i = w.indexOf(f, from - 1)
+        else if (/[*?]/.test(f)) { const m = new RegExp(wild(f).source.slice(1, -1), 'is').exec(w.slice(from - 1)); i = m ? m.index + from - 1 : -1 }
+        else i = w.toLowerCase().indexOf(f.toLowerCase(), from - 1)
+        if (i < 0) fail('#VALUE!', `“${f}” is not in “${w}”`)
+        return N(i + 1, INT)
+      }
+      case 'DATE': {
+        arity(name, args, 3)
+        const [y, m, d] = args.map(a => intArg(a, ctx))
+        const n = (Date.UTC(y, m - 1, d) - EPOCH) / 864e5
+        if (!Number.isFinite(n) || n < 0) fail('#NUM!', 'Not a valid date')
+        return N(n, { date: true })
+      }
+      case 'EDATE': {
+        arity(name, args, 2)
+        const v = one(args[0], ctx), d = v.k === 's' ? dateText(v.s) : v.k === 'n' ? v.n : null
+        if (d == null) fail('#VALUE!', 'EDATE needs a date like 2026-03-15')
+        const [y, m, day] = fromSerial(d), k = intArg(args[1], ctx)
+        const last = new Date(Date.UTC(y, m - 1 + k + 1, 0)).getUTCDate()
+        return N((Date.UTC(y, m - 1 + k, Math.min(day, last)) - EPOCH) / 864e5, { date: true })
+      }
+      case 'ROWS': case 'COLUMNS': { arity(name, args, 1); const r = rangeArg(args[0], ctx); return N(name === 'ROWS' ? r.h : r.w, INT) }
+      case 'INDEX': {
+        arity(name, args, 2, 3)
+        const r = rangeArg(args[0], ctx)
+        let row = intArg(args[1], ctx), col = args[2] && args[2].t !== 'none' ? intArg(args[2], ctx) : 1
+        if (r.h === 1 && !args[2]) { col = row; row = 1 } // one row: the index is the column
+        if (row < 1 || col < 1 || row > r.h || col > r.w) fail('#REF!', 'INDEX: the position is outside the range')
+        return r.v[(row - 1) * r.w + col - 1]
+      }
+      case 'MATCH': {
+        arity(name, args, 2, 3)
+        const x = one(args[0], ctx), list = rangeArg(args[1], ctx).v, type = args[2] ? intArg(args[2], ctx) : 1
+        const i = type === 0 ? lookupIndex(x, list, x.k === 's' && /[*?]/.test(x.s) ? 2 : 0, false) : sortedIndex(x, list, type > 0 ? 1 : -1)
+        if (i < 0) fail('#N/A', 'MATCH found no match')
+        return N(i + 1, INT)
+      }
+      case 'LOOKUP': {
+        arity(name, args, 2, 3)
+        const x = one(args[0], ctx), keys = rangeArg(args[1], ctx).v, res = args[2] ? rangeArg(args[2], ctx).v : keys
+        const i = sortedIndex(x, keys, 1)
+        if (i < 0 || i >= res.length) fail('#N/A', 'LOOKUP found no value that small')
+        return res[i]
+      }
+      case 'XLOOKUP': {
+        arity(name, args, 3, 6)
+        const x = one(args[0], ctx), keys = rangeArg(args[1], ctx).v, res = rangeArg(args[2], ctx).v
+        if (keys.length !== res.length) fail('#VALUE!', 'XLOOKUP: the lookup and return ranges must be the same size')
+        const opt = (k, d) => args[k] && args[k].t !== 'none' ? intArg(args[k], ctx) : d
+        const i = lookupIndex(x, keys, opt(4, 0), opt(5, 1) < 0)
+        if (i >= 0) return res[i]
+        if (args[3] && args[3].t !== 'none') return ev(args[3], ctx)
+        fail('#N/A', 'XLOOKUP found no match')
+      }
+      case 'SUMIFS': case 'COUNTIFS': case 'AVERAGEIFS': case 'MAXIFS': case 'MINIFS': return multiIfs(name, args, ctx)
+      case 'LET': {
+        // LET(name, value, [name, value, …], calculation)
+        if (args.length < 3 || args.length % 2 === 0) fail('#ERROR!', 'LET takes pairs of a name and a value, then a calculation')
+        const vars = new Map(ctx.vars || [])
+        const inner = { ...ctx, vars }
+        for (let i = 0; i < args.length - 1; i += 2) {
+          const a = args[i]
+          if (a.t !== 'name') fail('#ERROR!', 'LET needs a name (like x) before each value')
+          vars.set(a.v.toLowerCase(), ev(args[i + 1], inner))
+        }
+        return ev(args[args.length - 1], inner)
+      }
     }
     fail('#NAME?', `Unknown function ${name}`)
   }
@@ -663,8 +880,9 @@ export function evaluate(tables, opts = {}) {
   return { get: result, page }
 }
 
-export const FUNCTIONS = ['ABS', 'AND', 'AVERAGE', 'AVERAGEIF', 'CONCAT', 'COUNT', 'COUNTA', 'COUNTIF', 'DAY', 'IF', 'IFERROR', 'LEN', 'LOWER',
-  'MAX', 'MIN', 'MONTH', 'NOT', 'OR', 'ROUND', 'ROUNDDOWN', 'ROUNDUP', 'SUM', 'SUMIF', 'TODAY', 'UPPER', 'YEAR']
+export const FUNCTIONS = ['ABS', 'AND', 'AVERAGE', 'AVERAGEIF', 'AVERAGEIFS', 'COLUMNS', 'CONCAT', 'COUNT', 'COUNTA', 'COUNTIF', 'COUNTIFS', 'DATE',
+  'DAY', 'EDATE', 'FIND', 'IF', 'IFERROR', 'INDEX', 'INT', 'ISNUMBER', 'LEN', 'LET', 'LOOKUP', 'LOWER', 'MATCH', 'MAX', 'MAXIFS', 'MIN', 'MINIFS',
+  'MONTH', 'NOT', 'OR', 'ROUND', 'ROUNDDOWN', 'ROUNDUP', 'ROWS', 'SEARCH', 'SUM', 'SUMIF', 'SUMIFS', 'TODAY', 'UPPER', 'XLOOKUP', 'YEAR']
 
 // ------------------------------------------------------------------ rewriting
 

@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, runsToInline, sanitizeHref, escapeInline, mk,
-  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmInner, fmWithInner, wikilinkMd, embedInfo } from '../web/md.js'
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmInner, fmWithInner, wikilinkMd, embedInfo, fmtSpec, parseFormatLine, formatLine } from '../web/md.js'
 
 const strip = bs => bs.map(({ id, src, ...b }) => b)
 // the blocks as if every one had been edited (no source to keep)
@@ -522,6 +522,87 @@ test('wide tables: a stray marker stays a paragraph', () => {
   assert.equal(parse(s)[1].wide, undefined)
   assert.equal(inlineToText(parse(s)[0].text), '<!-- burrow:wide -->')
   stable(s)
+})
+
+// ------------------------------------------------------ column formats
+
+test('column formats: the comment above a table', () => {
+  const md = 'intro\n\n<!-- burrow:format B=kr:0 C=%:1 E=num:2 -->\n| a | b | c | d | e |\n| --- | --- | --- | --- | --- |\n| x | 1 | 0,5 | y | 3 |\n\nafter\n'
+  stable(md)
+  const t = parse(md).find(b => b.type === 'table')
+  assert.deepEqual(t.fmt, [null, 'kr:0', '%:1', null, 'num:2'])
+  assert.deepEqual(shape(md).map(x => x[0]), ['p', 'table', 'p'])
+  // with a wide marker, in either order, with or without blank lines between
+  for (const m of ['<!-- burrow:wide -->\n<!-- burrow:format A=$ -->\n', '<!-- burrow:format A=$ -->\n<!-- burrow:extra-wide -->\n',
+    '<!-- burrow:wide -->\n\n<!-- burrow:format A=$ -->\n\n', '<!-- burrow:format A=$ -->\n\n<!-- burrow:wide -->\n', '  <!-- burrow:format A=$ -->\n']) {
+    const s = m + '| a |\n| --- |\n| 5 |\n'
+    stable(s)
+    const bs = parse(s)
+    assert.equal(bs.length, 1, s)
+    assert.deepEqual(bs[0].fmt, ['$'], s)
+    assert.equal(!!bs[0].wide, s.includes('wide'), s)
+  }
+  // inside a list item
+  stable('- list\n\n  <!-- burrow:format A=num -->\n  | x |\n  | --- |\n')
+  assert.deepEqual(parse('- list\n\n  <!-- burrow:format A=num -->\n  | x |\n  | --- |\n')[1].fmt, ['num'])
+})
+
+test('column formats: entries and kinds', () => {
+  assert.deepEqual(fmtSpec('kr'), { kind: 'cur', cur: 'kr', pre: false, dp: null })
+  assert.deepEqual(fmtSpec('$:2'), { kind: 'cur', cur: '$', pre: true, dp: 2 })
+  assert.deepEqual(fmtSpec('€:suf:1'), { kind: 'cur', cur: '€', pre: false, dp: 1 })
+  assert.deepEqual(fmtSpec('NOK:0:pre'), { kind: 'cur', cur: 'NOK', pre: true, dp: 0 })
+  assert.deepEqual(fmtSpec('%:1'), { kind: 'pct', dp: 1 })
+  assert.deepEqual(fmtSpec('num'), { kind: 'num', dp: null })
+  assert.equal(fmtSpec('kr.').cur, 'kr.')
+  for (const v of ['', 'kr:5', 'kr:0:0', '%:pre', 'num:suf', '1kr', 'a b', 'toolongcur', 'auto', 'kr:x', 'kr:', '-kr', '50%', ':2']) assert.equal(fmtSpec(v), null, v)
+  assert.deepEqual(parseFormatLine('<!-- burrow:format  AA=kr   B=% -->'), [null, '%', ...Array(24).fill(null), 'kr'])
+  for (const l of ['<!-- burrow:format -->', '<!-- burrow:format B=kr B=% -->', '<!-- burrow:format b=kr -->', '<!-- burrow:format B=kr:9 -->',
+    '<!-- burrow:format B -->', '<!--burrow:format B=kr-->', '<!-- burrow:formats B=kr -->', '<!-- burrow:format B=kr --> x']) assert.equal(parseFormatLine(l), null, l)
+  assert.equal(formatLine([null, 'kr:0', null, '%:1']), '<!-- burrow:format B=kr:0 D=%:1 -->')
+  assert.equal(formatLine([null, null]), '')
+})
+
+test('column formats: unknown or garbled comments stay paragraphs, byte for byte', () => {
+  for (const md of ['<!-- burrow:format B=kr:9 -->\n| a | b |\n| --- | --- |\n', '<!-- burrow:format -->\n| a |\n| --- |\n',
+    '<!-- burrow:format B=kr B=% -->\n| a | b |\n| --- | --- |\n', '<!-- burrow:format B=kr -->\n', '<!-- burrow:format B=kr -->\n\ntext\n',
+    '<!-- burrow:format B=kr -->\n\n\n| a |\n| --- |\n', '<!-- burrow:colour B=red -->\n| a |\n| --- |\n',
+    '<!-- burrow:format B=kr -->\n<!-- burrow:format C=% -->\n| a | b | c |\n| --- | --- | --- |\n',
+    '<!-- burrow:wide -->\n<!-- burrow:wide -->\n| a |\n| --- |\n', '<!-- burrow:format A=kr -->\n<!-- burrow:format A=kr -->\n<!-- burrow:wide -->\n| a |\n| --- |\n']) {
+    stable(md)
+    assert.notEqual(parse(md)[0].type, 'table', md)
+  }
+  // the second of two format lines is the table's
+  assert.deepEqual(parse('<!-- burrow:format B=kr -->\n<!-- burrow:format C=% -->\n| a | b | c |\n| --- | --- | --- |\n').at(-1).fmt, [null, null, '%'])
+  // a paragraph that reads as a format comment, before a table, is escaped so it doesn't attach
+  const s = serialize([mk('p', '<!-- burrow:format A=kr -->'), mk('table', '', 0, { rows: [['a']], align: [null] })])
+  assert.equal(s, '\\<!-- burrow:format A=kr -->\n\n| a |\n| --- |\n')
+  assert.equal(parse(s)[1].fmt, undefined)
+  stable(s)
+})
+
+test('column formats: changing them rewrites only the comment', () => {
+  const md = '<!-- burrow:wide -->\n\n<!--  burrow:format   C=%:1  B=kr -->\n|a|b|c|\n|-|-|-|\n|x|1|2|\n'
+  stable(md)
+  const t = parse(md)[0]
+  // same formats written differently, e.g. a trailing gap after a column op: kept as written
+  assert.equal(serialize([{ ...t, fmt: [null, 'kr', '%:1', null] }]), md)
+  // one changed: the comment is rewritten where it was, the wide marker and rows stay
+  assert.equal(serialize([{ ...t, fmt: [null, 'kr:0', '%:1'] }]), '<!-- burrow:wide -->\n\n<!-- burrow:format B=kr:0 C=%:1 -->\n|a|b|c|\n|-|-|-|\n|x|1|2|\n')
+  // all gone: the comment goes; wide off: the marker and its blank line go
+  assert.equal(serialize([{ ...t, fmt: [] }]), '<!-- burrow:wide -->\n\n|a|b|c|\n|-|-|-|\n|x|1|2|\n')
+  assert.equal(serialize([{ ...t, wide: undefined, wideSep: undefined }]), '<!--  burrow:format   C=%:1  B=kr -->\n|a|b|c|\n|-|-|-|\n|x|1|2|\n')
+  assert.equal(serialize([{ ...t, wide: 'extra' }]), '<!-- burrow:extra-wide -->\n\n<!--  burrow:format   C=%:1  B=kr -->\n|a|b|c|\n|-|-|-|\n|x|1|2|\n')
+  // added to a plain table: right above it; a new table gets wide on top, format below
+  const p = parse('|a|\n|-|\n')[0]
+  assert.equal(serialize([{ ...p, fmt: ['num:2'] }]), '<!-- burrow:format A=num:2 -->\n|a|\n|-|\n')
+  assert.equal(serialize([mk('table', '', 0, { rows: [['a']], align: [null], wide: true, fmt: ['%'] })]), '<!-- burrow:wide -->\n<!-- burrow:format A=% -->\n| a |\n| --- |\n')
+  // a format line added under a wide marker that had a blank line after it
+  const w = parse('<!-- burrow:wide -->\n\n|a|\n|-|\n')[0]
+  const s = serialize([{ ...w, fmt: ['kr'] }])
+  assert.equal(s, '<!-- burrow:wide -->\n\n<!-- burrow:format A=kr -->\n|a|\n|-|\n')
+  stable(s)
+  assert.deepEqual([parse(s)[0].wide, parse(s)[0].fmt], [true, ['kr']])
 })
 
 // ------------------------------------------------------ relative links

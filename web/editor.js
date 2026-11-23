@@ -4,12 +4,12 @@
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
-  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd, mathAt, mathSplit } from './md.js'
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
 import { loadKatex, katexReady, mathHtml } from './math.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachLinks } from './links.js'
-import { loadDashboard, DASHBOARDS } from './dashboards.js'
-import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, adjustPage, shiftFormula, evalMarkdown, FUNCTIONS } from './formulas.js'
+import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
+import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, adjustPage, shiftFormula, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
@@ -127,6 +127,8 @@ function fmtDate(v) {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', ...(v.length > 10 ? { hour: '2-digit', minute: '2-digit' } : {}) })
 }
 const CHEV = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>'
+const CHEVRON = '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>'
+const CHECK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>'
 const WIDE_ICON = {
   on: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4v12M17.5 4v12M5.5 10h9M8 7.5L5.5 10 8 12.5M12 7.5l2.5 2.5-2.5 2.5"/></svg>',
   off: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4v12M2.5 10h4.5M5 7.5L7.5 10 5 12.5M17.5 10H13M15 7.5L12.5 10l2.5 2.5"/></svg>',
@@ -220,6 +222,7 @@ const cloneBlocks = bs => bs.map(b => {
   const c = { ...b }
   if (b.rows) c.rows = b.rows.map(r => [...r])
   if (b.align) c.align = [...b.align]
+  if (b.fmt) c.fmt = [...b.fmt]
   return c
 })
 function reveal(el) {
@@ -420,6 +423,7 @@ export class Editor {
     this.dropFresh()
     this.kmenu?.()
     this.lmenu?.close(false)
+    this.fmenu?.close()
     this.clearHistory()
     this.render()
   }
@@ -475,6 +479,7 @@ export class Editor {
     this.slash?.destroy()
     this.links?.destroy?.()
     this.kmenu?.()
+    this.fmenu?.close()
     document.removeEventListener('selectionchange', this.onsel)
     document.removeEventListener('pointerdown', this.ondashptr, true)
     this.mathPopClose()
@@ -1183,7 +1188,7 @@ export class Editor {
   }
 
   // ------------------------------------------------------------- helpers
-  changed() { this.commit(); this.onChange(); if (this.fxR || this.fxCell) this.fxLive(); if (this.syncDashClass()) this.redrawDashboards() }
+  changed() { this.commit(); this.onChange(); if (this.fxR || this.fxCell || this.fxFmt) this.fxLive(); if (this.syncDashClass()) this.redrawDashboards() }
   // Pages with a ```dashboard block style their data tables like the dashboard's (grouping by colour).
   syncDashClass() {
     const has = this.blocks.some(b => b.type === 'code' && b.lang === 'dashboard')
@@ -1891,7 +1896,7 @@ export class Editor {
 
   // ```dashboard <name>: a registered calculator computes tables from this page's markdown.
   drawDashboard(b, el) {
-    const id = String(b.arg || '').trim().split(/\s+/)[0] || ''
+    const { id, skip } = dashboardArgs(b.arg)
     const tok = (this.dashTok = (this.dashTok || 0) + 1)
     if (!el.firstChild) el.innerHTML = '<p class="bw-dash-msg">Calculating…</p>'
     loadDashboard(id).then(d => {
@@ -1903,7 +1908,7 @@ export class Editor {
       }
       let body
       // formulas in the Data tables count as the values they show
-      try { const now = new Date(); body = dashboardHtml(d.compute(evalMarkdown(this.markdown(), now), now)) }
+      try { const now = new Date(); body = dashboardHtml(d.compute(evalMarkdown(this.markdown(), now), now, { skip })) }
       catch (e) { body = `<p class="bw-dash-msg bw-dash-err"><b>Dashboard error:</b> ${escapeHtml(`${e.name}: ${e.message}`)}</p>` }
       el.innerHTML = `<div class="bw-dash-cap">${escapeHtml(d.title)} · calculated from this page</div>${body}`
     }, () => { el.innerHTML = '<p class="bw-dash-msg bw-dash-err">Could not load this dashboard.</p>' })
@@ -1921,6 +1926,7 @@ export class Editor {
   renderTable(w, b) {
     const ncol = Math.max(1, b.align?.length || 0, ...b.rows.map(r => r.length))
     b.align = Array.from({ length: ncol }, (_, c) => b.align?.[c] || null)
+    const fmt = b.fmt?.some(fmtSpec)
     const wrap = h('div', 'bw-table-wrap'), t = h('table')
     b.rows.forEach((r, ri) => {
       const tr = h('tr')
@@ -1931,7 +1937,7 @@ export class Editor {
         td.dataset.c = c
         if (b.align[c]) td.style.textAlign = b.align[c]
         if (isFormula(r[c])) this.fxShow(td, b)
-        else { td.innerHTML = inlineToHtml(r[c]); capEmbed(td) }
+        else if (!(fmt && ri && this.nfShow(td, b))) { td.innerHTML = inlineToHtml(r[c]); capEmbed(td) }
         if (!this.ro) td.contentEditable = 'true'
         tr.append(td)
       }
@@ -1954,6 +1960,16 @@ export class Editor {
         btn.dataset.act = act
         ctl.append(btn)
       }
+      // number format of the caret's column (Auto, Number, Currency, Percent; decimals)
+      const fb = h('button', 'bw-tbtn bw-tbtn-fmt')
+      fb.type = 'button'
+      fb.tabIndex = -1
+      fb.dataset.act = 'fmt'
+      fb.title = 'Number format of this column'
+      fb.setAttribute('aria-haspopup', 'menu')
+      fb.setAttribute('aria-expanded', String(this.fmenu?.id === b.id))
+      fb.innerHTML = '<span>Format</span>' + CHEVRON
+      ctl.append(fb)
       const wb = h('button', 'bw-tbtn bw-tbtn-wide')
       wb.type = 'button'
       wb.tabIndex = -1
@@ -1974,6 +1990,9 @@ export class Editor {
   fxCalc() {
     this.fxT = pageTables(this.blocks)
     this.fxR = hasFormulas(this.fxT) ? evaluate(this.fxT, { today: new Date() }) : null
+    // column formats need the page's number style too
+    this.fxFmt = this.blocks.some(b => b.type === 'table' && b.fmt?.some(fmtSpec))
+    this.fxPage = this.fxR?.page || (this.fxFmt ? pageStyle(this.fxT) : undefined)
   }
   fxRes(b, r, c) {
     const ti = this.fxR ? this.fxT.findIndex(t => t.id === b.id) : -1
@@ -1986,14 +2005,46 @@ export class Editor {
     td.classList.remove('bw-fx-edit')
     td.classList.toggle('bw-fx-err', !!res?.err)
     td.classList.toggle('bw-fx-num', !!res?.numeric && !b.align?.[c])
-    const text = res ? res.text : ''
+    const text = (r && b.fmt ? formatCell(b.rows[r][c], res, b.fmt[c], this.fxPage) : null) ?? (res ? res.text : '')
     if (td.textContent !== text || td.firstElementChild) td.textContent = text
     td.title = res?.err ? res.why || res.err : b.rows[r][c]
+  }
+  // A number in a column with a format (b.fmt, <!-- burrow:format … -->) shows formatted; with the
+  // caret in it, as written. Bold or italic around the number stays.
+  nfShow(td, b) {
+    const r = +td.dataset.r, c = +td.dataset.c, raw = b.rows[r]?.[c]
+    const text = r && !isFormula(raw) ? formatCell(raw, null, b.fmt?.[c], this.fxPage) : null
+    if (text == null) { if (td.classList.contains('bw-nf')) { td.classList.remove('bw-nf', 'bw-fx-num'); td.removeAttribute('title'); td.innerHTML = inlineToHtml(raw ?? ''); capEmbed(td) } return false }
+    const w = /^(\*\*\*|\*\*|\*|___|__|_|~~|==)(\S(?:.*\S)?)\1$/.exec(String(raw).trim())
+    const html = w && numInfo(w[2]) ? inlineToHtml(w[1] + 'BWNF' + w[1]) : ''
+    td.innerHTML = html.includes('BWNF') ? html.replace('BWNF', escapeHtml(text)) : escapeHtml(text)
+    td.classList.add('bw-nf')
+    td.classList.toggle('bw-fx-num', !b.align?.[c])
+    if (text !== inlineToText(raw).trim()) td.title = raw; else td.removeAttribute('title')
+    return true
+  }
+  // the caret entered a cell of a formatted column: show what is written
+  nfEdit(td, b) {
+    this.nfCell = td
+    if (!td.classList.contains('bw-nf')) return
+    td.classList.remove('bw-nf', 'bw-fx-num')
+    td.removeAttribute('title')
+    td.innerHTML = inlineToHtml(b.rows[+td.dataset.r][+td.dataset.c])
+    capEmbed(td)
+    this.hydrateMath(td)
+    setCaret(td, plainLen(td))
+  }
+  nfLeave() {
+    const td = this.nfCell
+    this.nfCell = null
+    if (!td?.isConnected || td.classList.contains('bw-fx')) return
+    const b = this.get(td.closest('.bw-b')?.dataset.id)
+    if (b?.type === 'table') this.nfShow(td, b)
   }
   // the cell's markdown from its DOM. A formula is kept as typed (no markdown escapes); a typed \= is a literal =.
   cellText(td) {
     const b = this.get(td.closest('.bw-b').dataset.id), r = +td.dataset.r, c = +td.dataset.c
-    if (td.classList.contains('bw-fx') && !td.classList.contains('bw-fx-edit')) return b.rows[r][c]
+    if ((td.classList.contains('bw-fx') && !td.classList.contains('bw-fx-edit')) || td.classList.contains('bw-nf')) return b.rows[r][c]
     const v = htmlToInline(td).replace(/\n/g, ' ')
     if (v[0] === '=') return td.textContent.replace(/[\n ]/g, ' ')
     return v.startsWith('\\\\=') ? v.slice(1) : v
@@ -2056,6 +2107,7 @@ export class Editor {
     for (const t of this.fxT) {
       const el = this.els.get(t.id), b = this.get(t.id)
       if (el && b) for (const td of el.querySelectorAll('.bw-fx:not(.bw-fx-edit)')) this.fxShow(td, b)
+      if (el && b?.fmt) for (const td of el.querySelectorAll('.bw-nf')) this.nfShow(td, b)
     }
     this.fxMarks()
   }
@@ -3290,6 +3342,7 @@ export class Editor {
       const ic = tgt.closest('.bw-co-icon')
       if (ic && !this.ro) return this.kmenu ? this.kmenu() : this.openKinds(c.b, ic)
     }
+    if (c?.b.type === 'table' && tgt.closest('.bw-tbtn-fmt')) return this.openFmtMenu(c.b)
     if (c?.b.type === 'table' && tgt.closest('.bw-tbtn')) return this.tableAct(c.b, tgt.closest('.bw-tbtn').dataset.act)
     // Clicking a diagram edits its source. A dashboard has nothing to edit: its tables are just read and selected.
     if (((c?.b.type === 'code' && c.b.lang === 'mermaid') || c?.b.type === 'math') && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
@@ -3339,23 +3392,26 @@ export class Editor {
       if (r > 0) b.rows[r].forEach((v, k) => { if (isFormula(v)) row[k] = shiftFormula(v, 1, 0) })
       r++
     }
-    if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); fx('col', i => i <= c ? i : i + 1); c++ }
+    if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); b.fmt?.splice(c + 1, 0, null); fx('col', i => i <= c ? i : i + 1); c++ }
     if (act === 'delRow') { const d = r; b.rows.splice(r, 1); fx('row', i => i < d ? i : i === d ? -1 : i - 1); r = Math.max(0, r - 1) }
-    if (act === 'delCol') { const d = c; for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); fx('col', i => i < d ? i : i === d ? -1 : i - 1); c = Math.max(0, c - 1) }
+    if (act === 'delCol') { const d = c; for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); b.fmt?.splice(c, 1); fx('col', i => i < d ? i : i === d ? -1 : i - 1); c = Math.max(0, c - 1) }
     if (act === 'colLeft' || act === 'colRight') {
       // swap the current column (cells and alignment) with its neighbour; the cursor follows it
       const d = act === 'colLeft' ? c - 1 : c + 1
       if (d < 0 || d >= nc) return
       for (const row of b.rows) [row[c], row[d]] = [row[d], row[c]]
       ;[b.align[c], b.align[d]] = [b.align[d], b.align[c]]
+      if (b.fmt) [b.fmt[c], b.fmt[d]] = [b.fmt[d] ?? null, b.fmt[c] ?? null]
       const c0 = c
       fx('col', i => i === c0 ? d : i === d ? c0 : i)
       c = d
     }
     if (act === 'wide') { if (!b.wide) b.wide = true; else if (b.wide === true) b.wide = 'extra'; else { delete b.wide; delete b.wideSep } }
+    // a column's format moves with it (and goes when it is deleted), like its formula references
+    if (b.fmt) { const f = normFmt(b.fmt); if (f) b.fmt = f; else delete b.fmt }
     if (!b.rows.length || !b.rows[0].length) {
       Object.assign(b, { type: 'p', text: '' })
-      for (const k of ['rows', 'align', 'wide', 'wideSep']) delete b[k]
+      for (const k of ['rows', 'align', 'wide', 'wideSep', 'fmt']) delete b[k]
       this.render({ id: b.id })
     } else {
       this.lastCell = { id: b.id, r, c }
@@ -3365,12 +3421,177 @@ export class Editor {
     this.changed()
   }
 
+  // the column the table actions apply to: the caret's, else the last
+  tableCol(b) {
+    const nc = b.rows[0].length, cur = this.lastCell?.id === b.id ? this.lastCell : null
+    return { r: cur ? Math.min(cur.r, b.rows.length - 1) : b.rows.length - 1, c: cur ? Math.min(cur.c, nc - 1) : nc - 1 }
+  }
+  // set column c's number format (an entry value like 'kr:0', or null for Auto); undoable
+  setColFormat(b, c, v) {
+    const f = [...(b.fmt || [])]
+    f[c] = v
+    const n = normFmt(f)
+    if (JSON.stringify(n) === JSON.stringify(normFmt(b.fmt))) return
+    const sc = scrollParent(this.root), top0 = this.els.get(b.id)?.getBoundingClientRect().top
+    this.record()
+    if (n) b.fmt = n; else delete b.fmt
+    const { r } = this.tableCol(b)
+    this.lastCell = { id: b.id, r, c }
+    this.render({ id: b.id, at: { r, c } })
+    const t = this.els.get(b.id)
+    if (sc && t && top0 != null) sc.scrollTop += t.getBoundingClientRect().top - top0
+    this.changed()
+  }
+  // The Format menu: Auto, Number, Currency (kr), Currency (other…), Percent, and Decimals.
+  // The caret stays in its cell (keys are read while the menu is open); a pick applies at once
+  // and the menu stays open so a kind and its decimals can be chosen in one go.
+  openFmtMenu(b) {
+    if (this.fmenu) { const same = this.fmenu.id === b.id; this.fmenu.close(); if (same) return }
+    const { c } = this.tableCol(b), id = b.id
+    const menu = h('div', 'menu bw-fmt-menu')
+    menu.setAttribute('role', 'menu')
+    menu.setAttribute('aria-label', 'Number format')
+    let items = [], active = -1, other = false
+    const btnOf = () => this.els.get(id)?.querySelector('.bw-tbtn-fmt')
+    const cur = () => { const t = this.get(id); return t ? fmtSpec(t.fmt?.[c]) : null }
+    const entry = (kind, dp, x) => (kind === 'pct' ? '%' : kind === 'num' ? 'num' : x) + (dp == null ? '' : ':' + dp)
+    const place = () => {
+      const btn = btnOf()
+      if (!btn) return close()
+      const r = btn.getBoundingClientRect(), vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight
+      const mh = menu.offsetHeight, up = r.bottom + 4 + mh > vh - 8 && r.top - 4 - mh > 8
+      menu.style.top = (up ? r.top - 4 - mh : r.bottom + 4) + 'px'
+      menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px'
+      btn.setAttribute('aria-expanded', 'true')
+    }
+    const apply = v => {
+      const t = this.get(id)
+      if (!t || t.type !== 'table') return close()
+      this.setColFormat(t, c, v)
+      fill()
+      place()
+    }
+    const fill = () => {
+      const t = this.get(id)
+      if (!t || t.type !== 'table') return close()
+      const sp = cur(), page = this.fxPage || pageStyle(this.fxT || []), dp = sp?.dp ?? null
+      const head = String(inlineToText(t.rows[0]?.[c] ?? '')).trim()
+      menu.textContent = ''
+      const lab = h('div', 'bw-fmt-col')
+      lab.append(h('b', null, colName(c)), document.createTextNode(head ? ' · ' + head : ''))
+      menu.append(lab)
+      items = []
+      const item = (label, on, run, eg, cls) => {
+        const x = h('div', 'menu-item dd-item bw-fmt-i' + (cls ? ' ' + cls : ''))
+        x.setAttribute('role', 'menuitemradio')
+        x.setAttribute('aria-checked', String(on))
+        const l = h('span', 'bw-fmt-l', label)
+        x.append(l)
+        if (eg) x.append(h('span', 'bw-fmt-eg', eg))
+        const k = h('span', 'dd-check')
+        if (on) k.innerHTML = CHECK
+        x.append(k)
+        x.bwRun = run
+        items.push(x)
+        return x
+      }
+      const kinds = h('div', 'bw-fmt-kinds')
+      const kr = sp?.kind === 'cur' && sp.cur === 'kr' && !sp.pre
+      kinds.append(
+        item('Auto', !sp, () => apply(null), 'as written'),
+        item('Number', sp?.kind === 'num', () => apply(entry('num', dp)), formatAs(1234.5, { kind: 'num', dp }, page)),
+        item('Currency (kr)', kr, () => apply(entry('cur', dp, 'kr')), formatAs(1234, { kind: 'cur', cur: 'kr', pre: false, dp }, page)))
+      if (sp?.kind === 'cur' && !kr) kinds.append(item(`Currency (${sp.cur})`, true, () => {}, formatAs(1234, sp, page)))
+      if (other) {
+        const row = h('div', 'bw-fmt-other'), inp = h('input', 'bw-fmt-cur'), ok = h('button', 'bw-fmt-ok', 'Apply'), hint = h('div', 'bw-fmt-hint', 'A symbol ($, €) goes before the number, letters (NOK, USD) after.')
+        inp.type = 'text'
+        inp.placeholder = '$, €, NOK…'
+        inp.maxLength = 8
+        inp.spellcheck = false
+        inp.setAttribute('autocomplete', 'off')
+        inp.setAttribute('autocapitalize', 'off')
+        inp.setAttribute('aria-label', 'Currency symbol or code')
+        if (sp?.kind === 'cur' && !kr) inp.value = sp.cur
+        ok.type = 'button'
+        const go = () => {
+          const v = inp.value.trim()
+          if (!fmtSpec(v) || /[:]/.test(v)) { inp.setAttribute('aria-invalid', 'true'); hint.textContent = 'Use 1–8 characters without spaces that don’t start with a digit, like $, € or NOK.'; hint.classList.add('bw-fmt-bad'); return inp.focus() }
+          other = false
+          apply(entry('cur', dp, v))
+          this.els.get(id)?.querySelector(`.bw-cell[data-r="${this.tableCol(this.get(id)).r}"][data-c="${c}"]`)?.focus({ preventScroll: true })
+        }
+        inp.addEventListener('keydown', e => {
+          if (e.isComposing) return
+          if (e.key === 'Enter') { e.preventDefault(); go() }
+          else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); other = false; fill(); place() }
+          else { inp.removeAttribute('aria-invalid') }
+        })
+        ok.addEventListener('click', go)
+        row.append(inp, ok)
+        kinds.append(row, hint)
+        requestAnimationFrame(() => { if (inp.isConnected) { inp.focus({ preventScroll: true }); inp.select() } })
+      } else kinds.append(item('Currency (other…)', false, () => { other = true; fill(); place() }))
+      kinds.append(item('Percent', sp?.kind === 'pct', () => apply(entry('pct', dp)), formatAs(0.125, { kind: 'pct', dp }, page)))
+      menu.append(kinds, h('div', 'bw-fmt-sep'))
+      const drow = h('div', 'bw-fmt-dec'), seg = h('div', 'bw-fmt-seg')
+      drow.append(h('span', 'bw-fmt-dl', 'Decimals'), seg)
+      seg.setAttribute('role', 'group')
+      seg.setAttribute('aria-label', 'Decimals')
+      for (const d of [null, 0, 1, 2, 3, 4]) {
+        const x = h('div', 'bw-fmt-d', d == null ? 'Auto' : String(d))
+        x.setAttribute('role', 'menuitemradio')
+        x.setAttribute('aria-checked', String(!!sp && dp === d))
+        x.setAttribute('aria-label', d == null ? 'Decimals: as needed' : `${d} decimal${d === 1 ? '' : 's'}`)
+        if (!sp) { x.setAttribute('aria-disabled', 'true'); x.title = 'Pick a format first' }
+        x.bwRun = sp ? () => apply(sp.kind === 'cur' ? entry('cur', d, sp.cur) + (sp.pre !== !/\p{L}/u.test(sp.cur) ? (sp.pre ? ':pre' : ':suf') : '') : entry(sp.kind, d)) : null
+        seg.append(x)
+        items.push(x)
+      }
+      menu.append(drow)
+      if (active >= items.length) active = items.length - 1
+      setActive(active)
+    }
+    const setActive = n => { active = n; items.forEach((x, j) => x.classList.toggle('bw-active', j === n)) }
+    const run = x => { if (x?.bwRun && x.getAttribute('aria-disabled') !== 'true') x.bwRun() }
+    const onKey = e => {
+      if (e.target.closest?.('.bw-fmt-other')) return
+      const k = e.key
+      if (k === 'ArrowDown' || k === 'ArrowUp' || ((k === 'ArrowLeft' || k === 'ArrowRight') && items[active]?.classList.contains('bw-fmt-d'))) {
+        const step = k === 'ArrowDown' || k === 'ArrowRight' ? 1 : -1
+        setActive(((active < 0 && step < 0 ? 0 : active) + step + items.length) % items.length)
+      } else if ((k === 'Enter' || k === ' ') && active >= 0) run(items[active])
+      else if (k === 'Escape') close()
+      else return close()
+      e.preventDefault(); e.stopPropagation()
+    }
+    const onDown = e => { if (!menu.contains(e.target) && !e.target.closest?.('.bw-tbtn-fmt')) close() }
+    const onView = e => { if (!menu.contains(e.target)) place() }
+    const onResize = () => close()
+    menu.addEventListener('mousedown', e => { if (!e.target.closest('input')) e.preventDefault() })
+    menu.addEventListener('pointermove', e => { const x = e.target.closest('.bw-fmt-i, .bw-fmt-d'); if (x) setActive(items.indexOf(x)) })
+    menu.addEventListener('click', e => run(e.target.closest('.bw-fmt-i, .bw-fmt-d')))
+    const L = [[document, 'keydown', onKey, true], [document, 'mousedown', onDown, true], [window, 'resize', onResize], [window, 'scroll', onView, true]]
+    for (const [t, n, f, cap] of L) t.addEventListener(n, f, !!cap)
+    const close = () => {
+      if (this.fmenu?.menu !== menu) return
+      this.fmenu = null
+      menu.remove()
+      for (const [t, n, f, cap] of L) t.removeEventListener(n, f, !!cap)
+      btnOf()?.setAttribute('aria-expanded', 'false')
+    }
+    this.fmenu = { id, menu, close }
+    document.body.append(menu)
+    fill()
+    place()
+  }
+
   onfocusin(e) {
     const c = this.ctx(e)
     if (!c) return
     if (e.target.classList.contains('bw-cell')) {
       this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
       if (e.target.classList.contains('bw-fx') && !this.ro) this.fxEdit(e.target, c.b)
+      else if (!this.ro && +e.target.dataset.r && fmtSpec(c.b.fmt?.[+e.target.dataset.c])) this.nfEdit(e.target, c.b)
     }
     if (((c.b.type === 'code' && c.b.lang === 'mermaid') || c.b.type === 'math') && !this.ro) {
       c.w.classList.add('bw-editing')
@@ -3381,6 +3602,7 @@ export class Editor {
   onfocusout(e) {
     if (e.target === this.root && this.curW) { this.curW.classList.remove('bw-cur'); this.curW = null }
     if (e.target === this.fxCell) this.fxLeave()
+    if (e.target === this.nfCell) this.nfLeave()
     const c = this.ctx(e)
     if ((c?.b.type === 'code' || c?.b.type === 'math') && !c.w.contains(e.relatedTarget)) c.w.classList.remove('bw-editing')
   }

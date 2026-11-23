@@ -211,7 +211,10 @@ function calendar(today) { // [year, month] of a local calendar date; no timezon
 }
 
 // Returns the dashboard as blocks: ['headline', b, text], ['h', text], ['p', text] or ['t', headers, rows].
-export function compute(text, today = new Date()) {
+// opts.skip: section ids to leave out ('budget', 'ask'), for pages that keep those as formula tables.
+// Skipping only drops their blocks; everything else is calculated exactly as without it.
+export function compute(text, today = new Date(), opts = {}) {
+  const skip = new Set(opts.skip || [])
   const sections = _sections(text)
   const cache = new Map()
 
@@ -623,10 +626,13 @@ export function compute(text, today = new Date()) {
   }
 
   // ---------- Monthly budget ----------
-  out.push(['h', 'Monthly budget'])
-  if (!budget) {
+  if (skip.has('budget')) {
+    // left out (```dashboard finance -budget)
+  } else if (!budget) {
+    out.push(['h', 'Monthly budget'])
     out.push(['p', 'Add a row to the Salary table to see the budget.'])
   } else {
+    out.push(['h', 'Monthly budget'])
     const B = budget
 
     function L(name, amt, note = '') {
@@ -668,7 +674,7 @@ export function compute(text, today = new Date()) {
   }
 
   // ---------- ASK ----------
-  if (ask_deps.length) {
+  if (ask_deps.length && !skip.has('ask')) {
     out.push(['h', 'ASK deposits'])
     rows = []
     for (const d of ask_deps) {
