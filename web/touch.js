@@ -27,11 +27,16 @@ function wireKeyboard() {
   let last = -1
   const upd = () => {
     const kb = keyboardInset(innerHeight, vv.height, vv.offsetTop)
+    // With the keyboard up the app is sized to what's visible (--vvh, see app.css) and the page stays put:
+    // iOS pans the whole page up to show the caret otherwise, pushing the top bar off-screen. The note's
+    // own scroll area keeps the caret in view instead (the editor and the keyboard bar do that).
+    root.style.setProperty('--vvh', Math.round(vv.height) + 'px')
+    if (kb + vv.offsetTop > 80 && (vv.offsetTop > 0 || scrollY > 0)) requestAnimationFrame(() => scrollTo(0, 0))
     if (kb === last) return
     last = kb
     root.style.setProperty('--kb', kb + 'px')
     // the bottom safe area belongs to the home indicator, which the keyboard covers
-    root.classList.toggle('kb-open', kb > 80)
+    root.classList.toggle('kb-open', kb + vv.offsetTop > 80)
     dispatchEvent(new CustomEvent('burrow:keyboard', { detail: kb }))
   }
   vv.addEventListener('resize', upd)

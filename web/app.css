@@ -497,3 +497,10 @@ input::placeholder { color: var(--faint); }
 @media (prefers-color-scheme: dark) { .as-sheet { box-shadow: 0 -8px 32px -8px rgba(0, 0, 0, .6) !important; } .sheet-scrim { background: rgba(0, 0, 0, .45); } }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* iOS doesn't resize the page for the on-screen keyboard: it pans it up to show the caret, taking the top bar
+   with it. While the keyboard is up the app is as tall as what's visible (--vvh from touch.js) and the
+   note's scroll area does the scrolling instead. */
+@media (hover: none) and (pointer: coarse) {
+  html.kb-open, html.kb-open body, html.kb-open #app { height: var(--vvh, 100%); overflow: hidden; }
+}

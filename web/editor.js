@@ -33,6 +33,12 @@ const h = (tag, cls, text) => {
   return e
 }
 const sel = () => getSelection()
+// the embedded base an element is in, when it is on the base's own chrome rather than in one of its inputs
+// (closest() alone would also match the editable page around the base)
+const baseChrome = el => {
+  const bv = el?.closest?.('.bw-emb-basev'), f = bv && el.closest('input, textarea, select, [contenteditable="true"]')
+  return bv && !(f && bv.contains(f)) ? bv : null
+}
 const elOf = n => n && (n.nodeType === 1 ? n : n.parentNode)
 // an embed (![[x]], ![a](file)) or a formula ($x$): one atom, whatever it renders inside
 const isEmb = c => c.nodeType === 1 && (c.classList.contains('md-embed') || c.classList.contains('md-math'))
@@ -277,8 +283,16 @@ const cloneBlocks = bs => bs.map(b => {
   return c
 })
 function reveal(el) {
-  const r = el.getBoundingClientRect()
-  if (r.top < 0 || r.bottom > innerHeight) el.scrollIntoView({ block: 'nearest' })
+  // against what's visible (above the on-screen keyboard), scrolling only the note's scroll area:
+  // scrollIntoView would also pan the whole page on iOS while the keyboard is up
+  const r = el.getBoundingClientRect(), vv = window.visualViewport
+  const top = vv ? vv.offsetTop : 0, bottom = vv ? vv.offsetTop + vv.height : innerHeight
+  if (r.top >= top && r.bottom <= bottom) return
+  const sc = scrollParent(el)
+  if (!sc || sc === document.scrollingElement) return el.scrollIntoView({ block: 'nearest' })
+  const sr = sc.getBoundingClientRect(), lo = Math.max(top, sr.top), hi = Math.min(bottom, sr.bottom)
+  if (r.bottom > hi) sc.scrollTop += r.bottom - hi + 12
+  else if (r.top < lo) sc.scrollTop -= lo - r.top + 12
 }
 
 function rectAt(el) {
@@ -539,7 +553,7 @@ export class Editor {
     this.tmenu?.close()
     this.fmenu?.close()
     document.removeEventListener('selectionchange', this.onsel)
-    document.removeEventListener('pointerdown', this.ondashptr, true)
+    document.removeEventListener('pointerdown', this.ondashptr, true); clearTimeout(this.islandT)
     this.mathPopClose()
     this.fxEnd()
     this.mo.disconnect()
@@ -1221,7 +1235,7 @@ export class Editor {
     // a caret inside an embedded base outside its own inputs (a view tab or button took focus and the browser
     // moved the selection along): drop it, or phones bring up the keyboard for nothing
     { const a = sel().anchorNode, el = a && (a.nodeType === 1 ? a : a.parentElement)
-      if (el && sel().isCollapsed && this.root.contains(el) && el.closest('.bw-emb-basev') && !el.closest('input, textarea, select, [contenteditable="true"]')) { sel().removeAllRanges(); return } }
+      if (el && sel().isCollapsed && this.root.contains(el) && baseChrome(el)) { sel().removeAllRanges(); return } }
     if (!this.root.isConnected) return
     const s = sel(), root = this.root
     const inRoot = s.rangeCount && root.contains(s.anchorNode) && root.contains(s.focusNode)
@@ -2624,7 +2638,26 @@ export class Editor {
   dashPointer(e) {
     const inDash = !this.ro && this.root.contains(e.target) && e.target.closest?.('.bw-dashboard')
     if (inDash && !this.dashSel) { this.dashSel = true; this.root.contentEditable = 'false' }
-    else if (!inDash && this.dashSel) { this.dashSel = false; if (!this.ro) this.root.contentEditable = 'true' }
+    else if (!inDash && this.dashSel) { this.dashSel = false; if (!this.ro && !this.islandTap) this.root.contentEditable = 'true' }
+    // A touch on an embedded base's controls (view tabs, toolbar, headers, pills): iOS focuses the editable page
+    // under the tapped button (which the base then redraws away) and brings up the keyboard. So the page is not
+    // editable for the length of the tap; the base's own inputs still focus. Any other touch restores it first.
+    const island = !this.ro && e.pointerType !== 'mouse' && this.root.contains(e.target) && baseChrome(e.target)
+    if (this.islandTap && !island) this.islandEnd(true)
+    if (!island) return
+    clearTimeout(this.islandT)
+    if (!this.islandTap) { this.islandTap = true; this.root.contentEditable = 'false' }
+    const up = () => {
+      document.removeEventListener('pointerup', up, true); document.removeEventListener('pointercancel', up, true)
+      this.islandT = setTimeout(() => this.islandEnd(), 600) // past the click and iOS's focus handling
+    }
+    document.addEventListener('pointerup', up, true); document.addEventListener('pointercancel', up, true)
+  }
+  islandEnd(now = false) {
+    clearTimeout(this.islandT)
+    if (!this.islandTap) return
+    this.islandTap = false
+    if (!this.ro && !this.dashSel && this.root.isConnected) this.root.contentEditable = 'true'
   }
 
   // block of an event target (for clicks, changes, focus, inputs in islands)
@@ -3451,7 +3484,7 @@ export class Editor {
     if (e.target.closest?.('.bw-tmenu-btn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
     // buttons in an embedded base (view tabs, toolbar, headers): no caret in the page around them, which on
     // phones would bring up the keyboard (the base redraws, the tapped button goes and the caret stays)
-    if (e.target.closest?.('.bw-emb-basev') && e.target.closest('button, [role="button"], [role="tab"]') && !e.target.closest('input, textarea, [contenteditable="true"]')) e.preventDefault()
+    if (baseChrome(e.target) && e.target.closest('button, [role="button"], [role="tab"]')) e.preventDefault()
   }
 
   onclick(e) {
