@@ -392,10 +392,10 @@ async function start() {
   U.page.hidden = true; U.empty.hidden = true;
   try { await loadTree(); } catch (e) { toastErr(e); }
   const pend = S.pending; S.pending = null;
-  const wantTrash = parseHash() === TRASH, hash = wantTrash ? null : parseHash();
+  const wantTrash = trashRoute(), hash = wantTrash ? null : parseHash();
   const first = hash || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
   const target = first && (S.nodes.has(first) || first === hash || (pend && first === pend.path)) ? first : firstFile(S.tree);
-  if (wantTrash && !S.token) await openTrash();
+  if (wantTrash && !S.token) await openTrash(wantTrash);
   else {
     if (target) await openPath(target, { replace: true });
     if (!cur) showEmpty();
@@ -1574,20 +1574,39 @@ function toggleHistory() {
 }
 
 // ---------- trash (trash.js + .css, loaded on first open) ----------
-// Route #/.trash: a segment starting with "." is never a valid note path, so it can't clash.
+// Routes (a segment starting with "." is never a valid note path, so they can't clash):
+//   #/.trash                     the list
+//   #/.trash/<id>                a trashed note or file
+//   #/.trash/<id>/               a trashed folder's contents
+//   #/.trash/<id>/<inner path>   a note inside a trashed folder
+// Each segment is URI-encoded. trash.js moves between them with pushState.
 const TRASH = '.trash';
+function trashRoute() {
+  const h = location.hash;
+  if (!h.startsWith('#/' + TRASH)) return null;
+  const rest = h.slice(2 + TRASH.length);
+  if (rest && rest[0] !== '/') return null;
+  const dec = v => { try { return decodeURIComponent(v); } catch { return v; } };
+  const segs = rest.slice(1).split('/');
+  if (!segs[0]) return { id: null };
+  const id = dec(segs[0]);
+  if (segs.length === 1) return { id };
+  return { id, folder: true, inner: segs.slice(1).map(dec).join('/') || null };
+}
 let trashP = null, trashM = null;
 const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce('/assets/trash.css')]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
+// GET /api/trash is {retention_days, items}; older servers answered with the bare list.
+const trashItems = r => (Array.isArray(r) ? r : (r && Array.isArray(r.items) ? r.items : []));
 async function trashCount(list) {
   if (S.token || !U.trashCount) return;
   let n;
-  try { n = (list || await api('GET', '/api/trash')).length; } catch { return; }
+  try { n = trashItems(list || await api('GET', '/api/trash')).length; } catch { return; }
   if (!U.trashCount) return;
   U.trashCount.textContent = n ? String(n) : '';
   U.trashCount.hidden = !n;
   U.trashBtn.setAttribute('aria-label', n ? `Trash, ${n} item${n === 1 ? '' : 's'}` : 'Trash');
 }
-async function openTrash() {
+async function openTrash(route) {
   if (!S.started || S.token) return;
   const seq = ++openSeq;
   await flush();
@@ -1603,14 +1622,14 @@ async function openTrash() {
   U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
   if (U.shareBtn) U.shareBtn.hidden = true; // nothing to share on the Trash page
   if (U.histBtn) U.histBtn.hidden = true;
-  fill(U.crumbs, el('span.crumb.last', { text: 'Trash' }));
-  document.title = 'Trash · Burrow';
+  trashCrumbs([{ text: 'Trash' }]);
   S.inTrash = true; U.trash.hidden = false;
   U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page');
-  setHash(TRASH);
+  // Opened from the sidebar: one new history entry for the list (no hashchange round trip).
+  if (!route) { route = { id: null }; if (!trashRoute()) history.pushState(null, '', '#/' + TRASH); }
   markActive(); closeSide();
   U.scroll.scrollTop = 0;
-  m.open(TRASH_CTX, U.trash);
+  m.open(TRASH_CTX, U.trash, route);
 }
 function leaveTrash() {
   if (!S.inTrash) return;
@@ -1619,6 +1638,14 @@ function leaveTrash() {
   if (trashM) trashM.close();
   if (U.trash) { U.trash.hidden = true; U.trash.replaceChildren(); }
   if (U.trashBtn) { U.trashBtn.classList.remove('active'); U.trashBtn.removeAttribute('aria-current'); }
+}
+// Top bar while in the trash: [{text, hash?}]; all but the last are links.
+function trashCrumbs(cs) {
+  fill(U.crumbs, cs.flatMap((c, i) => [i ? el('span.sep', { text: '/' }) : null,
+    i < cs.length - 1 && c.hash
+      ? el('a.crumb.back', { href: c.hash, text: c.text, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); trashM && trashM.go(c.hash); } })
+      : el('span.crumb' + (i === cs.length - 1 ? '.last' : ''), { text: c.text })]));
+  document.title = cs[cs.length - 1].text + (cs.length > 1 ? ' · Trash' : '') + ' · Burrow';
 }
 // Show a restored folder in the sidebar.
 function revealFolder(path) {
@@ -1632,6 +1659,8 @@ const TRASH_CTX = {
   nodeIcon, fileKind, typeLabel, fmtSize, KIND_ICON,
   makeViewer: host => HIST.makeViewer(host),
   scroller: () => U.scroll,
+  crumbs: trashCrumbs,
+  items: trashItems,
   count: list => trashCount(list),
   // After a restore: the tree, bases and the count follow.
   async restored() { propsChanged(); try { await loadTree(); } catch {} },
@@ -1652,7 +1681,8 @@ window.addEventListener('beforeunload', e => {
 window.addEventListener('hashchange', () => {
   const p = parseHash();
   if (!S.started) return;
-  if (p === TRASH) { if (!S.token && !S.inTrash) openTrash(); return; }
+  const tr = trashRoute();
+  if (tr) { if (!S.token) S.inTrash && trashM ? trashM.show(tr) : openTrash(tr); return; }
   if (p && (!cur || p !== cur.path)) openPath(p, { replace: true });
 });
 document.addEventListener('visibilitychange', () => {

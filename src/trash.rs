@@ -418,10 +418,13 @@ fn owner(st: &AppState, h: &HeaderMap) -> ApiResult<()> {
     st.require_owner(h)
 }
 
+/// `{retention_days, items}`: `retention_days` is `BURROW_TRASH_DAYS` (0 = kept
+/// until deleted forever); items are erased once `deleted_at` is that old.
 pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
     owner(&st, &headers)?;
-    let out = blocking(move || Ok(list_real(&st.trash))).await?;
-    Ok(Json(json!(out)))
+    let days = st.trash_days;
+    let items = blocking(move || Ok(list_real(&st.trash))).await?;
+    Ok(Json(json!({ "retention_days": days, "items": items })))
 }
 
 #[derive(Deserialize)]

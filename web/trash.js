@@ -1,12 +1,15 @@
-// Trash page (#/.trash): deleted pages, folders and files to preview, restore
-// or delete forever. Lazy-loaded by app.js, which passes its helpers as `ctx`.
+// Trash page: deleted pages, folders and files to preview, restore or delete
+// forever. Lazy-loaded by app.js, which passes its helpers as `ctx`.
+// Every view has its own URL (see trashRoute in app.js); moving between them
+// pushes a history entry, so the browser's Back and Forward work.
 
 let T = null
 
-// ---------- formatting (pure) ----------
+// ---------- formatting and routes (pure) ----------
+const DAY = 864e5
 const day0 = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return +d }
 export function dayName(t, now = Date.now()) {
-  const d = Math.round((day0(now) - day0(t)) / 864e5), x = new Date(t)
+  const d = Math.round((day0(now) - day0(t)) / DAY), x = new Date(t)
   if (d === 0) return 'Today'
   if (d === 1) return 'Yesterday'
   return x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: x.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric' })
@@ -15,21 +18,41 @@ const hm = t => new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', min
 const isNote = p => /\.md$/i.test(p)
 const base = p => p.slice(p.lastIndexOf('/') + 1)
 const parentOf = p => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
+const noMd = n => n.replace(/\.md$/i, '')
 // What a row calls the item: notes without .md.
-export const display = it => (it.is_dir ? it.name : isNote(it.name) ? it.name.replace(/\.md$/i, '') : it.name)
+export const display = it => (!it.is_dir && isNote(it.name) ? noMd(it.name) : it.name)
 const itemsText = n => n + (n === 1 ? ' item' : ' items')
-const folderOf = it => parentOf(it.path) || 'All notes'
+const UNKNOWN = 'Original location unknown'
+const UNKNOWN_TIP = 'Deleted before Burrow recorded where items came from. It will be restored at the top level.'
+const folderOf = it => (it.legacy ? UNKNOWN : parentOf(it.path) || 'All notes')
+// Whole days left before retention erases an item (null: kept until deleted).
+export function daysLeft(it, days, now = Date.now()) {
+  if (!days) return null
+  return Math.max(0, Math.ceil((it.deleted_at + days * DAY - now) / DAY))
+}
+export const leftText = n => (n == null ? '' : n <= 0 ? 'Deleted forever today' : `Deleted forever in ${n} day${n === 1 ? '' : 's'}`)
+const match = (it, q) => !q || (display(it) + '\n' + it.path).toLowerCase().includes(q)
 // Items matching the search, newest first (the server's order), in day groups.
 export function groups(list, q, now = Date.now()) {
   q = (q || '').trim().toLowerCase()
   const out = []
   for (const it of list) {
-    if (q && !(display(it) + '\n' + it.path).toLowerCase().includes(q)) continue
+    if (!match(it, q)) continue
     const d = dayName(it.deleted_at, now), g = out[out.length - 1]
     if (g && g.day === d) g.items.push(it); else out.push({ day: d, items: [it] })
   }
   return out
 }
+const enc = encodeURIComponent
+// route {id: null} | {id} | {id, folder: true, inner?} ⇄ '#/.trash…'
+export function hashOf(r) {
+  if (!r || r.id == null) return '#/.trash'
+  let h = '#/.trash/' + enc(r.id)
+  if (r.folder) h += '/' + (r.inner ? r.inner.split('/').map(enc).join('/') : '')
+  return h
+}
+const parentRoute = r => (r.inner ? { id: r.id, folder: true } : { id: null })
+const routeFor = it => (it.is_dir ? { id: it.id, folder: true } : { id: it.id })
 
 // ---------- page ----------
 export const isOpen = () => !!T
@@ -41,10 +64,10 @@ export function close() {
 }
 export function refresh() { if (T) load(true) }
 
-export function open(ctx, host) {
+export function open(ctx, host, route) {
   close()
   const { el, I } = ctx
-  const x = T = { ctx, host, list: null, seq: 0, pseq: 0, focus: null, prev: null, viewer: null, listTop: 0 }
+  const x = T = { ctx, host, list: null, days: 0, seq: 0, pseq: 0, focus: null, prev: null, viewer: null, listTop: 0, route: null }
   x.search = el('input.tr-search', { type: 'search', placeholder: 'Search the trash', 'aria-label': 'Search the trash', autocomplete: 'off', spellcheck: 'false' })
   x.search.addEventListener('input', () => draw())
   x.search.addEventListener('keydown', e => {
@@ -53,12 +76,14 @@ export function open(ctx, host) {
   })
   x.emptyBtn = el('button.btn.small.danger', { type: 'button', text: 'Empty trash', disabled: true, onclick: askEmpty })
   x.searchWrap = el('label.tr-search-wrap', { hidden: true }, el('span.tr-search-ico', { html: I.search }), x.search)
+  x.sub = el('p.tr-sub', { text: 'Deleted pages and files stay here until you delete them forever.' })
+  x.summary = el('p.tr-summary', { hidden: true, 'aria-live': 'polite' })
   x.listEl = el('div.tr-list')
   x.listView = el('div.tr-listview', {},
     el('header.tr-head', {},
-      el('div.tr-titles', {}, el('h1.tr-h1', { text: 'Trash', tabindex: '-1' }), el('p.tr-sub', { text: 'Deleted pages and files stay here until you delete them forever.' })),
+      el('div.tr-titles', {}, el('h1.tr-h1', { text: 'Trash', tabindex: '-1' }), x.sub),
       el('div.tr-tools', {}, x.searchWrap, x.emptyBtn)),
-    x.listEl)
+    x.summary, x.listEl)
   x.prevView = el('div.tr-prev', { hidden: true, tabindex: '-1' })
   x.root = el('section.trash', { 'aria-label': 'Trash' }, x.listView, x.prevView)
   x.root.addEventListener('keydown', onKey)
@@ -66,7 +91,53 @@ export function open(ctx, host) {
   x.listEl.addEventListener('contextmenu', onContext)
   x.listEl.addEventListener('focusin', e => { const r = e.target.closest('.tr-row'); if (r) rove(r) })
   host.replaceChildren(x.root)
-  load()
+  x.ready = load()
+  show(route || { id: null })
+}
+
+// ---------- navigation ----------
+// Move to `target` (a route or a '#/.trash…' hash): a new history entry that
+// remembers where it came from, or `replace` the current one.
+export function go(target, replace) {
+  const h = typeof target === 'string' ? target : hashOf(target)
+  if (location.hash !== h) {
+    if (replace) history.replaceState(history.state, '', h)
+    else history.pushState({ trFrom: location.hash }, '', h)
+  }
+  // pushState fires no hashchange: show it ourselves (app.js parses the hash).
+  if (T) show(parseCurrent())
+}
+function parseCurrent() {
+  const rest = location.hash.slice('#/.trash'.length)
+  const dec = v => { try { return decodeURIComponent(v) } catch { return v } }
+  const segs = rest.slice(1).split('/')
+  if (!segs[0]) return { id: null }
+  if (segs.length === 1) return { id: dec(segs[0]) }
+  return { id: dec(segs[0]), folder: true, inner: segs.slice(1).map(dec).join('/') || null }
+}
+// The in-page Back button and Esc: the browser's Back when the previous entry is
+// this view's parent, otherwise replace this entry with the parent.
+function back() {
+  const x = T
+  if (!x || !x.route || x.route.id == null) return
+  const p = hashOf(parentRoute(x.route))
+  if (history.state && history.state.trFrom === p) history.back()
+  else go(p, true)
+}
+
+export async function show(route) {
+  const x = T
+  if (!x) return
+  x.route = route
+  if (!x.list) await x.ready
+  if (T !== x || x.route !== route) return
+  if (route.id == null) return showList()
+  const it = x.list && byId(route.id)
+  if (!it) return x.list ? showMissing() : showList()
+  // A folder's URL ends in "/": put a hand-typed one in that form.
+  const canon = route.inner && it.is_dir ? route : routeFor(it)
+  if (hashOf(canon) !== location.hash) history.replaceState(history.state, '', hashOf(canon))
+  preview(it, it.is_dir ? canon.inner || null : null)
 }
 
 const rows = () => (T ? [...T.listEl.querySelectorAll('.tr-row')] : [])
@@ -85,19 +156,33 @@ function rove(r) {
 async function load(quiet) {
   const x = T, { el, api } = x.ctx, seq = ++x.seq
   if (!quiet || !x.list) x.listEl.replaceChildren(el('p.tr-note', { text: 'Loading…' }))
-  let list
-  try { list = await api('GET', '/api/trash') }
+  let r
+  try { r = await api('GET', '/api/trash') }
   catch (e) {
     if (T !== x || seq !== x.seq) return
-    x.listEl.replaceChildren(el('div.tr-state', {}, el('p', { text: 'Couldn’t load the trash. ' + e.message }), el('button.btn.small', { type: 'button', text: 'Try again', onclick: () => load() })))
+    x.listEl.replaceChildren(el('div.tr-state', {}, el('p', { text: 'Couldn’t load the trash. ' + e.message }), el('button.btn.small', { type: 'button', text: 'Try again', onclick: () => { x.ready = load(); show(x.route || { id: null }) } })))
     return
   }
   if (T !== x || seq !== x.seq) return
-  x.list = Array.isArray(list) ? list : []
+  x.list = x.ctx.items(r)
+  x.days = (r && !Array.isArray(r) && +r.retention_days) || 0
+  x.sub.textContent = x.days
+    ? `Deleted pages and files are kept for ${x.days} day${x.days === 1 ? '' : 's'}, then deleted forever.`
+    : 'Deleted pages and files stay here until you delete them forever.'
   x.ctx.count(x.list)
   draw()
-  // A previewed item that left the trash (restored or deleted elsewhere): back to the list.
-  if (x.prev && !byId(x.prev.it.id)) showList()
+  // The previewed item left the trash (restored or deleted elsewhere).
+  if (quiet && x.prev && !byId(x.prev.it.id)) showMissing()
+}
+
+function summary() {
+  const x = T, n = x.list.length, q = x.search.value.trim().toLowerCase()
+  if (!n) return ''
+  if (q) {
+    const m = x.list.filter(it => match(it, q)).length
+    return `${m} of ${itemsText(n)}`
+  }
+  return itemsText(n) + ' · ' + x.ctx.fmtSize(x.list.reduce((a, it) => a + (it.size || 0), 0))
 }
 
 function draw() {
@@ -106,6 +191,8 @@ function draw() {
   const had = x.listEl.contains(document.activeElement), idx = rows().findIndex(r => r.dataset.id === x.focus)
   x.emptyBtn.disabled = !x.list.length
   x.searchWrap.hidden = !x.list.length
+  x.summary.textContent = summary()
+  x.summary.hidden = !x.list.length
   if (!x.list.length) {
     x.listEl.replaceChildren(el('div.tr-empty', {}, el('h2', { text: 'Trash is empty' }), el('p', { text: 'When you delete a page, folder or file, it waits here so you can bring it back.' })))
     if (had) x.root.querySelector('.tr-h1').focus()
@@ -126,24 +213,35 @@ function draw() {
   if (had) r.focus()
 }
 
+// Icon kind, for the tint: note | dir | image | pdf | file.
+function kindOf(it) {
+  if (it.is_dir) return 'dir'
+  if (isNote(it.name)) return 'note'
+  const k = T.ctx.fileKind(it.name)
+  return k === 'image' || k === 'pdf' ? k : 'file'
+}
 function icon(it) {
   const { I, nodeIcon } = T.ctx
   return it.is_dir ? I.folder : nodeIcon({ path: it.name, dir: false })
 }
 
 function row(it, el, I) {
-  const name = display(it), when = hm(it.deleted_at), from = folderOf(it)
-  const who = it.label || ''
-  const aria = [name, it.is_dir ? 'folder, ' + itemsText(it.items || 0) : isNote(it.name) ? 'page' : 'file', 'from ' + from, 'deleted ' + dayName(it.deleted_at) + ' ' + when, who && 'by ' + (who === 'You' ? 'you' : 'a shared link')].filter(Boolean).join(', ')
+  const x = T, name = display(it), when = hm(it.deleted_at), from = folderOf(it)
+  const shared = it.by && it.by !== 'owner'
+  const size = x.ctx.fmtSize(it.size || 0) + (it.is_dir ? ' · ' + itemsText(it.items || 0) : '')
+  const left = leftText(daysLeft(it, x.days))
+  const aria = [name, it.is_dir ? 'folder' : isNote(it.name) ? 'page' : 'file', it.legacy ? 'original location unknown' : 'from ' + from,
+    'deleted ' + dayName(it.deleted_at) + ' ' + when, shared && 'by a shared link', size, left].filter(Boolean).join(', ')
   return el('div.tr-row', { role: 'listitem', tabindex: '-1', 'data-id': it.id, 'aria-label': aria },
-    el('span.tr-ico', { html: icon(it) }),
+    el('span.tr-ico.k-' + kindOf(it), { html: icon(it) }),
     el('span.tr-main', {},
       el('span.tr-name', { text: name, title: name }),
       el('span.tr-meta', {},
-        el('span.tr-from', { text: from, title: it.legacy ? 'Deleted before Burrow recorded where items came from. Restores to the top level.' : it.path }),
-        it.is_dir && el('span', { text: itemsText(it.items || 0) })),
-      el('span.tr-mwhen', { text: [when, who].filter(Boolean).join(' · ') })),
-    el('span.tr-when', {}, el('span.tr-time', { text: when }), who && el('span.tr-by', { text: who })),
+        el('span.tr-from' + (it.legacy ? '.unknown' : ''), { text: from, title: it.legacy ? UNKNOWN_TIP : it.path }),
+        shared && el('span', { text: 'by a shared link' }),
+        left && el('span.tr-left' + (daysLeft(it, x.days) <= 3 ? '.soon' : ''), { text: left })),
+      el('span.tr-mwhen', { text: when + ' · ' + size })),
+    el('span.tr-when', {}, el('span.tr-time', { text: when }), el('span.tr-size', { text: size })),
     el('span.tr-acts', {},
       el('button.btn.small.tr-restore', { type: 'button', text: 'Restore', 'data-act': 'restore', tabindex: '-1', 'aria-label': 'Restore ' + name }),
       el('button.more.tr-more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more, 'data-act': 'more', tabindex: '-1' })))
@@ -151,7 +249,7 @@ function row(it, el, I) {
 
 function menuFor(it, anchor, at) {
   T.ctx.menu([
-    ...(it.is_dir || isNote(it.name) ? [['Preview', () => preview(it)]] : []),
+    ...(it.is_dir || isNote(it.name) ? [['Preview', () => go(routeFor(it))]] : []),
     ['Restore', () => restore(it)],
     null,
     ['Delete forever', () => askDelete(it), 'danger'],
@@ -165,7 +263,7 @@ function onClick(e) {
   const act = e.target.closest('[data-act]')
   if (act && act.dataset.act === 'restore') return restore(it, act)
   if (act && act.dataset.act === 'more') { e.stopPropagation(); return menuFor(it, act) }
-  preview(it)
+  go(routeFor(it))
 }
 function onContext(e) {
   const r = e.target.closest('.tr-row'), it = r && byId(r.dataset.id)
@@ -178,20 +276,16 @@ function onContext(e) {
 function onKey(e) {
   const x = T
   if (!x) return
-  if (x.prev && e.key === 'Escape' && !e.defaultPrevented) {
-    // Inside a folder's note: back to the folder; otherwise back to the list.
-    e.preventDefault()
-    return x.prev.inner ? preview(x.prev.it) : showList()
-  }
+  if (x.route && x.route.id != null && e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); return back() }
   const r = e.target.closest && e.target.closest('.tr-row')
   if (!r || e.target !== r) return
   const all = rows(), i = all.indexOf(r), it = byId(r.dataset.id)
-  const go = n => { const t = all[Math.max(0, Math.min(all.length - 1, n))]; if (t) { t.focus(); t.scrollIntoView({ block: 'nearest' }) } }
-  if (e.key === 'ArrowDown') go(i + 1)
-  else if (e.key === 'ArrowUp') { if (i === 0) x.search.focus(); else go(i - 1) }
-  else if (e.key === 'Home') go(0)
-  else if (e.key === 'End') go(all.length - 1)
-  else if (e.key === 'Enter' || e.key === ' ') { if (it) preview(it) }
+  const to = n => { const t = all[Math.max(0, Math.min(all.length - 1, n))]; if (t) { t.focus(); t.scrollIntoView({ block: 'nearest' }) } }
+  if (e.key === 'ArrowDown') to(i + 1)
+  else if (e.key === 'ArrowUp') { if (i === 0) x.search.focus(); else to(i - 1) }
+  else if (e.key === 'Home') to(0)
+  else if (e.key === 'End') to(all.length - 1)
+  else if (e.key === 'Enter' || e.key === ' ') { if (it) go(routeFor(it)) }
   // Delete, or the Mac keyboard's delete key (Backspace).
   else if (e.key === 'Delete' || e.key === 'Backspace') { if (it) askDelete(it) }
   else return
@@ -199,6 +293,9 @@ function onKey(e) {
 }
 
 // ---------- actions ----------
+// Leaving a preview after the item left the trash: the list, replacing this entry.
+function leavePreview() { if (T && T.route && T.route.id != null) go({ id: null }, true) }
+
 async function restore(it, btn) {
   const x = T, { ctx } = x
   if (btn) { btn.disabled = true; btn.textContent = 'Restoring…' }
@@ -212,10 +309,9 @@ async function restore(it, btn) {
   }
   const now = display({ ...it, name: base(r.path) }), renamed = r.path !== it.path
   ctx.toast(renamed ? `Restored “${display(it)}” as “${now}”` : `Restored “${display(it)}”`, null, { label: 'Open', run: () => ctx.open(r.path, it.is_dir) })
+  if (T === x) { x.list = x.list.filter(o => o.id !== it.id); leavePreview() }
   await ctx.restored()
-  if (T !== x) return
-  if (x.prev) showList()
-  load(true)
+  if (T === x) load(true)
 }
 
 async function askDelete(it) {
@@ -226,7 +322,8 @@ async function askDelete(it) {
   catch (e) { ctx.toastErr(e, e.status === 404 ? 'That item isn’t in the trash anymore.' : 'Couldn’t delete “' + name + '”: ' + e.message); if (T === x) load(true); return }
   ctx.toast(`Deleted “${name}” forever`)
   if (T !== x) return
-  if (x.prev) showList()
+  x.list = x.list.filter(o => o.id !== it.id)
+  leavePreview()
   load(true)
 }
 
@@ -240,7 +337,7 @@ async function askEmpty() {
   if (T === x) load(true)
 }
 
-// ---------- preview ----------
+// ---------- views ----------
 function showList() {
   const x = T
   if (!x) return
@@ -249,59 +346,86 @@ function showList() {
   x.prev = null; x.pseq++
   x.prevView.hidden = true; x.prevView.replaceChildren()
   x.listView.hidden = false
+  x.ctx.crumbs([{ text: 'Trash' }])
   if (back) {
+    // Back from a preview: where the list was, on the same row.
     x.ctx.scroller().scrollTop = x.listTop
-    const r = rows().find(o => o.dataset.id === x.focus) || rows()[0]
+    const r = rows().find(o => o.dataset.id === x.focus)
     if (r) r.focus({ preventScroll: true })
   }
+}
+
+function showView(...kids) {
+  const x = T
+  if (!x.prev) x.listTop = x.ctx.scroller().scrollTop
+  x.viewer?.destroy(); x.viewer = null
+  x.pseq++
+  x.prevView.replaceChildren(...kids.filter(Boolean))
+  x.listView.hidden = true; x.prevView.hidden = false
+  x.ctx.scroller().scrollTop = 0
+  // Focus the view itself (no ring on Back after a click); Tab reaches Back next.
+  x.prevView.focus({ preventScroll: true })
+}
+
+function showMissing() {
+  const x = T, { el } = x.ctx
+  x.prev = { it: { id: x.route && x.route.id }, missing: true }
+  x.ctx.crumbs([{ text: 'Trash', hash: hashOf({ id: null }) }, { text: 'Not found' }])
+  showView(el('div.tr-missing', {},
+    el('h2', { text: 'This item is no longer in the trash' }),
+    el('p', { text: 'It was restored or deleted forever.' }),
+    el('a.btn.small', { href: hashOf({ id: null }), onclick: e => { e.preventDefault(); go({ id: null }) } }, 'Back to the trash')))
 }
 
 // `inner`: a note inside a trashed folder (its path inside the folder).
 async function preview(it, inner) {
   const x = T, { el, I, api, fileKind, typeLabel, fmtSize, KIND_ICON } = x.ctx
-  if (!x.prev) x.listTop = x.ctx.scroller().scrollTop
-  x.viewer?.destroy(); x.viewer = null
-  x.prev = { it, inner }
-  const seq = ++x.pseq
   const name = display(it)
   const restoreBtn = el('button.btn.small.primary', { type: 'button', 'data-label': it.is_dir ? 'Restore folder' : 'Restore', text: it.is_dir ? 'Restore folder' : 'Restore', onclick: e => restore(it, e.currentTarget) })
   const more = el('button.icon-btn.tr-pmore', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more, onclick: e => x.ctx.menu([['Restore', () => restore(it)], null, ['Delete forever', () => askDelete(it), 'danger']], e.currentTarget) })
-  const backBtn = el('button.icon-btn.tr-back', { type: 'button', title: inner ? 'Back to ' + name : 'Back to the trash', 'aria-label': inner ? 'Back to ' + name : 'Back to the trash', html: I.back, onclick: () => (inner ? preview(it) : showList()) })
-  const title = inner ? base(inner).replace(/\.md$/i, '') : name
-  const crumbs = inner ? [name, ...parentOf(inner).split('/').filter(Boolean)].join(' / ') : null
-  const meta = [`Deleted ${dayName(it.deleted_at).replace(/^(Today|Yesterday)$/, s => s.toLowerCase())} at ${hm(it.deleted_at)}`, it.label && (it.label === 'You' ? 'by you' : 'by a shared link'), 'from ' + folderOf(it)].filter(Boolean).join(' · ')
+  const backLabel = inner ? 'Back to ' + name : 'Back to the trash'
+  const backBtn = el('button.icon-btn.tr-back', { type: 'button', title: backLabel, 'aria-label': backLabel, html: I.back, onclick: back })
+  const title = inner ? noMd(base(inner)) : name
+  const crumbs = [{ text: 'Trash', hash: hashOf({ id: null }) }, { text: name, hash: hashOf(routeFor(it)) }]
+  if (inner) {
+    const dirs = parentOf(inner).split('/').filter(Boolean)
+    dirs.forEach(d => crumbs.push({ text: d }))
+    crumbs.push({ text: title })
+  }
+  const left = leftText(daysLeft(it, x.days))
+  const meta = [`Deleted ${dayName(it.deleted_at).replace(/^(Today|Yesterday)$/, s => s.toLowerCase())} at ${hm(it.deleted_at)}`,
+    it.by && it.by !== 'owner' && 'by a shared link', it.legacy ? 'original location unknown' : 'from ' + folderOf(it), left].filter(Boolean).join(' · ')
   const head = el('header.tr-phead', {}, backBtn,
-    el('span.tr-pico', { html: inner ? I.page : icon(it) }),
-    el('div.tr-ptitles', {}, crumbs && el('p.tr-pcrumbs', { text: crumbs }), el('h1.tr-pname', { text: title, title }), el('p.tr-pmeta', { text: meta })),
+    el('span.tr-pico.k-' + (inner ? 'note' : kindOf(it)), { html: inner ? I.page : icon(it) }),
+    el('div.tr-ptitles', {}, inner && el('p.tr-pcrumbs', { text: [name, ...parentOf(inner).split('/').filter(Boolean)].join(' / ') }), el('h1.tr-pname', { text: title, title }), el('p.tr-pmeta', { text: meta, title: it.legacy ? UNKNOWN_TIP : null })),
     el('div.tr-pacts', {}, restoreBtn, more))
   const body = el('div.tr-pbody', {}, el('p.tr-note', { text: 'Loading…' }))
   const plainFile = !it.is_dir && !isNote(it.name)
   const ro = !plainFile && el('p.tr-ro', {}, el('span', { html: I.lock }), it.is_dir && !inner ? 'This folder is in the trash. Restore it to work with what’s inside.' : 'In the trash: read-only. Restore it to edit.')
-  x.prevView.replaceChildren(...[head, ro, body].filter(Boolean))
-  x.listView.hidden = true; x.prevView.hidden = false
-  x.ctx.scroller().scrollTop = 0
-  // Focus the preview itself (no ring on Back after a click); Tab reaches Back next.
-  x.prevView.focus({ preventScroll: true })
+  x.ctx.crumbs(crumbs)
+  showView(head, ro, body)
+  x.prev = { it, inner }
+  const seq = x.pseq
   const stale = () => T !== x || seq !== x.pseq
-  const fail = e => { if (!stale()) body.replaceChildren(el('p.tr-note', { text: e.status === 404 ? 'This isn’t in the trash anymore.' : 'Couldn’t load the preview. ' + e.message })) }
+  const fail = e => { if (stale()) return; if (e.status === 404 || e.status === 400) showMissing(); else body.replaceChildren(el('p.tr-note', { text: 'Couldn’t load the preview. ' + e.message })) }
   if (it.is_dir && !inner) {
     let nodes
-    try { nodes = await api('GET', '/api/trash/tree?id=' + encodeURIComponent(it.id)) } catch (e) { return fail(e) }
+    try { nodes = await api('GET', '/api/trash/tree?id=' + enc(it.id)) } catch (e) { return fail(e) }
     if (stale()) return
     body.replaceChildren(folderList(it, nodes || []))
     return
   }
-  if (!it.is_dir && !isNote(it.name)) {
+  if (plainFile) {
     const k = fileKind(it.name)
     body.replaceChildren(el('div.tr-card', {},
-      el('span.tr-card-ico', { html: I[KIND_ICON[k]] }),
+      el('span.tr-card-ico.k-' + kindOf(it), { html: I[KIND_ICON[k]] }),
       el('p.tr-card-name', { text: it.name }),
       el('p.muted', { text: [typeLabel(it.name), fmtSize(it.size)].filter(Boolean).join(' · ') }),
       el('p.muted', { text: 'Files in the trash can’t be opened. Restore it to view or download it.' })))
     return
   }
   let r
-  try { r = await api('GET', '/api/trash/note?id=' + encodeURIComponent(it.id) + (inner ? '&path=' + encodeURIComponent(inner) : '')) } catch (e) { return fail(e) }
+  try { r = await api('GET', '/api/trash/note?id=' + enc(it.id) + (inner ? '&path=' + enc(inner) : '')) } catch (e) { return fail(e) }
   if (stale()) return
   if (!r.content.trim()) { body.replaceChildren(el('p.tr-note', { text: 'This page is empty.' })); return }
   const host = el('div.tr-doc')
@@ -315,10 +439,11 @@ function folderList(it, nodes) {
   const out = []
   const walk = (ns, depth) => ns.forEach(n => {
     const note = !n.dir && isNote(n.path)
-    const label = n.dir ? n.name : note ? n.name.replace(/\.md$/i, '') : n.name
+    const label = note ? noMd(n.name) : n.name
     const kids = [el('span.tr-fico', { html: n.dir ? I.folder : nodeIcon(n) }), el('span.tr-fname', { text: label })]
+    const route = { id: it.id, folder: true, inner: n.path }
     const r = note
-      ? el('button.tr-frow.note', { type: 'button', onclick: () => preview(it, n.path) }, ...kids)
+      ? el('a.tr-frow.note', { href: hashOf(route), onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); go(route) } }, ...kids)
       : el('div.tr-frow' + (n.dir ? '.dir' : '.file'), {}, ...kids)
     r.style.setProperty('--depth', depth)
     out.push(r)
