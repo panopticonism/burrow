@@ -11,6 +11,7 @@ mod migrate;
 mod notes;
 mod props;
 mod shares;
+mod trash;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -50,6 +51,8 @@ pub struct AppState {
     pub max_upload: u64,
     /// History retention in days (`BURROW_HISTORY_DAYS`, default 365, 0 = forever).
     pub history_days: u64,
+    /// Trash retention in days (`BURROW_TRASH_DAYS`, default 0 = forever).
+    pub trash_days: u64,
 }
 
 fn max_upload_from_env() -> u64 {
@@ -66,6 +69,13 @@ fn history_days_from_env() -> u64 {
     match env::var("BURROW_HISTORY_DAYS") {
         Ok(v) if !v.trim().is_empty() => v.trim().parse().unwrap_or_else(|_| fail(format!("invalid BURROW_HISTORY_DAYS: {v}"))),
         _ => 365,
+    }
+}
+
+fn trash_days_from_env() -> u64 {
+    match env::var("BURROW_TRASH_DAYS") {
+        Ok(v) if !v.trim().is_empty() => v.trim().parse().unwrap_or_else(|_| fail(format!("invalid BURROW_TRASH_DAYS: {v}"))),
+        _ => 0,
     }
 }
 
@@ -131,6 +141,7 @@ fn build_state() -> AppState {
         write_lock: Mutex::new(()),
         max_upload: max_upload_from_env(),
         history_days: history_days_from_env(),
+        trash_days: trash_days_from_env(),
     }
 }
 
@@ -151,6 +162,7 @@ pub fn test_state(root: &Path) -> AppState {
         write_lock: Mutex::new(()),
         max_upload: 1024,
         history_days: 365,
+        trash_days: 0,
     }
 }
 
@@ -205,6 +217,12 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/history", get(history::list))
         .route("/api/history/version", get(history::get_version))
         .route("/api/history/restore", post(history::restore))
+        .route("/api/trash", get(trash::list))
+        .route("/api/trash/restore", post(trash::restore))
+        .route("/api/trash/delete", post(trash::delete))
+        .route("/api/trash/empty", post(trash::empty))
+        .route("/api/trash/note", get(trash::note))
+        .route("/api/trash/tree", get(trash::tree))
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(security_headers))
@@ -275,6 +293,20 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("runtime: {e}")));
     rt.block_on(async {
         let state = Arc::new(build_state());
+        if state.trash_days > 0 {
+            // Retention: at startup, then once a day.
+            let st = state.clone();
+            tokio::spawn(async move {
+                loop {
+                    let s = st.clone();
+                    let n = tokio::task::spawn_blocking(move || trash::purge_older(&s, s.trash_days, history::now_ms())).await.unwrap_or(0);
+                    if n > 0 {
+                        println!("burrow: removed {n} item(s) older than {} days from the trash", st.trash_days);
+                    }
+                    tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+                }
+            });
+        }
         let addr = addr_from_env();
         let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| fail(format!("binding {addr}: {e}")));
         println!("burrow: serving {} on http://{addr}", state.root.display());

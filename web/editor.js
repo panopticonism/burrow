@@ -246,7 +246,47 @@ function onEdgeLine(el, top) {
   const b = el.getBoundingClientRect(), lh = parseFloat(getComputedStyle(el).lineHeight) || 24
   return top ? r.top < b.top + lh * 0.75 : r.bottom > b.bottom - lh * 0.75
 }
-const autosize = ta => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px' }
+const autosize = ta => {
+  ta.style.height = 'auto'
+  if (!ta.classList.contains('bw-src')) { ta.style.height = ta.scrollHeight + 'px'; return }
+  // code: room for a horizontal scrollbar too, and keep the highlight layer under the text
+  ta.style.height = ta.scrollHeight + ta.offsetHeight - ta.clientHeight + 'px'
+  syncScroll(ta)
+}
+
+// ---- code highlighting (lazy): a highlighted <pre> sits under the transparent textarea
+let HL = null, hlP = null
+const loadHL = () => (hlP ||= import('./highlight.js').then(m => (HL = m), e => { hlP = null; throw e }))
+const hlHtml = b => HL ? HL.highlight(b.text, b.lang) : escapeHtml(b.text)
+function syncScroll(ta) {
+  const p = ta.previousSibling
+  if (p && p.scrollLeft !== ta.scrollLeft) p.scrollLeft = ta.scrollLeft
+}
+// Chrome rounds each inline box to 1/64 px, so a highlight layer with one span per token would drift
+// from the textarea's single run of text along a long line. A monospace advance that is a whole number
+// of 64ths cannot drift: nudge the code size (by well under 0.1%) to get one.
+function snapCodeSize(el) {
+  try {
+    const fam = getComputedStyle(el).getPropertyValue('--mono').trim() || 'monospace', c = document.createElement('canvas').getContext('2d')
+    c.font = '13.5px ' + fam
+    const a = c.measureText('0'.repeat(64)).width / 64
+    if (a > 0) el.style.setProperty('--code-fs', 13.5 * (Math.round(a * 64) / 64) / a + 'px')
+  } catch {}
+}
+function codeLabel(b) {
+  const l = b.lang || ''
+  if (!l) return 'Plain text'
+  if (l === 'mermaid') return 'Mermaid'
+  if (l === 'dashboard') return 'Dashboard' + (b.arg ? ' · ' + b.arg : '')
+  return HL?.langOf(l)?.label || l
+}
+const svg = d => `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const CODE_ICON = {
+  copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/>'),
+  done: svg('<path d="M3.5 8.5l3 3 6-7"/>'),
+  wrap: svg('<path d="M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5"/><path d="M10 10.5 8.5 12l1.5 1.5M2.5 12h3"/>'),
+  chev: '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>',
+}
 
 // ---- mermaid (lazy)
 let mermaidP = null, mermaidQ = Promise.resolve(), mermaidTheme = null, mSeq = 0
@@ -363,6 +403,7 @@ export class Editor {
     this.embOpen.clear()
     this.dropFresh()
     this.kmenu?.()
+    this.lmenu?.close(false)
     this.clearHistory()
     this.render()
   }
@@ -372,7 +413,7 @@ export class Editor {
     return serialize(blank ? [] : B, { ...this.doc, frontmatter: this.doc.frontmatter || '' })
   }
   get frontmatter() { return this.doc.frontmatter }
-  setReadOnly(v) { this.ro = !!v; this.pending = this.group = null; this.propDraft = null; this.coOpen.clear(); this.slash?.close(); this.render() }
+  setReadOnly(v) { this.lmenu?.close(false); this.ro = !!v; this.pending = this.group = null; this.propDraft = null; this.coOpen.clear(); this.slash?.close(); this.render() }
   get readOnly() { return this.ro }
   focusStart() {
     const i = this.visible().find(() => true)
@@ -975,7 +1016,7 @@ export class Editor {
       const p = this.prevVisible(e.i)
       if (p >= a.i) e = TEXT.has(this.blocks[p].type) ? { i: p, off: plainLen(this.textEl(p)) } : { i: p, off: null, side: true }
     }
-    const host = n => elOf(n).closest('.bw-t, .bw-cell, .bw-co-title')
+    const host = n => elOf(n).closest('.bw-t, .bw-cell, .bw-co-title, .bw-hl')
     const hs = host(r.startContainer)
     return { s: a, e, collapsed: r.collapsed, cross: a.i !== e.i, native: !!hs && hs === host(r.endContainer) }
   }
@@ -994,7 +1035,8 @@ export class Editor {
       if (pr) return { k: 'prop', key: a.closest('.bw-prop')?.dataset.key ?? null, part: a.dataset.part || null }
       const id = a.closest('.bw-b')?.dataset.id
       if (!id) return null
-      if (a.matches('textarea, input')) return { id, k: a.classList.contains('bw-lang') ? 'lang' : 'ta', s: a.selectionStart, e: a.selectionEnd }
+      if (a.matches('textarea, input')) return { id, k: 'ta', s: a.selectionStart, e: a.selectionEnd }
+      if (a.classList.contains('bw-code-lang')) return { id, k: 'lang' }
       if (a.classList.contains('bw-cell')) return { id, k: 'cell', r: +a.dataset.r, c: +a.dataset.c, s: caretOffset(a), e: caretOffset(a, true) }
       if (a.classList.contains('bw-co-title')) return { id, k: 'title', s: caretOffset(a), e: caretOffset(a, true) }
       return { id, k: 'el' }
@@ -1016,12 +1058,15 @@ export class Editor {
   restoreSel(st) {
     if (this.ro) return
     const el = st && this.els.get(st.id ?? st.a?.id)
-    if (st?.k === 'ta' || st?.k === 'lang') {
-      const x = el?.querySelector(st.k === 'ta' ? 'textarea' : '.bw-lang')
+    if (st?.k === 'lang') {
+      const x = el?.querySelector('.bw-code-lang')
+      if (x) return x.focus()
+    } else if (st?.k === 'ta') {
+      const x = el?.querySelector('textarea')
       if (x) {
-        if (st.k === 'ta') el.classList.add('bw-editing')
+        el.classList.add('bw-editing')
         x.focus()
-        if (st.k === 'ta') autosize(x)
+        autosize(x)
         x.setSelectionRange(st.s, st.e)
         return
       }
@@ -1551,20 +1596,57 @@ export class Editor {
     return w
   }
 
+  // A code block: header (wrap, copy, language) over a highlighted <pre>; while editing, a
+  // transparent textarea with identical metrics lies on top of it and does the editing.
   renderCode(w, b) {
-    const head = h('div', 'bw-code-head'), lang = h('input', 'bw-lang')
-    lang.value = (b.lang || '') + (b.arg ? ' ' + b.arg : '')
-    lang.placeholder = 'plain text'
-    lang.spellcheck = false
-    lang.disabled = this.ro
-    lang.setAttribute('aria-label', 'Language')
-    head.append(lang)
-    const ta = h('textarea', 'bw-src')
-    ta.value = b.text
-    ta.spellcheck = false
-    ta.readOnly = this.ro
-    ta.rows = 1
-    w.append(head, ta)
+    const ro = this.ro, box = h('div', 'bw-code-box'), head = h('div', 'bw-code-head')
+    w.classList.toggle('bw-wrap', !!this.wraps?.has(b.id))
+    const btn = (cls, html, title) => {
+      const x = h('button', 'bw-code-btn ' + cls)
+      x.type = 'button'
+      x.innerHTML = html
+      x.title = title
+      return x
+    }
+    const wrap = btn('bw-code-wrap', CODE_ICON.wrap, 'Wrap lines')
+    wrap.setAttribute('aria-label', 'Wrap lines')
+    wrap.setAttribute('aria-pressed', String(w.classList.contains('bw-wrap')))
+    const copy = btn('bw-code-copy', CODE_ICON.copy + '<span>Copy</span>', 'Copy code')
+    const lang = h(ro ? 'span' : 'button', 'bw-code-lang')
+    lang.append(h('span', 'bw-code-lang-t', codeLabel(b)))
+    lang.classList.toggle('bw-code-plain', !b.lang)
+    if (!ro) {
+      lang.type = 'button'
+      lang.insertAdjacentHTML('beforeend', CODE_ICON.chev)
+      lang.title = 'Change language'
+      lang.setAttribute('aria-haspopup', 'listbox')
+      lang.setAttribute('aria-expanded', 'false')
+    }
+    head.append(wrap, copy, lang)
+    const body = h('div', 'bw-code-body'), pre = h('pre', 'bw-hl'), code = h('code')
+    code.innerHTML = hlHtml(b)
+    pre.append(code)
+    body.append(pre)
+    if (!ro) {
+      pre.setAttribute('aria-hidden', 'true')
+      const ta = h('textarea', 'bw-src')
+      ta.value = b.text
+      ta.spellcheck = false
+      ta.rows = 1
+      ta.setAttribute('aria-label', codeLabel(b) + ' code')
+      ta.setAttribute('autocapitalize', 'off')
+      ta.setAttribute('autocomplete', 'off')
+      ta.addEventListener('scroll', () => syncScroll(ta))
+      body.append(ta)
+    }
+    box.append(head, body)
+    w.append(box)
+    if (!HL) loadHL().then(() => this.rehighlight(), () => {})
+    if (!this.codeFs) {
+      this.codeFs = true
+      snapCodeSize(this.root)
+      document.fonts?.ready.then(() => snapCodeSize(this.root))
+    }
     if (b.lang === 'mermaid') {
       w.classList.add('bw-mermaid')
       const d = h('div', 'bw-diagram')
@@ -1577,6 +1659,175 @@ export class Editor {
       w.append(d)
       this.drawDashboard(b, d)
     }
+  }
+
+  // the highlighter arrived (or a block changed): repaint every code block's highlight layer and label
+  rehighlight(only) {
+    for (const b of only ? [only] : this.blocks) {
+      if (b.type !== 'code') continue
+      const el = this.els.get(b.id), c = el?.querySelector('.bw-hl > code')
+      if (!c) continue
+      c.innerHTML = hlHtml(b)
+      if (!only) {
+        el.querySelector('.bw-code-lang-t').textContent = codeLabel(b)
+        el.querySelector('.bw-src')?.setAttribute('aria-label', codeLabel(b) + ' code')
+      }
+    }
+  }
+
+  // Header buttons of a code block (also in read-only mode).
+  codeAct(b, w, x) {
+    if (x.classList.contains('bw-code-copy')) return this.copyCode(b, x)
+    if (x.classList.contains('bw-code-wrap')) {
+      this.wraps ||= new Set()
+      const on = !this.wraps.has(b.id)
+      if (on) this.wraps.add(b.id); else this.wraps.delete(b.id)
+      w.classList.toggle('bw-wrap', on)
+      x.setAttribute('aria-pressed', String(on))
+      const ta = w.querySelector('.bw-src')
+      if (ta) autosize(ta)
+      return
+    }
+    if (x.classList.contains('bw-code-lang') && !this.ro) return this.openLangMenu(b, x)
+  }
+  async copyCode(b, x) {
+    const text = b.text
+    let ok = false
+    try { await navigator.clipboard.writeText(text); ok = true } catch {}
+    if (!ok) {
+      // no async clipboard (plain http): a hidden textarea and the copy command
+      const prev = document.activeElement, s = prev?.matches?.('textarea, input') ? [prev.selectionStart, prev.selectionEnd] : null
+      const t = document.createElement('textarea')
+      t.value = text
+      t.setAttribute('readonly', '')
+      t.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none'
+      document.body.append(t)
+      t.select()
+      try { ok = document.execCommand('copy') } catch {}
+      t.remove()
+      if (prev && prev !== document.body) { prev.focus({ preventScroll: true }); if (s) prev.setSelectionRange(...s) }
+    }
+    clearTimeout(x.bwT)
+    x.classList.toggle('bw-copied', ok)
+    x.innerHTML = ok ? CODE_ICON.done + '<span>Copied</span>' : CODE_ICON.copy + '<span>Copy failed</span>'
+    x.bwT = setTimeout(() => { x.classList.remove('bw-copied'); x.innerHTML = CODE_ICON.copy + '<span>Copy</span>' }, 1500)
+  }
+
+  // Language picker: a filterable listbox in the app's menu look; a custom name can be typed.
+  openLangMenu(b, btn) {
+    if (this.lmenu) { const same = this.lmenu.btn === btn; this.lmenu.close(false); if (same) return }
+    // where undo puts the caret back: where it was, or (opened from outside the text) this button
+    const s0 = this.selState(), st = s0 && (s0.id ?? s0.a?.id) ? s0 : { id: b.id, k: 'lang' }
+    const cur = b.lang || '', curName = HL?.langOf(cur)?.name ?? cur
+    const base = [{ v: '', label: 'Plain text', keys: ['plain', 'text', 'plaintext'] },
+      ...[...(HL?.LANGS || []).filter(l => l.name !== 'plaintext'), { name: 'mermaid', label: 'Mermaid', aliases: ['diagram'] }]
+        .map(l => ({ v: l.name, label: l.label, keys: [l.name, ...l.aliases] })).sort((a, c) => a.label.localeCompare(c.label))]
+    if (cur && !base.some(o => o.v === curName)) base.unshift({ v: cur + (b.arg ? ' ' + b.arg : ''), label: codeLabel(b), keys: [cur], cur: true })
+    const menu = h('div', 'menu bw-lang-menu'), inp = h('input', 'bw-lang-filter'), list = h('div', 'bw-lang-list')
+    const id = 'bwl' + (++mSeq)
+    inp.type = 'text'
+    inp.placeholder = 'Search or type a language'
+    inp.spellcheck = false
+    inp.setAttribute('autocomplete', 'off')
+    inp.setAttribute('autocapitalize', 'off')
+    inp.setAttribute('role', 'combobox')
+    inp.setAttribute('aria-expanded', 'true')
+    inp.setAttribute('aria-controls', id)
+    inp.setAttribute('aria-label', 'Language')
+    list.id = id
+    list.setAttribute('role', 'listbox')
+    list.setAttribute('aria-label', 'Languages')
+    menu.append(inp, list)
+    let items = [], active = 0
+    const setActive = n => {
+      if (!items.length) return inp.removeAttribute('aria-activedescendant')
+      active = (n + items.length) % items.length
+      items.forEach((o, j) => o.classList.toggle('bw-active', j === active))
+      inp.setAttribute('aria-activedescendant', items[active].id)
+      items[active].scrollIntoView({ block: 'nearest' })
+    }
+    const fill = () => {
+      const q = inp.value.trim().replace(/`/g, ''), ql = q.toLowerCase()
+      const opts = !ql ? base : base.filter(o => o.label.toLowerCase().includes(ql) || o.keys.some(k => k.startsWith(ql)))
+      const exact = ql && base.some(o => o.label.toLowerCase() === ql || o.keys.includes(ql.split(/\s+/)[0]) && !/\s/.test(ql))
+      const all = exact || !q ? opts : [...opts, { v: q, label: `Use “${q}”`, custom: true }]
+      list.textContent = ''
+      items = all.map((o, j) => {
+        const x = h('div', 'menu-item dd-item' + (o.custom ? ' bw-lang-custom' : ''))
+        x.id = id + '-' + j
+        x.setAttribute('role', 'option')
+        const on = !o.custom && (o.cur || o.v === curName)
+        x.setAttribute('aria-selected', String(on))
+        x.append(h('span', null, o.label), h('span', 'dd-check'))
+        if (on) x.lastChild.innerHTML = CODE_ICON.done
+        x.bwV = o.v
+        x.bwCustom = !!o.custom
+        list.append(x)
+        return x
+      })
+      if (!items.length) list.append(h('div', 'bw-lang-empty', 'No match'))
+      setActive(ql ? 0 : Math.max(0, items.findIndex(x => x.getAttribute('aria-selected') === 'true')))
+    }
+    const pick = x => { close(false); this.setCodeLang(b, x.bwV, x.bwCustom, st) }
+    const outside = e => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(false) }
+    const onView = e => { if (!menu.contains(e.target)) close(false) }
+    const close = focus => {
+      if (this.lmenu?.menu !== menu) return
+      this.lmenu = null
+      menu.remove()
+      btn.setAttribute('aria-expanded', 'false')
+      document.removeEventListener('pointerdown', outside, true)
+      removeEventListener('resize', onView)
+      removeEventListener('scroll', onView, true)
+      if (focus && btn.isConnected) btn.focus({ preventScroll: true })
+    }
+    inp.addEventListener('input', fill)
+    inp.addEventListener('keydown', e => {
+      if (e.isComposing) return
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setActive(active + (e.key === 'ArrowDown' ? 1 : -1)) }
+      else if (e.key === 'Home' && !inp.value) { e.preventDefault(); setActive(0) }
+      else if (e.key === 'End' && !inp.value) { e.preventDefault(); setActive(items.length - 1) }
+      else if (e.key === 'Enter') { e.preventDefault(); if (items[active]) pick(items[active]) }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true) }
+      else if (e.key === 'Tab') close(false)
+    })
+    list.addEventListener('mousedown', e => e.preventDefault())
+    list.addEventListener('pointermove', e => { const x = e.target.closest('[role=option]'); if (x) setActive(items.indexOf(x)) })
+    list.addEventListener('click', e => { const x = e.target.closest('[role=option]'); if (x) pick(x) })
+    fill()
+    document.body.append(menu)
+    const r = btn.getBoundingClientRect(), vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight
+    const mh = menu.offsetHeight, up = r.bottom + 4 + mh > vh - 8 && r.top - 4 - mh > 8
+    menu.style.top = (up ? r.top - 4 - mh : r.bottom + 4) + 'px'
+    menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px'
+    btn.setAttribute('aria-expanded', 'true')
+    this.lmenu = { menu, btn, close }
+    document.addEventListener('pointerdown', outside, true)
+    addEventListener('resize', onView)
+    addEventListener('scroll', onView, true)
+    inp.focus({ preventScroll: true })
+    items[active]?.scrollIntoView({ block: 'center' })
+  }
+  // set a code block's language (undoable). A typed "dashboard finance" also sets the argument.
+  setCodeLang(b, v, custom, st) {
+    if (this.get(b.id) !== b || this.ro) return
+    const [lang = '', ...rest] = String(v).trim().replace(/`/g, '').split(/\s+/)
+    const arg = custom && rest.length ? rest.join(' ') : b.arg
+    const back = () => {
+      if (st?.k === 'ta' && st.id === b.id) this.restoreSel(st)
+      else this.els.get(b.id)?.querySelector('.bw-code-lang')?.focus({ preventScroll: true })
+    }
+    if (lang === (b.lang || '') && (arg || '') === (b.arg || '')) return back()
+    this.commit()
+    this.group = null
+    this.pending = this.snap(st)
+    b.lang = lang
+    if (arg) b.arg = arg; else delete b.arg
+    this.render()
+    // diagrams and dashboards hide their header unless edited: go to the source
+    if (lang === 'mermaid' || lang === 'dashboard') this.focus(b.id, st?.k === 'ta' && st.id === b.id ? st.s : 'end')
+    else back()
+    this.changed()
   }
 
   // ```dashboard <name>: a registered calculator computes tables from this page's markdown.
@@ -1686,7 +1937,7 @@ export class Editor {
       setCaret(t, at === 'end' ? plainLen(t) : typeof at === 'number' ? at : 0)
       reveal(t)
     } else if (b.type === 'code') {
-      if (at === 'lang') return el.querySelector('.bw-lang').focus()
+      if (at === 'lang') return el.querySelector('.bw-code-lang')?.focus()
       const ta = el.querySelector('textarea')
       el.classList.add('bw-editing')
       ta.focus()
@@ -1804,6 +2055,7 @@ export class Editor {
       markEmpty(tg)
     } else if (tg.classList.contains('bw-src')) {
       b.text = tg.value
+      this.rehighlight(b)
       autosize(tg)
       if (b.lang === 'mermaid') {
         clearTimeout(this.timers.get(b.id))
@@ -1812,14 +2064,6 @@ export class Editor {
           if (d) this.drawMermaid(b, d)
         }, 400))
       }
-    } else if (tg.classList.contains('bw-lang')) {
-      const kind = l => l === 'mermaid' || l === 'dashboard' ? l : ''
-      const was = kind(b.lang)
-      // "dashboard finance" typed in the language box: first word is the language, the rest its argument.
-      const [lang = '', ...rest] = tg.value.trim().replace(/`/g, '').split(/\s+/)
-      b.lang = lang
-      if (rest.length) b.arg = rest.join(' '); else delete b.arg
-      if (was !== kind(b.lang)) this.render({ id: b.id, at: 'lang' })
     } else return
     this.afterInput()
     this.changed()
@@ -1886,8 +2130,9 @@ export class Editor {
     if (t.classList?.contains('bw-cell')) return c && this.keyCell(e, c)
     if (t.classList?.contains('bw-co-title')) return c && this.keyTitle(e, c)
     if (t.classList?.contains('bw-src')) return c && this.keyCode(e, c)
-    if (t.classList?.contains('bw-lang')) {
-      if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); this.focus(c.b.id, 'start') }
+    if (t.classList?.contains('bw-code-lang')) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); this.openLangMenu(c.b, t) }
+      else if (e.key === 'Escape') { e.preventDefault(); this.focus(c.b.id, 'start') }
       return
     }
     if (c?.b.type === 'hr' && t === c.w) return this.keyHr(e, c)
@@ -2273,11 +2518,19 @@ export class Editor {
     const mod = e.metaKey || e.ctrlKey
     if (e.key === 'Tab' && !mod) {
       e.preventDefault()
-      this.record()
-      if (!e.shiftKey) t.setRangeText('  ', t.selectionStart, t.selectionEnd, 'end')
-      else {
-        const ls = t.value.lastIndexOf('\n', t.selectionStart - 1) + 1, n = /^ {0,2}/.exec(t.value.slice(ls))[0].length
-        if (n) t.setRangeText('', ls, ls + n, 'end')
+      const v = t.value, s0 = t.selectionStart, e0 = t.selectionEnd, multi = v.slice(s0, e0).includes('\n')
+      if (!e.shiftKey && !multi) { this.record(); t.setRangeText('  ', s0, e0, 'end') } else {
+        // indent / outdent every selected line (a selection ending at a line start leaves that line alone)
+        const ls = v.lastIndexOf('\n', s0 - 1) + 1, le = e0 > s0 && v[e0 - 1] === '\n' ? e0 - 1 : e0
+        let end = v.indexOf('\n', le)
+        if (end < 0) end = v.length
+        const old = v.slice(ls, end), lines = old.split('\n')
+        const out = lines.map(l => e.shiftKey ? l.replace(/^(?: {1,2}|\t)/, '') : l ? '  ' + l : l)
+        const neu = out.join('\n')
+        if (neu === old) return
+        this.record()
+        t.setRangeText(neu, ls, end)
+        t.setSelectionRange(Math.max(ls, s0 + out[0].length - lines[0].length), Math.max(ls, e0 + neu.length - old.length))
       }
       t.dispatchEvent(new Event('input', { bubbles: true }))
     } else if (e.key === 'Escape' || (mod && e.key === 'Enter')) {
@@ -2504,7 +2757,7 @@ export class Editor {
   // --------------------------------------------------------------- mouse
   onmousedown(e) {
     // keep focus in the table cell when using the table buttons
-    if (e.target.closest?.('.bw-tbtn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x')) e.preventDefault()
+    if (e.target.closest?.('.bw-tbtn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
   }
 
   onclick(e) {
@@ -2522,6 +2775,8 @@ export class Editor {
       return this.changed()
     }
     const c = this.ctx(e)
+    const cb = c?.b.type === 'code' && tgt.closest('.bw-code-btn, button.bw-code-lang')
+    if (cb) return this.codeAct(c.b, c.w, cb)
     if (c?.b.type === 'toggle' && tgt.closest('.bw-tog')) {
       const st = this.selState()
       this.record()

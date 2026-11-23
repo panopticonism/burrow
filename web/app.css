@@ -24,6 +24,7 @@
   --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --side-w: 260px;
+  --toast-act: #9ad8c4;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%236e6b63' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme: light dark;
 }
@@ -50,6 +51,7 @@
     --info-bg: #1e2c27;
     --info-border: #2c4239;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px -6px rgba(0, 0, 0, .55);
+    --toast-act: #1f5a4a;
   }
 }
 
@@ -164,6 +166,9 @@ input::placeholder { color: var(--faint); }
 .side-btn:hover { background: var(--hover); color: var(--fg); }
 .side-scroll { flex: 1; overflow: auto; padding: 6px 6px 16px; border-top: 1px solid var(--border); min-height: 0; }
 .side-foot { display: grid; padding: 6px; border-top: 1px solid var(--border); }
+.side-btn.active { background: var(--accent-tint); color: var(--fg); }
+.side-btn.active span:first-child { color: var(--accent); }
+.side-count { margin-left: auto; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
 
 /* ---------- tree ---------- */
 .tree { min-height: 100%; border-radius: var(--radius); transition: background-color .15s ease-out; }
@@ -348,6 +353,14 @@ input::placeholder { color: var(--faint); }
   box-shadow: var(--shadow); animation: pop .18s cubic-bezier(.16, 1, .3, 1); text-align: center;
 }
 .toast.err { background: var(--danger); color: #fff; }
+.toast.has-action { display: flex; align-items: center; gap: 14px; padding-right: 6px; text-align: left; pointer-events: auto; }
+.toast-msg { min-width: 0; overflow-wrap: anywhere; }
+.toast-act {
+  flex: none; height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent;
+  color: var(--toast-act); font-size: 14px; font-weight: 600; transition: background-color .15s ease-out;
+}
+.toast-act:hover { background: color-mix(in srgb, var(--bg) 14%, transparent); }
+.toast-act:focus-visible { outline: 2px solid var(--toast-act); outline-offset: 0; }
 .toast.progress { display: grid; gap: 7px; min-width: min(300px, calc(100vw - 32px)); text-align: left; }
 .toast-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .toast-bar { display: block; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--bg) 25%, transparent); overflow: hidden; }

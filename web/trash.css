@@ -1,0 +1,101 @@
+/* Trash page (trash.js). Uses shell tokens from app.css. */
+.trash { max-width: 760px; margin: 0 auto; padding: 48px 64px 96px; }
+
+/* header */
+.tr-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 16px 24px; margin: 0 0 28px; }
+.tr-titles { flex: 1 1 300px; min-width: 0; }
+.tr-h1 { margin: 0; font-size: 30px; line-height: 1.2; font-weight: 700; letter-spacing: -.02em; outline: none; }
+.tr-sub { margin: 6px 0 0; font-size: 14px; color: var(--muted); max-width: 60ch; text-wrap: pretty; }
+.tr-tools { display: flex; align-items: center; gap: 8px; }
+.tr-search-wrap { position: relative; display: block; }
+.tr-search-ico { position: absolute; left: 9px; top: 9px; color: var(--faint); pointer-events: none; }
+.tr-search-ico svg { width: 14px; height: 14px; }
+.trash .tr-search { width: 210px; height: 32px; padding-left: 30px; font-size: 14px; }
+.tr-search::-webkit-search-cancel-button { filter: grayscale(1); opacity: .5; }
+
+/* list */
+.tr-group + .tr-group { margin-top: 22px; }
+.tr-day { margin: 0 0 4px; padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.tr-rows { display: grid; }
+.tr-row {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) auto auto; align-items: center; gap: 2px 14px;
+  min-height: 54px; padding: 7px 8px 7px 10px; border-radius: var(--radius); cursor: pointer;
+  transition: background-color .15s ease-out;
+}
+.tr-row:hover, .tr-row:focus-within { background: var(--hover); }
+.tr-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tr-ico { display: grid; place-items: center; color: var(--muted); }
+.tr-main { display: grid; gap: 1px; min-width: 0; }
+.tr-name { font-size: 14.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-meta { display: flex; min-width: 0; font-size: 12.5px; color: var(--muted); }
+.tr-meta > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+.tr-meta > .tr-from { flex: 0 1 auto; min-width: 0; }
+.tr-meta > span + span::before { content: "·"; padding: 0 7px; color: var(--faint); }
+.tr-mwhen { display: none; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tr-when { display: grid; justify-items: end; gap: 1px; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tr-time { color: var(--fg); font-size: 13px; }
+.tr-acts { display: flex; align-items: center; gap: 2px; }
+.tr-row .tr-more { opacity: 0; }
+.tr-row:hover .tr-more, .tr-row:focus-within .tr-more, .tr-more.pressed { opacity: 1; }
+@media (hover: none) { .tr-row .tr-more { opacity: 1; } }
+.tr-note { margin: 0; padding: 12px 10px; font-size: 14px; color: var(--muted); }
+.tr-state { display: grid; justify-items: start; gap: 10px; padding: 12px 10px; font-size: 14px; color: var(--muted); }
+.tr-state p { margin: 0; }
+.tr-empty { padding: 72px 16px 40px; text-align: center; }
+.tr-empty h2 { margin: 0 0 6px; font-size: 18px; font-weight: 650; letter-spacing: -.01em; }
+.tr-empty p { margin: 0 auto; max-width: 42ch; color: var(--muted); font-size: 14px; text-wrap: pretty; }
+
+/* preview */
+.tr-prev { outline: none; }
+.tr-phead { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; min-width: 0; }
+.tr-back { margin-left: -6px; }
+.tr-pico { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 8px; background: var(--code-bg); border: 1px solid var(--border); color: var(--muted); }
+.tr-pico svg { width: 18px; height: 18px; }
+.tr-ptitles { flex: 1; min-width: 0; }
+.tr-pcrumbs { margin: 0; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-pname { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 650; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-pmeta { margin: 1px 0 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tr-pacts { display: flex; align-items: center; gap: 4px; flex: none; }
+.tr-ro {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 24px; padding: 8px 12px;
+  border: 1px solid var(--info-border); border-radius: var(--radius); background: var(--info-bg); font-size: 13.5px;
+}
+.tr-ro svg { width: 14px; height: 14px; color: var(--accent); }
+.tr-doc .bw-editor { padding-bottom: 0; cursor: default; }
+.tr-card {
+  display: grid; justify-items: center; gap: 6px; padding: 40px 24px; text-align: center;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--side-bg);
+}
+.tr-card-ico { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 6px; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); }
+.tr-card-ico svg { width: 22px; height: 22px; }
+.tr-card-name { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.tr-card .muted { text-wrap: pretty; }
+
+/* a trashed folder's contents */
+.tr-flist { display: grid; padding: 6px; border: 1px solid var(--border); border-radius: 8px; }
+.tr-frow {
+  --step: 18px;
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px 0 calc(8px + var(--depth, 0) * var(--step));
+  border: 0; border-radius: var(--radius); background: transparent; text-align: left; font-size: 14px; color: var(--fg);
+}
+.tr-frow.note { cursor: pointer; transition: background-color .15s ease-out; }
+.tr-frow.note:hover { background: var(--hover); }
+.tr-frow.note:focus-visible { outline-offset: -2px; }
+.tr-frow.file { color: var(--muted); }
+.tr-fico { display: grid; place-items: center; color: var(--muted); }
+.tr-fname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 759px) {
+  .trash { padding: 24px 16px 64px; }
+  .tr-head { margin-bottom: 20px; }
+  .tr-h1 { font-size: 26px; }
+  .tr-tools { width: 100%; }
+  .tr-search-wrap { flex: 1; }
+  .trash .tr-search { width: 100%; }
+  .tr-row { grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 4px 8px 8px; }
+  .tr-when { display: none; }
+  .tr-mwhen { display: block; }
+  .tr-phead { flex-wrap: wrap; }
+  .tr-ptitles { flex-basis: calc(100% - 90px); }
+  .tr-pacts { width: 100%; justify-content: flex-end; }
+}

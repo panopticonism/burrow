@@ -17,7 +17,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Obsidian vaults:** point burrow at an existing vault and untouched notes stay byte-for-byte identical.
 - **Sidebar:** folder tree with drag & drop, rename (or edit the page title), new page/folder, upload and search.
 - **Saving:** autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
-- **Trash:** deleted items go to `notes/.burrow/trash/`, never erased outright.
+- **Trash:** deleted pages, folders and files go to the Trash in the sidebar. Preview them, restore them to where they were (missing folders are recreated, history comes back too), or delete them forever. They stay until you empty the trash, or for `BURROW_TRASH_DAYS`.
 - **Look:** light and dark themes, and a mobile layout.
 
 ### Editor shortcuts
@@ -66,6 +66,7 @@ BURROW_PASSWORD=change-me ./target/release/burrow
 | `BURROW_SECURE_COOKIES` | `false` | Set to `true` when serving over HTTPS. |
 | `BURROW_MAX_UPLOAD_MB` | `25` | Largest file you can upload. |
 | `BURROW_HISTORY_DAYS` | `365` | How long page history is kept (`0` = forever). Recent versions are kept in full, older ones thinned to hourly, daily, then weekly. |
+| `BURROW_TRASH_DAYS` | `0` | Delete items from the trash for good once they've been there this many days, checked at startup and daily (`0` = keep until you empty it). |
 
 Put burrow behind a reverse proxy with HTTPS (Caddy, nginx, Traefik) before sharing links publicly. Share links carry their access token in the URL.
 
@@ -112,7 +113,7 @@ notes/
 └── .burrow/            # app state (hidden from the app)
     ├── shares.json     # share links (passwords stored as salted hashes)
     ├── password        # only if generated
-    └── trash/          # deleted items
+    └── trash/          # deleted items, each with a <name>.json record of where it came from
 ```
 
 Toggles are saved as `<details><summary>`, so GitHub and most other markdown viewers show them too.

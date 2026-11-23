@@ -52,6 +52,7 @@ const I = {
   back: svg('<path d="M10 4L6 8l4 4"/>'),
   link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
   upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
+  trash: svg('<path d="M2.75 4.25h10.5"/><path d="M6.25 4.25v-1.5h3.5v1.5"/><path d="M4 4.25l.6 8.6a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8.6"/><path d="M6.75 7v4M9.25 7v4"/>'),
   download: svg('<path d="M8 2.75v7.75M4.75 7.25L8 10.5l3.25-3.25"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
   // attachment types
   image: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.25"/><circle cx="5.75" cy="6.25" r="1.1"/><path d="M2.5 12l3.75-3.5 2.5 2.25 1.75-1.5 3 2.5"/>'),
@@ -202,10 +203,13 @@ async function api(method, url, body) {
 }
 
 // ---------- toasts ----------
-function toast(msg, kind) {
-  const t = el('div.toast' + (kind ? '.' + kind : ''), { role: 'status', text: msg });
+// `action` ({label, run}) adds a button, e.g. "Open" after a restore.
+function toast(msg, kind, action) {
+  const t = el('div.toast' + (kind ? '.' + kind : '') + (action ? '.has-action' : ''), { role: 'status' },
+    action ? el('span.toast-msg', { text: msg }) : msg,
+    action && el('button.toast-act', { type: 'button', text: action.label, onclick: () => { t.remove(); action.run(); } }));
   U.toasts.append(t);
-  setTimeout(() => t.remove(), 4000);
+  setTimeout(() => t.remove(), action ? 8000 : 4000);
 }
 function toastErr(e, msg) { if (e && e.status === 401) return; toast(msg || (e && e.message) || 'Something went wrong', 'err'); }
 
@@ -328,6 +332,7 @@ function buildShell() {
   U.page = el('article.page', { hidden: true }, U.title, U.host);
   U.empty = el('div.empty', { hidden: true });
   U.viewer = el('article.viewer', { hidden: true });
+  U.trash = el('div.trash-host', { hidden: true });
   // Version history: the owner and edit folder shares (read and page shares get 403).
   U.histBtn = S.canManage ? iconBtn('clock', 'Version history', toggleHistory, '.hist-btn') : null;
   if (U.histBtn) { U.histBtn.hidden = true; U.histBtn.setAttribute('aria-expanded', 'false'); }
@@ -343,6 +348,8 @@ function buildShell() {
     el('div.side-scroll', {}, U.tree, U.results),
     !share && el('div.side-foot', {},
       el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.link }), 'Shared links'),
+      U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
+        U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' })),
       el('button.side-btn', { type: 'button', onclick: logout }, 'Log out')));
 
   U.helpBtn = iconBtn('help', 'Keyboard shortcuts', e => helpPop(e.currentTarget), '.help');
@@ -354,7 +361,7 @@ function buildShell() {
   const shareBar = share && el('div.sharebar', {}, el('span', { html: S.canEdit ? I.link : I.lock }),
     el('span', { text: 'Shared with you · ' }), el('strong', { text: S.canEdit ? 'Can edit' : 'View only' }));
 
-  U.main = el('main.main', {}, top, shareBar, U.banner, el('div.scroll', {}, U.page, U.viewer, U.empty));
+  U.main = el('main.main', {}, top, shareBar, U.banner, el('div.scroll', {}, U.page, U.viewer, U.trash, U.empty));
   U.shell = el('div.shell' + (S.fileShare ? '.no-side' : '') + (S.canEdit ? '' : '.readonly'), {},
     !S.fileShare && side, el('div.scrim', { onclick: closeSide }), U.main);
   U.scroll = U.main.querySelector('.scroll');
@@ -385,17 +392,22 @@ async function start() {
   U.page.hidden = true; U.empty.hidden = true;
   try { await loadTree(); } catch (e) { toastErr(e); }
   const pend = S.pending; S.pending = null;
-  const first = parseHash() || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
-  const target = first && (S.nodes.has(first) || first === parseHash() || (pend && first === pend.path)) ? first : firstFile(S.tree);
-  if (target) await openPath(target, { replace: true });
-  if (!cur) showEmpty();
+  const wantTrash = parseHash() === TRASH, hash = wantTrash ? null : parseHash();
+  const first = hash || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
+  const target = first && (S.nodes.has(first) || first === hash || (pend && first === pend.path)) ? first : firstFile(S.tree);
+  if (wantTrash && !S.token) await openTrash();
+  else {
+    if (target) await openPath(target, { replace: true });
+    if (!cur) showEmpty();
+  }
+  trashCount();
   if (pend && cur && cur.path === pend.path && S.canEdit) {
     loading = true; try { editor.load(pend.content); } finally { loading = false; }
     cur.version = pend.version; onChange();
     toast('Restored your unsaved changes');
   }
   S.timers.push(setInterval(poll, 10000), setInterval(() => {
-    if (document.visibilityState === 'visible' && !S.renaming && !S.drag && !S.moving) loadTree().catch(() => {});
+    if (document.visibilityState === 'visible' && !S.renaming && !S.drag && !S.moving) { loadTree().catch(() => {}); trashCount(); }
   }, 30000));
 }
 
@@ -406,6 +418,7 @@ function firstFile(nodes) {
 }
 
 function showEmpty() {
+  leaveTrash();
   U.page.hidden = true; U.viewer.hidden = true; U.empty.hidden = false;
   if (U.viewer) U.viewer.replaceChildren();
   if (U.shareBtn) U.shareBtn.disabled = true;
@@ -630,16 +643,18 @@ async function move(from, to) {
 
 async function del(n) {
   const what = label(n.path, n.dir);
-  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + 'You can get it back from notes/.burrow/trash on the server.', ok: 'Move to trash', danger: true })) return;
+  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + (S.token ? 'The owner can restore it from their trash.' : 'You can restore it from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
   const affected = cur && inside(cur.path, n.path);
   if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
   try { await api('POST', '/api/delete', { path: n.path }); }
   catch (e) { return toastErr(e); }
   if (affected && cur && inside(cur.path, n.path)) closeNote();
   toast(`Moved “${what}” to the trash`);
+  trashCount();
   propsChanged();
   try { await loadTree(); } catch {}
-  if (!cur) showEmpty(); else await refsChanged();
+  if (S.inTrash) { if (trashM) trashM.refresh(); }
+  else if (!cur) showEmpty(); else await refsChanged();
 }
 
 function closeNote() {
@@ -728,15 +743,11 @@ function placePop(node, anchor, at) {
 document.addEventListener('mousedown', e => { if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target)) closePop(); });
 window.addEventListener('resize', closePop);
 
-function itemMenu(n, anchor, at) {
+// A menu of [label, run, 'danger'?] items (null = separator) at `anchor`, or at point `at`.
+function openMenu(items, anchor, at) {
   if (pop && pop.anchor === anchor && !at) return closePop();
   closePop();
-  const items = [];
-  if (n.dir && S.canManage) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
-  if (isFile(n)) items.push(['Download', () => download(n.path)]);
-  if (S.canManage) items.push(['Rename', () => renameInline(n)]);
-  if (S.canShare) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
-  if (S.canManage) items.push(null, ['Move to trash', () => del(n), 'danger']);
+  if (!items.length) return;
   const m = el('div.menu', { role: 'menu' }, items.map(it => it ? el('button.menu-item' + (it[2] ? '.' + it[2] : ''), {
     type: 'button', role: 'menuitem', text: it[0], onclick: () => { closePop(); it[1](); },
   }) : el('hr')));
@@ -748,9 +759,18 @@ function itemMenu(n, anchor, at) {
     else return;
     e.preventDefault();
   });
-  if (!items.length) return;
   placePop(m, anchor, at);
   m.querySelector('button').focus();
+}
+
+function itemMenu(n, anchor, at) {
+  const items = [];
+  if (n.dir && S.canManage) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
+  if (isFile(n)) items.push(['Download', () => download(n.path)]);
+  if (S.canManage) items.push(['Rename', () => renameInline(n)]);
+  if (S.canShare) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
+  if (S.canManage) items.push(null, ['Move to trash', () => del(n), 'danger']);
+  openMenu(items, anchor, at);
 }
 
 const MD_SHORTCUTS = [
@@ -965,6 +985,7 @@ async function openNote(path, opt = {}) {
   if (seq !== openSeq || !editor) return;
   clearTimeout(saveTimer);
   cur = { path, version: r.version, dirty: false, seq: 0, conflict: false, force: false, saved: '' };
+  leaveTrash();
   U.page.hidden = false; U.empty.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren();
   loading = true;
   try { editor.load(r.content); cur.saved = editor.markdown(); } finally { loading = false; }
@@ -1229,6 +1250,7 @@ async function openFile(path, opt = {}) {
   }
   clearTimeout(saveTimer);
   cur = { path, file: true, dirty: false, conflict: false };
+  leaveTrash();
   U.page.hidden = true; U.empty.hidden = true; U.viewer.hidden = false;
   hideBanner(); setStatus('');
   renderViewer();
@@ -1551,6 +1573,71 @@ function toggleHistory() {
   histP.then(m => m.toggle(HIST), e => { histP = null; toastErr(e, 'Couldn’t open history.'); });
 }
 
+// ---------- trash (trash.js + .css, loaded on first open) ----------
+// Route #/.trash: a segment starting with "." is never a valid note path, so it can't clash.
+const TRASH = '.trash';
+let trashP = null, trashM = null;
+const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce('/assets/trash.css')]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
+async function trashCount(list) {
+  if (S.token || !U.trashCount) return;
+  let n;
+  try { n = (list || await api('GET', '/api/trash')).length; } catch { return; }
+  if (!U.trashCount) return;
+  U.trashCount.textContent = n ? String(n) : '';
+  U.trashCount.hidden = !n;
+  U.trashBtn.setAttribute('aria-label', n ? `Trash, ${n} item${n === 1 ? '' : 's'}` : 'Trash');
+}
+async function openTrash() {
+  if (!S.started || S.token) return;
+  const seq = ++openSeq;
+  await flush();
+  if (seq !== openSeq) return;
+  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
+  let m;
+  try { m = await trashMod(); }
+  catch (e) { toastErr(e, 'Couldn’t open the trash.'); if (cur) setHash(cur.path, true); return; }
+  if (seq !== openSeq || !S.started) return;
+  clearTimeout(saveTimer);
+  cur = null;
+  histCall('close'); hideBanner(); setStatus('');
+  U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
+  if (U.shareBtn) U.shareBtn.hidden = true; // nothing to share on the Trash page
+  if (U.histBtn) U.histBtn.hidden = true;
+  fill(U.crumbs, el('span.crumb.last', { text: 'Trash' }));
+  document.title = 'Trash · Burrow';
+  S.inTrash = true; U.trash.hidden = false;
+  U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page');
+  setHash(TRASH);
+  markActive(); closeSide();
+  U.scroll.scrollTop = 0;
+  m.open(TRASH_CTX, U.trash);
+}
+function leaveTrash() {
+  if (!S.inTrash) return;
+  S.inTrash = false;
+  if (U.shareBtn) U.shareBtn.hidden = false;
+  if (trashM) trashM.close();
+  if (U.trash) { U.trash.hidden = true; U.trash.replaceChildren(); }
+  if (U.trashBtn) { U.trashBtn.classList.remove('active'); U.trashBtn.removeAttribute('aria-current'); }
+}
+// Show a restored folder in the sidebar.
+function revealFolder(path) {
+  expandTo(path); toggleDir(path, true);
+  if (matchMedia('(max-width: 759px)').matches) U.shell.classList.add('side-open');
+  const r = rowFor(path);
+  if (r) { r.scrollIntoView({ block: 'nearest' }); r.focus(); }
+}
+const TRASH_CTX = {
+  el, I, api, toast, toastErr, askConfirm, menu: openMenu,
+  nodeIcon, fileKind, typeLabel, fmtSize, KIND_ICON,
+  makeViewer: host => HIST.makeViewer(host),
+  scroller: () => U.scroll,
+  count: list => trashCount(list),
+  // After a restore: the tree, bases and the count follow.
+  async restored() { propsChanged(); try { await loadTree(); } catch {} },
+  open: (path, isDir) => (isDir ? revealFolder(path) : setHash(path)),
+};
+
 // ---------- global ----------
 window.addEventListener('keydown', e => {
   if (!S.started) return;
@@ -1564,7 +1651,9 @@ window.addEventListener('beforeunload', e => {
 });
 window.addEventListener('hashchange', () => {
   const p = parseHash();
-  if (S.started && p && (!cur || p !== cur.path)) openPath(p, { replace: true });
+  if (!S.started) return;
+  if (p === TRASH) { if (!S.token && !S.inTrash) openTrash(); return; }
+  if (p && (!cur || p !== cur.path)) openPath(p, { replace: true });
 });
 document.addEventListener('visibilitychange', () => {
   if (!S.started) return;

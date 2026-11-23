@@ -457,26 +457,17 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
         return Err(ApiError::forbidden("cannot delete the root"));
     }
     let real = scope.to_real(&b.path)?;
-    blocking(move || delete_real(&st, &real).map(drop)).await?;
+    let by = Writer::from_scope(&scope).by;
+    blocking(move || delete_real(&st, &real, &by).map(drop)).await?;
     Ok(ok())
 }
 
-/// Move real path (any file or folder) into the trash; returns its trash path.
-pub(crate) fn delete_real(st: &AppState, real: &str) -> ApiResult<std::path::PathBuf> {
+/// Move real path (any file or folder) into the trash, with a record of where
+/// it came from and who deleted it (`by`, a `Writer::by`); returns its trash entry.
+pub(crate) fn delete_real(st: &AppState, real: &str, by: &str) -> ApiResult<std::path::PathBuf> {
     let _w = st.write_lock.lock().unwrap();
     let abs = resolve(&st.root, real)?;
-    fs::symlink_metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
-    fs::create_dir_all(&st.trash)?;
-    let stamp = auth::now();
-    let name = basename(real);
-    let mut dest = st.trash.join(format!("{stamp}-{name}"));
-    let mut n = 2;
-    // The history goes to `<dest>.history`, so that name must be free too.
-    while fs::symlink_metadata(&dest).is_ok() || fs::symlink_metadata(history::trash_sibling(&dest)).is_ok() {
-        dest = st.trash.join(format!("{stamp}-{n}-{name}"));
-        n += 1;
-    }
-    fs::rename(&abs, &dest)?;
+    let dest = crate::trash::move_in(&st.trash, real, &abs, by)?;
     history::trashed(&st.root, real, &dest);
     update_shares(st, |v| shares::drop_under(v, real))?;
     Ok(dest)
@@ -549,14 +540,14 @@ mod tests {
     #[test]
     fn delete_files_and_folders_to_trash() {
         let (d, st) = vault("rm");
-        let t = delete_real(&st, "A/img/pic.png").unwrap();
+        let t = delete_real(&st, "A/img/pic.png", "owner").unwrap();
         assert!(!d.join("A/img/pic.png").exists());
         assert!(t.starts_with(&st.trash) && fs::read(&t).unwrap() == b"\x89PNG");
         fs::write(d.join("A/img/again.png"), "x").unwrap();
-        let t = delete_real(&st, "A").unwrap();
+        let t = delete_real(&st, "A", "owner").unwrap();
         assert!(!d.join("A").exists());
         assert!(t.join("img/again.png").is_file() && t.join("Books.base").is_file());
-        assert_eq!(delete_real(&st, "A/missing.png").unwrap_err().status, 404);
+        assert_eq!(delete_real(&st, "A/missing.png", "owner").unwrap_err().status, 404);
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -276,6 +276,19 @@ pub fn trashed(root: &Path, real: &str, entry: &Path) {
     }
 }
 
+/// Part of a restore of trash entry `entry` to real path `real`: the entry's
+/// `<entry>.history` sibling goes back to `real`'s history folder, merged into
+/// one that already exists there. Failures are logged; the item is back already.
+pub fn untrashed(root: &Path, entry: &Path, real: &str) {
+    let src = trash_sibling(entry);
+    if real.is_empty() || fs::symlink_metadata(&src).is_err() {
+        return;
+    }
+    if let Err(e) = merge(&src, &dir(root, real)) {
+        eprintln!("history: restoring {real}: {e}");
+    }
+}
+
 // ---------- API ----------
 
 /// History is for the owner and folder shares with edit permission. Read
@@ -589,18 +602,18 @@ mod tests {
         let (d, st) = vault("rm");
         write_versioned(&st, "A/note.md", "v1", None, &Writer::owner()).unwrap();
         write_versioned(&st, "A/sub/deep.md", "deep1", None, &Writer::owner()).unwrap();
-        let t = delete_real(&st, "A/note.md").unwrap();
+        let t = delete_real(&st, "A/note.md", "owner").unwrap();
         let h = trash_sibling(&t);
         assert_eq!(fs::read_dir(&h).unwrap().count(), 1);
         assert!(!dir(&d, "A/note.md").exists() && dir(&d, "A/sub/deep.md").exists());
-        let t = delete_real(&st, "A").unwrap();
+        let t = delete_real(&st, "A", "owner").unwrap();
         assert!(trash_sibling(&t).join("sub/deep.md").is_dir());
         assert!(!dir(&d, "A").exists());
         // Same-second deletes never share a history sibling.
         fs::write(d.join("x.history"), "a").unwrap();
         fs::write(d.join("x"), "b").unwrap();
-        let a = delete_real(&st, "x.history").unwrap();
-        let b = delete_real(&st, "x").unwrap();
+        let a = delete_real(&st, "x.history", "owner").unwrap();
+        let b = delete_real(&st, "x", "owner").unwrap();
         assert_ne!(trash_sibling(&b), a);
         let _ = fs::remove_dir_all(&d);
     }
