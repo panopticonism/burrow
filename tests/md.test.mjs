@@ -832,3 +832,18 @@ test('math in tables and callouts round-trips', () => {
   t[0].rows.push(['$y$'])
   assert.equal(serialize(t), '| a |\n| - |\n| $x$ |\n| $y$ |\n')
 })
+
+test('formula cells round-trip: =, \\= and a | inside a formula string', () => {
+  const md = '| Item | Total |\n| --- | ---: |\n| a | =B2*C2 |\n| b | \\=not a formula |\n| c | =IF(A2="x\\|y",1,0) |\n| d | `=code` |\n| e | =\'Monthly budget\'!$B$2 |\n'
+  stable(md)
+  const t = parse(md)[0]
+  // the cell keeps the formula text as written; the escaped pipe is a pipe
+  assert.deepEqual(t.rows.map(r => r[1]), ['Total', '=B2*C2', '\\=not a formula', '=IF(A2="x|y",1,0)', '`=code`', "='Monthly budget'!$B$2"])
+  // an edited formula with a pipe is written back escaped
+  t.rows[5][1] = '=CONCAT("a|b",B2*C2)'
+  assert.equal(serialize([t]), md.replace("| e | ='Monthly budget'!$B$2 |", '| e | =CONCAT("a\\|b",B2*C2) |'))
+  assert.equal(parse(serialize([t]))[0].rows[5][1], '=CONCAT("a|b",B2*C2)')
+  // \= renders as a literal = and comes back escaped from the DOM
+  assert.equal(inlineToText('\\=5'), '=5')
+  assert.equal(viaDom('\\=5'), '\\=5')
+})

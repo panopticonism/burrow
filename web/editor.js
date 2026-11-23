@@ -9,6 +9,7 @@ import { loadKatex, katexReady, mathHtml } from './math.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachLinks } from './links.js'
 import { loadDashboard, DASHBOARDS } from './dashboards.js'
+import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, adjustPage, shiftFormula, evalMarkdown, FUNCTIONS } from './formulas.js'
 
 const PH = {
   p: 'Type # for a heading, - for a list, [] for a to-do…', h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3',
@@ -74,6 +75,8 @@ function removeLeading(el, n) {
   let t
   while (n > 0 && (t = w.nextNode())) { const k = Math.min(n, t.nodeValue.length); t.nodeValue = t.nodeValue.slice(k); n -= k }
 }
+// a reference as a colour key: the same cells whatever $ they carry
+const fxKeyOf = raw => raw.replace(/\$/g, '').toUpperCase()
 const tmpDiv = html => { const d = h('div'); d.innerHTML = html; return d }
 const lenOf = md => plainLen(tmpDiv(inlineToHtml(md)))
 const htmlNoTrail = md => { const x = inlineToHtml(md); return md.endsWith('\n') ? x.slice(0, -4) : x }
@@ -475,6 +478,7 @@ export class Editor {
     document.removeEventListener('selectionchange', this.onsel)
     document.removeEventListener('pointerdown', this.ondashptr, true)
     this.mathPopClose()
+    this.fxEnd()
     this.mo.disconnect()
     this.dropFresh()
     matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', this.onscheme)
@@ -927,9 +931,9 @@ export class Editor {
   commitHost(el, at) {
     const b = this.get(el.closest('.bw-b').dataset.id)
     if (el.classList.contains('bw-cell')) {
-      const v = b.rows[+el.dataset.r][+el.dataset.c] = htmlToInline(el).replace(/\n/g, ' ')
-      el.innerHTML = inlineToHtml(v)
-      capEmbed(el)
+      const v = b.rows[+el.dataset.r][+el.dataset.c] = this.cellText(el)
+      if (isFormula(v)) this.fxPaint(el, v)
+      else { el.innerHTML = inlineToHtml(v); capEmbed(el) }
       el.focus({ preventScroll: true })
     } else {
       b.text = htmlToInline(el)
@@ -1179,7 +1183,7 @@ export class Editor {
   }
 
   // ------------------------------------------------------------- helpers
-  changed() { this.commit(); this.onChange(); if (this.syncDashClass()) this.redrawDashboards() }
+  changed() { this.commit(); this.onChange(); if (this.fxR || this.fxCell) this.fxLive(); if (this.syncDashClass()) this.redrawDashboards() }
   // Pages with a ```dashboard block style their data tables like the dashboard's (grouping by colour).
   syncDashClass() {
     const has = this.blocks.some(b => b.type === 'code' && b.lang === 'dashboard')
@@ -1530,9 +1534,11 @@ export class Editor {
     const { root, ro } = this
     this.syncDashClass()
     this.kmenu?.()
+    this.fxEnd()
     root.textContent = ''
     this.els.clear()
     this.curW = null
+    this.fxCalc()
     const props = this.buildProps()
     if (props) root.append(props)
     const nums = olNumbers(this.blocks), hidden = this.hiddenFlags()
@@ -1896,7 +1902,8 @@ export class Editor {
         return
       }
       let body
-      try { body = dashboardHtml(d.compute(this.markdown(), new Date())) }
+      // formulas in the Data tables count as the values they show
+      try { const now = new Date(); body = dashboardHtml(d.compute(evalMarkdown(this.markdown(), now), now)) }
       catch (e) { body = `<p class="bw-dash-msg bw-dash-err"><b>Dashboard error:</b> ${escapeHtml(`${e.name}: ${e.message}`)}</p>` }
       el.innerHTML = `<div class="bw-dash-cap">${escapeHtml(d.title)} · calculated from this page</div>${body}`
     }, () => { el.innerHTML = '<p class="bw-dash-msg bw-dash-err">Could not load this dashboard.</p>' })
@@ -1922,10 +1929,10 @@ export class Editor {
         const td = h(ri ? 'td' : 'th', 'bw-cell')
         td.dataset.r = ri
         td.dataset.c = c
-        td.innerHTML = inlineToHtml(r[c])
-        capEmbed(td)
-        if (!this.ro) td.contentEditable = 'true'
         if (b.align[c]) td.style.textAlign = b.align[c]
+        if (isFormula(r[c])) this.fxShow(td, b)
+        else { td.innerHTML = inlineToHtml(r[c]); capEmbed(td) }
+        if (!this.ro) td.contentEditable = 'true'
         tr.append(td)
       }
       t.append(tr)
@@ -1959,6 +1966,231 @@ export class Editor {
       ctl.append(wb)
       inner.append(ctl)
     }
+  }
+
+  // ---- formulas (formulas.js). A cell starting with = shows its result. With the caret in it, it
+  // shows the formula, its references coloured like the cells they point at, and column letters and
+  // row numbers float around the table. Every change recomputes the page's formulas.
+  fxCalc() {
+    this.fxT = pageTables(this.blocks)
+    this.fxR = hasFormulas(this.fxT) ? evaluate(this.fxT, { today: new Date() }) : null
+  }
+  fxRes(b, r, c) {
+    const ti = this.fxR ? this.fxT.findIndex(t => t.id === b.id) : -1
+    return ti < 0 ? null : this.fxR.get(ti, r, c)
+  }
+  // a formula cell showing its result
+  fxShow(td, b) {
+    const r = +td.dataset.r, c = +td.dataset.c, res = this.fxRes(b, r, c)
+    td.classList.add('bw-fx')
+    td.classList.remove('bw-fx-edit')
+    td.classList.toggle('bw-fx-err', !!res?.err)
+    td.classList.toggle('bw-fx-num', !!res?.numeric && !b.align?.[c])
+    const text = res ? res.text : ''
+    if (td.textContent !== text || td.firstElementChild) td.textContent = text
+    td.title = res?.err ? res.why || res.err : b.rows[r][c]
+  }
+  // the cell's markdown from its DOM. A formula is kept as typed (no markdown escapes); a typed \= is a literal =.
+  cellText(td) {
+    const b = this.get(td.closest('.bw-b').dataset.id), r = +td.dataset.r, c = +td.dataset.c
+    if (td.classList.contains('bw-fx') && !td.classList.contains('bw-fx-edit')) return b.rows[r][c]
+    const v = htmlToInline(td).replace(/\n/g, ' ')
+    if (v[0] === '=') return td.textContent.replace(/[\n ]/g, ' ')
+    return v.startsWith('\\\\=') ? v.slice(1) : v
+  }
+  // the formula source with its references coloured; caret at plain offset `at`
+  fxPaint(td, src, at) {
+    const keys = []
+    let html = '', last = 0
+    for (const t of tokenize(src)) {
+      if (t.t !== 'ref') continue
+      const k = fxKeyOf(t.raw)
+      if (!keys.includes(k)) keys.push(k)
+      html += escapeHtml(src.slice(last, t.s)) + `<span class="bw-fx-ref" style="--fx-c: var(--fx-${keys.indexOf(k) % 6 + 1})">${escapeHtml(t.raw)}</span>`
+      last = t.e
+    }
+    td.innerHTML = html + escapeHtml(src.slice(last))
+    if (at != null) setCaret(td, Math.min(at, src.length))
+  }
+  fxEdit(td, b) {
+    if (td.classList.contains('bw-fx-edit')) return
+    const v = b.rows[+td.dataset.r][+td.dataset.c]
+    if (!isFormula(v)) return
+    td.classList.add('bw-fx-edit')
+    td.classList.remove('bw-fx-err', 'bw-fx-num')
+    td.removeAttribute('title')
+    this.fxPaint(td, v, v.length)
+    this.fxCell = this.fxOpened = td
+    this.fxMarks()
+  }
+  // typed into a cell: a formula is (still) being written, or the cell stopped being one
+  fxTyped(td, b, v) {
+    if (isFormula(v)) {
+      if (!td.classList.contains('bw-fx-edit')) { td.classList.add('bw-fx', 'bw-fx-edit'); td.removeAttribute('title'); this.fxCell = td }
+      if (!this.composing) this.fxPaint(td, v, caretOffset(td))
+      this.fxSuggest(td)
+    } else if (td.classList.contains('bw-fx-edit')) {
+      td.classList.remove('bw-fx', 'bw-fx-edit', 'bw-fx-err', 'bw-fx-num')
+      this.fxCell = null
+      this.fxAcClose()
+    }
+  }
+  fxLeave() {
+    const td = this.fxCell
+    this.fxCell = null
+    this.fxAcClose()
+    if (!td?.isConnected) return this.fxMarks()
+    const b = this.get(td.closest('.bw-b')?.dataset.id), v = b?.rows[+td.dataset.r]?.[+td.dataset.c]
+    td.classList.remove('bw-fx-edit')
+    if (b && v != null && !isFormula(v)) {
+      td.classList.remove('bw-fx')
+      td.innerHTML = inlineToHtml(v)
+      capEmbed(td)
+      this.hydrateMath(td)
+    }
+    this.fxLive()
+  }
+  // recompute every formula on the page and refresh what they show
+  fxLive() {
+    this.fxCalc()
+    for (const t of this.fxT) {
+      const el = this.els.get(t.id), b = this.get(t.id)
+      if (el && b) for (const td of el.querySelectorAll('.bw-fx:not(.bw-fx-edit)')) this.fxShow(td, b)
+    }
+    this.fxMarks()
+  }
+  fxEnd() {
+    this.fxCell = null
+    this.fxAcClose()
+    this.fxGuideOff()
+  }
+  // colour the cells the edited formula refers to, like its references
+  fxMarks() {
+    for (const x of this.root.querySelectorAll('.bw-fx-hl')) { x.classList.remove('bw-fx-hl'); x.style.removeProperty('--fx-c'); x.style.boxShadow = '' }
+    const td = this.fxCell
+    if (!td?.isConnected) return this.fxGuideOff()
+    const b = this.get(td.closest('.bw-b').dataset.id), src = b.rows[+td.dataset.r][+td.dataset.c], res = this.fxRes(b, +td.dataset.r, +td.dataset.c)
+    const keys = []
+    for (const t of tokenize(src)) if (t.t === 'ref' && !keys.includes(fxKeyOf(t.raw))) keys.push(fxKeyOf(t.raw))
+    const grids = new Map()
+    for (const ref of res?.refs || []) {
+      const t = this.fxT[ref.ti], el = t && this.els.get(t.id)
+      if (!el) continue
+      if (!grids.has(el)) { const g = new Map(); for (const x of el.querySelectorAll('.bw-cell')) g.set(x.dataset.r + ':' + x.dataset.c, x); grids.set(el, g) }
+      const g = grids.get(el), color = `var(--fx-${keys.indexOf(fxKeyOf(src.slice(ref.s, ref.e))) % 6 + 1})`
+      const B = ref.b || ref.a, c1 = Math.min(ref.a.c, B.c), c2 = Math.max(ref.a.c, B.c)
+      const r1 = ref.cols ? 1 : Math.min(ref.a.r, B.r), r2 = ref.cols ? t.rows.length - 1 : Math.max(ref.a.r, B.r)
+      for (let r = r1; r <= Math.min(r2, t.rows.length - 1); r++) for (let c = c1; c <= c2; c++) {
+        const x = g.get(r + ':' + c)
+        if (!x || x === td) continue
+        x.classList.add('bw-fx-hl')
+        x.style.setProperty('--fx-c', color)
+        const sh = []
+        if (r === r1) sh.push('inset 0 2px 0 0 var(--fx-c)')
+        if (r === r2 || r === t.rows.length - 1) sh.push('inset 0 -2px 0 0 var(--fx-c)')
+        if (c === c1) sh.push('inset 2px 0 0 0 var(--fx-c)')
+        if (c === c2) sh.push('inset -2px 0 0 0 var(--fx-c)')
+        x.style.boxShadow = sh.join(', ')
+      }
+    }
+    this.fxGuide()
+  }
+  // column letters above the edited table and row numbers to its left: a layer over the page
+  fxGuide() {
+    if (!this.fxG) {
+      const g = this.fxG = h('div', 'bw-fx-guide')
+      g.setAttribute('aria-hidden', 'true')
+      document.body.append(g)
+      this.onFxView ||= () => { this.fxGuidePlace(); this.fxAcPlace() }
+      addEventListener('scroll', this.onFxView, true)
+      addEventListener('resize', this.onFxView)
+    }
+    this.fxGuidePlace()
+  }
+  fxGuidePlace() {
+    const td = this.fxCell, g = this.fxG
+    if (!g) return
+    if (!td?.isConnected) return this.fxGuideOff()
+    const table = td.closest('table'), wr = table.parentElement.getBoundingClientRect(), tr = table.getBoundingClientRect()
+    // small tabs centred on the table's top and left borders (clear of the text around the table)
+    // row numbers sit left of the table, or on its border where the page has no margin (phones)
+    const r0 = +td.dataset.r, c0 = +td.dataset.c, edge = Math.max(tr.left, wr.left), room = edge >= 26, left = room ? edge : Math.max(edge, 10)
+    let html = ''
+    for (const cell of table.rows[0]?.cells || []) {
+      const x = cell.getBoundingClientRect(), mid = (x.left + x.right) / 2
+      if (mid < wr.left + 8 || mid > wr.right - 8) continue
+      html += `<span class="bw-fx-col${+cell.dataset.c === c0 ? ' bw-on' : ''}" style="left:${mid}px;top:${tr.top}px">${colName(+cell.dataset.c)}</span>`
+    }
+    for (const row of table.rows) {
+      const x = row.getBoundingClientRect(), ri = +row.cells[0]?.dataset.r
+      html += `<span class="bw-fx-row${ri === r0 ? ' bw-on' : ''}${room ? '' : ' bw-fx-in'}" style="left:${left}px;top:${(x.top + x.bottom) / 2}px">${ri + 1}</span>`
+    }
+    g.innerHTML = html
+  }
+  fxGuideOff() {
+    if (!this.fxG) return
+    this.fxG.remove()
+    this.fxG = null
+    removeEventListener('scroll', this.onFxView, true)
+    removeEventListener('resize', this.onFxView)
+  }
+  // function names: a small list after "=", "(", "," or an operator while a name is typed
+  fxSuggest(td) {
+    const s = sel()
+    if (!s.rangeCount || !s.isCollapsed || this.composing) return this.fxAcClose()
+    const before = td.textContent.slice(0, caretOffset(td)), m = /(?:^=|[=(,;+\-*/^&<>]\s*)([A-Za-z][A-Za-z0-9]*)$/.exec(before)
+    const pre = m?.[1].toUpperCase(), hits = pre ? FUNCTIONS.filter(f => f.startsWith(pre) && f !== pre) : []
+    if (!hits.length || /^[A-Za-z]{1,3}\d/.test(pre)) return this.fxAcClose()
+    let ac = this.fxAc
+    if (!ac) {
+      ac = this.fxAc = h('div', 'bw-fx-ac')
+      ac.setAttribute('role', 'listbox')
+      ac.addEventListener('mousedown', e => {
+        e.preventDefault()
+        const it = e.target.closest('[data-fn]')
+        if (it) this.fxAcPick(it.dataset.fn)
+      })
+      document.body.append(ac)
+    }
+    ac.dataset.pre = pre
+    ac.dataset.i = 0
+    ac.innerHTML = hits.slice(0, 8).map((f, i) => `<div class="bw-fx-ac-i${i ? '' : ' bw-on'}" role="option" data-fn="${f}"><b>${f.slice(0, pre.length)}</b>${f.slice(pre.length)}</div>`).join('')
+    this.fxAcPlace()
+  }
+  fxAcPlace() {
+    const ac = this.fxAc, td = this.fxCell
+    if (!ac) return
+    if (!td?.isConnected) return this.fxAcClose()
+    const r = td.getBoundingClientRect()
+    ac.style.left = Math.max(8, Math.min(r.left, innerWidth - ac.offsetWidth - 8)) + 'px'
+    ac.style.top = (r.bottom + 4 + ac.offsetHeight > innerHeight - 8 ? r.top - ac.offsetHeight - 4 : r.bottom + 4) + 'px'
+  }
+  fxAcClose() { this.fxAc?.remove(); this.fxAc = null }
+  fxAcPick(fn) {
+    const td = this.fxCell, ac = this.fxAc
+    if (!td || !ac) return
+    const off = caretOffset(td), src = td.textContent, pre = ac.dataset.pre
+    const head = src.slice(0, off - pre.length) + fn + '(', tail = src.slice(off), b = this.get(td.closest('.bw-b').dataset.id)
+    this.record()
+    const v = b.rows[+td.dataset.r][+td.dataset.c] = (head + (tail[0] === '(' ? tail.slice(1) : tail)).replace(/[\n ]/g, ' ')
+    this.fxAcClose()
+    this.fxPaint(td, v, head.length)
+    this.changed()
+  }
+  // keys while a formula is edited (the suggestion list)
+  fxKey(e, t) {
+    const ac = this.fxAc
+    if (!ac || e.metaKey || e.ctrlKey || e.altKey) return false
+    const items = [...ac.children], i = +ac.dataset.i
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const j = (i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length
+      items.forEach((x, k) => x.classList.toggle('bw-on', k === j))
+      ac.dataset.i = j
+    } else if (e.key === 'Enter' || e.key === 'Tab') this.fxAcPick(items[i].dataset.fn)
+    else if (e.key === 'Escape') this.fxAcClose()
+    else return false
+    e.preventDefault()
+    return true
   }
 
   drawMermaid(b, el) {
@@ -2291,9 +2523,10 @@ export class Editor {
     const c = this.ctx(e)
     if (!c) return
     const { b } = c
-    if (tg.classList.contains('bw-cell') || tg.classList.contains('bw-co-title')) this.mathTyped(e, tg)
+    if ((tg.classList.contains('bw-cell') && tg.textContent[0] !== '=') || tg.classList.contains('bw-co-title')) this.mathTyped(e, tg)
     if (tg.classList.contains('bw-cell')) {
-      b.rows[+tg.dataset.r][+tg.dataset.c] = htmlToInline(tg).replace(/\n/g, ' ')
+      const v = b.rows[+tg.dataset.r][+tg.dataset.c] = this.cellText(tg)
+      this.fxTyped(tg, b, v)
     } else if (tg.classList.contains('bw-co-title')) {
       b.title = htmlToInline(tg).replace(/\n/g, ' ')
       markEmpty(tg)
@@ -2508,7 +2741,7 @@ export class Editor {
   sync(t) {
     const w = t.closest('.bw-b'), b = w && this.get(w.dataset.id)
     if (!b) return
-    if (t.classList.contains('bw-cell')) b.rows[+t.dataset.r][+t.dataset.c] = htmlToInline(t).replace(/\n/g, ' ')
+    if (t.classList.contains('bw-cell')) b.rows[+t.dataset.r][+t.dataset.c] = this.cellText(t)
     else if (t.classList.contains('bw-co-title')) { b.title = htmlToInline(t).replace(/\n/g, ' '); markEmpty(t) }
     else { b.text = htmlToInline(t); markEmpty(t) }
     this.changed()
@@ -2809,7 +3042,7 @@ export class Editor {
   }
 
   keyCell(e, { b, i, t }) {
-    if (this.keyFormat(e, t)) return
+    if (t.classList.contains('bw-fx-edit') ? this.fxKey(e, t) : this.keyFormat(e, t)) return
     const r = +t.dataset.r, c = +t.dataset.c, nr = b.rows.length, nc = b.rows[0].length
     const go = (rr, cc) => this.focus(b.id, { r: rr, c: cc })
     const addRow = () => { this.record(); b.rows.push(Array(nc).fill('')); this.render(); this.changed() }
@@ -3020,6 +3253,10 @@ export class Editor {
 
   onclick(e) {
     const tgt = e.target
+    // a click that opened a formula: the caret goes to its end (the click landed on the result, not the source)
+    const fxo = this.fxOpened
+    this.fxOpened = null
+    if (fxo && fxo === this.fxCell && fxo.contains(tgt) && collapsed()) setCaret(fxo, plainLen(fxo))
     const emb = tgt.closest?.('.bw-emb')
     if (emb && this.root.contains(emb) && !tgt.closest('a[href], a[data-wikilink]')) return this.embedClick(e, emb)
     // links: clicks and hover belong to the links module
@@ -3089,16 +3326,30 @@ export class Editor {
     this.record()
     const nc = b.rows[0].length, cur = this.lastCell?.id === b.id ? this.lastCell : null
     let r = cur ? Math.min(cur.r, b.rows.length - 1) : b.rows.length - 1, c = cur ? Math.min(cur.c, nc - 1) : nc - 1
-    if (act === 'addRow') { b.rows.splice(r + 1, 0, Array(nc).fill('')); r++ }
-    if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); c++ }
-    if (act === 'delRow') { b.rows.splice(r, 1); r = Math.max(0, r - 1) }
-    if (act === 'delCol') { for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); c = Math.max(0, c - 1) }
+    // formulas keep pointing at the same cells (same as in a spreadsheet), see formulas.js adjustPage
+    const fx = (axis, map, insert) => {
+      const ts = pageTables(this.blocks)
+      if (hasFormulas(ts)) adjustPage(ts, ts.findIndex(t => t.id === b.id), axis, map, insert)
+    }
+    if (act === 'addRow') {
+      const at = r + 1, row = Array(nc).fill('')
+      b.rows.splice(at, 0, row)
+      fx('row', i => i < at ? i : i + 1, at)
+      // fill-down: the formulas of the row above, their relative references one row further
+      if (r > 0) b.rows[r].forEach((v, k) => { if (isFormula(v)) row[k] = shiftFormula(v, 1, 0) })
+      r++
+    }
+    if (act === 'addCol') { for (const row of b.rows) row.splice(c + 1, 0, ''); b.align.splice(c + 1, 0, null); fx('col', i => i <= c ? i : i + 1); c++ }
+    if (act === 'delRow') { const d = r; b.rows.splice(r, 1); fx('row', i => i < d ? i : i === d ? -1 : i - 1); r = Math.max(0, r - 1) }
+    if (act === 'delCol') { const d = c; for (const row of b.rows) row.splice(c, 1); b.align.splice(c, 1); fx('col', i => i < d ? i : i === d ? -1 : i - 1); c = Math.max(0, c - 1) }
     if (act === 'colLeft' || act === 'colRight') {
       // swap the current column (cells and alignment) with its neighbour; the cursor follows it
       const d = act === 'colLeft' ? c - 1 : c + 1
       if (d < 0 || d >= nc) return
       for (const row of b.rows) [row[c], row[d]] = [row[d], row[c]]
       ;[b.align[c], b.align[d]] = [b.align[d], b.align[c]]
+      const c0 = c
+      fx('col', i => i === c0 ? d : i === d ? c0 : i)
       c = d
     }
     if (act === 'wide') { if (!b.wide) b.wide = true; else if (b.wide === true) b.wide = 'extra'; else { delete b.wide; delete b.wideSep } }
@@ -3117,7 +3368,10 @@ export class Editor {
   onfocusin(e) {
     const c = this.ctx(e)
     if (!c) return
-    if (e.target.classList.contains('bw-cell')) this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
+    if (e.target.classList.contains('bw-cell')) {
+      this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
+      if (e.target.classList.contains('bw-fx') && !this.ro) this.fxEdit(e.target, c.b)
+    }
     if (((c.b.type === 'code' && c.b.lang === 'mermaid') || c.b.type === 'math') && !this.ro) {
       c.w.classList.add('bw-editing')
       autosize(c.w.querySelector('textarea'))
@@ -3126,6 +3380,7 @@ export class Editor {
 
   onfocusout(e) {
     if (e.target === this.root && this.curW) { this.curW.classList.remove('bw-cur'); this.curW = null }
+    if (e.target === this.fxCell) this.fxLeave()
     const c = this.ctx(e)
     if ((c?.b.type === 'code' || c?.b.type === 'math') && !c.w.contains(e.relatedTarget)) c.w.classList.remove('bw-editing')
   }
