@@ -2660,7 +2660,12 @@ export class Editor {
       cell.focus({ preventScroll: true })
       reveal(cell)
       setCaret(cell, at === 'start' ? 0 : plainLen(cell))
-    } else { el.focus({ preventScroll: true }); reveal(el) }
+    } else {
+      // a divider takes focus only so the keyboard can delete it; on a phone that focus (gone a moment later when
+      // the caret moves to the line after it) made iOS scroll to it
+      if (coarse() && b.type === 'hr') return
+      el.focus({ preventScroll: true }); reveal(el)
+    }
   }
   focusIdx(i, at) { if (i >= 0) this.focus(this.blocks[i].id, at) }
 
