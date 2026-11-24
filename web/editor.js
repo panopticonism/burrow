@@ -1726,7 +1726,9 @@ export class Editor {
     if (b.type === 'code') this.renderCode(w, b)
     else if (b.type === 'math') this.renderMath(w, b)
     else if (b.type === 'table') this.renderTable(w, b)
-    else if (b.type === 'hr') { if (!ro) w.tabIndex = 0; w.append(h('hr')) }
+    // a divider is focusable so the keyboard can select and delete it; not on touch screens, where its focus
+    // box only showed up as a stray grey square
+    else if (b.type === 'hr') { if (!ro && !coarse()) w.tabIndex = 0; w.append(h('hr')) }
     return w
   }
 

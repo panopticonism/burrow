@@ -85,6 +85,7 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-hr { padding-top: 10px; padding-bottom: 10px; border-radius: var(--radius); outline: none; }
 .bw-hr hr { flex: 1; border: 0; border-top: 1px solid var(--border); margin: 0; }
 .bw-hr:focus { background: var(--hover); }
+@media (hover: none) and (pointer: coarse) { .bw-hr:focus { background: none; } }
 /* non-text blocks inside a cross-block selection */
 .bw-sel.bw-hr, .bw-sel.bw-code, .bw-sel.bw-table { background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: var(--radius); }
 .bw-sel ::selection { background: transparent; }
