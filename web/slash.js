@@ -2,6 +2,12 @@
 // insert or convert blocks. Talks to the editor only through its public API.
 const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
 import { asSheet } from './touch.js'
+// scroll an item into view within its own scrolling list, never the page around it
+function inList(list, item) {
+  const top = item.offsetTop - list.clientTop, bottom = top + item.offsetHeight
+  if (top < list.scrollTop) list.scrollTop = top
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight
+}
 const svg = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
 const paths = d => d.replace(/(^|>)(M[^<]*)/g, '$1<path d="$2"/>')
 
@@ -129,7 +135,7 @@ export function attachSlashMenu(editor) {
     for (const o of opts) o.setAttribute('aria-selected', String(+o.dataset.n === st.active))
     const a = opts[st.active]
     root.setAttribute('aria-activedescendant', a.id)
-    if (scroll) a.scrollIntoView({ block: 'nearest' })
+    if (scroll) inList(menu, a)
   }
 
   function place() {

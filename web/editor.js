@@ -1195,12 +1195,12 @@ export class Editor {
     const el = st && this.els.get(st.id ?? st.a?.id)
     if (st?.k === 'lang') {
       const x = el?.querySelector('.bw-code-lang')
-      if (x) return x.focus()
+      if (x) return x.focus({ preventScroll: true })
     } else if (st?.k === 'ta') {
       const x = el?.querySelector('textarea')
       if (x) {
         el.classList.add('bw-editing')
-        x.focus()
+        x.focus({ preventScroll: true })
         autosize(x)
         x.setSelectionRange(st.s, st.e)
         return
@@ -1208,7 +1208,7 @@ export class Editor {
     } else if (st?.k === 'cell') {
       const cell = el?.querySelector(`.bw-cell[data-r="${st.r}"][data-c="${st.c}"]`)
       if (cell) {
-        cell.focus()
+        cell.focus({ preventScroll: true })
         const len = plainLen(cell), [n, p] = posAt(cell, Math.min(st.s, len)), [n2, p2] = posAt(cell, Math.min(st.e, len))
         sel().setBaseAndExtent(n, p, n2, p2)
         return
@@ -1216,12 +1216,12 @@ export class Editor {
     } else if (st?.k === 'title') {
       const t = el?.querySelector('.bw-co-title')
       if (t) {
-        t.focus()
+        t.focus({ preventScroll: true })
         const len = plainLen(t), [n, p] = posAt(t, Math.min(st.s, len)), [n2, p2] = posAt(t, Math.min(st.e, len))
         sel().setBaseAndExtent(n, p, n2, p2)
         return
       }
-    } else if (st?.k === 'prop') { if (this.focusProp(st.key, st.part)) return } else if (st?.k === 'el' && el) return el.focus()
+    } else if (st?.k === 'prop') { if (this.focusProp(st.key, st.part)) return } else if (st?.k === 'el' && el) return el.focus({ preventScroll: true })
     else if (st?.k === 'text') {
       const A = this.domPoint(st.a), F = this.domPoint(st.f)
       if (A && F) {
@@ -1632,6 +1632,9 @@ export class Editor {
     const view = (ro ? 'ro' : 'rw') + '|' + [...this.embOpen].join('\u0001') + '|' + [...this.coOpen].map(([k, v]) => k + (v ? '+' : '-')).join()
     const tables = JSON.stringify(this.blocks.filter(b => b.type === 'table' || /^h[1-6]$/.test(b.type)))
     const prev = this.els, tablesChanged = tables !== this.lastTables
+    // while blocks are swapped (tables always are) the page must not get shorter, or the note's scroll position
+    // clamps; iOS can paint that for a frame even though it's put back below
+    if (sc) root.style.minHeight = root.offsetHeight + 'px'
     this.lastTables = tables
     this.els = new Map()
     this.curW = null
@@ -1679,7 +1682,7 @@ export class Editor {
     this.hydrate()
     this.drawUploads()
     for (const b of redash) { const d = this.els.get(b.id)?.querySelector('.bw-dashboard'); if (d) this.drawDashboard(b, d) }
-    if (sc && sc.scrollTop !== top0) sc.scrollTop = top0
+    if (sc) { root.style.minHeight = ''; if (sc.scrollTop !== top0) sc.scrollTop = top0 }
     if (focus) this.focus(focus.id, focus.at)
   }
 
@@ -2640,10 +2643,11 @@ export class Editor {
       setCaret(t, at === 'end' ? plainLen(t) : typeof at === 'number' ? at : 0)
       reveal(t)
     } else if (b.type === 'code' || b.type === 'math') {
-      if (at === 'lang') return el.querySelector('.bw-code-lang')?.focus()
+      if (at === 'lang') return el.querySelector('.bw-code-lang')?.focus({ preventScroll: true })
       const ta = el.querySelector('textarea')
       el.classList.add('bw-editing')
-      ta.focus()
+      ta.focus({ preventScroll: true })
+      reveal(ta)
       autosize(ta)
       const p = at === 'end' ? ta.value.length : typeof at === 'number' ? at : 0
       ta.setSelectionRange(p, p)
@@ -2651,9 +2655,10 @@ export class Editor {
       const cells = el.querySelectorAll('.bw-cell')
       const cell = at && typeof at === 'object' ? el.querySelector(`.bw-cell[data-r="${at.r}"][data-c="${at.c}"]`) : at === 'end' ? cells[cells.length - 1] : cells[0]
       if (!cell) return
-      cell.focus()
+      cell.focus({ preventScroll: true })
+      reveal(cell)
       setCaret(cell, at === 'start' ? 0 : plainLen(cell))
-    } else el.focus()
+    } else { el.focus({ preventScroll: true }); reveal(el) }
   }
   focusIdx(i, at) { if (i >= 0) this.focus(this.blocks[i].id, at) }
 

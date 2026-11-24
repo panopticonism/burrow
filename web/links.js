@@ -1,3 +1,9 @@
+// scroll an item into view within its own scrolling list, never the page around it
+function inList(list, item) {
+  const top = item.offsetTop - list.clientTop, bottom = top + item.offsetHeight
+  if (top < list.scrollTop) list.scrollTop = top
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight
+}
 // burrow links: hover card, ⌘K / [[ picker, click-to-open. Talks to the editor only through its public API.
 const svg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
 const IC = {
@@ -148,7 +154,7 @@ export function attachLinks(editor, opts = {}) {
     P.act = (i + n) % n
     for (const o of list.children) o.setAttribute('aria-selected', String(+o.dataset.i === P.act))
     inp.setAttribute('aria-activedescendant', id + '-' + P.act)
-    list.children[P.act].scrollIntoView({ block: 'nearest' })
+    inList(list, list.children[P.act])
   }
   function choose(i) {
     const r = P?.rows[i]

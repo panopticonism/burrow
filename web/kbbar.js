@@ -152,6 +152,20 @@ export function attachKeyBar(editor) {
   }
   const onEditKey = e => { if (coarse() && (e.type === 'beforeinput' || e.type === 'input' || e.key === 'Enter' || e.key === 'Backspace')) hold() }
   const onTouch = () => release() // the user scrolls: never fight it
+  // A field the editor moves focus to (a new code block's source, a table cell, a callout title) shows its
+  // first line: when it's hidden under the keyboard bar the note scrolls by just enough, else nothing moves.
+  const showField = t => {
+    if (!coarse() || !t || !root.contains(t) || !t.matches('textarea, .bw-cell, .bw-co-title')) return
+    requestAnimationFrame(() => {
+      const sc = scroller(), vv = window.visualViewport
+      if (!sc || !t.isConnected) return
+      const r = t.getBoundingClientRect(), line = Math.min(r.height, 28), sr = sc.getBoundingClientRect()
+      const d = needScroll(r.top, r.top + line, Math.max(sr.top, vv ? vv.offsetTop : 0) + 8,
+        Math.min(sr.bottom, vv ? vv.offsetTop + vv.height : innerHeight) - (bar.isConnected && !bar.hidden ? bar.offsetHeight : 0) - 12)
+      if (d) sc.scrollTop += d
+    })
+  }
+  const onFieldFocus = e => showField(e.target)
   // When the keyboard comes up, the caret may be under it (iOS would pan the whole page, which touch.js stops):
   // scroll the note by just enough to show it. Nothing moves when it's already in view.
   let kbWas = 0
@@ -168,7 +182,7 @@ export function attachKeyBar(editor) {
       if (d) sc.scrollTop += d
     }))
   }
-  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later], [root, 'beforeinput', onEditKey, true], [root, 'keydown', onEditKey, true], [root, 'input', onEditKey, true], [document, 'touchstart', onTouch, true], [window, 'burrow:keyboard', onKeyboard]]
+  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later], [root, 'beforeinput', onEditKey, true], [root, 'keydown', onEditKey, true], [root, 'input', onEditKey, true], [document, 'touchstart', onTouch, true], [window, 'burrow:keyboard', onKeyboard], [root, 'focusin', onFieldFocus]]
   // (capture: the snapshot is taken before the editor handles the key)
   for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
   return {
