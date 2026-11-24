@@ -496,6 +496,8 @@ export class Editor {
     this.tmenu?.close()
     this.fmenu?.close()
     this.clearHistory()
+    this.els = new Map() // a new note reuses nothing of the old one's elements
+    this.lastTables = null
     this.render()
   }
   markdown() {
@@ -1618,33 +1620,52 @@ export class Editor {
   // ----------------------------------------------------------- rendering
   render(focus) {
     const { root, ro } = this
+    // the note's scroll position, before anything here can move it
+    const sc = root.isConnected ? scrollParent(root) : null, top0 = sc ? sc.scrollTop : 0
     this.syncDashClass()
     this.kmenu?.()
     this.fxEnd()
-    // Rebuilding empties the page for a moment, and the note's scroll position would drop to 0 with it (the
-    // whole note flashed to the top on every Enter). Hold the page's height and put the scroll position back.
-    const sc = root.isConnected ? scrollParent(root) : null, top0 = sc ? sc.scrollTop : 0
-    if (sc) root.style.minHeight = root.offsetHeight + 'px'
-    root.textContent = ''
-    this.els.clear()
+    // Blocks that didn't change keep their element, in place: a dashboard, base view, diagram, image or PDF
+    // preview isn't rebuilt (and doesn't collapse while it redraws) on every Enter, so nothing around the caret
+    // moves. A block's key is its data plus what else its element shows; tables always rebuild (formulas read
+    // the whole page). A dashboard keeps its element and recalculates in place when its tables change.
+    const view = (ro ? 'ro' : 'rw') + '|' + [...this.embOpen].join('\u0001') + '|' + [...this.coOpen].map(([k, v]) => k + (v ? '+' : '-')).join()
+    const tables = JSON.stringify(this.blocks.filter(b => b.type === 'table' || /^h[1-6]$/.test(b.type)))
+    const prev = this.els, tablesChanged = tables !== this.lastTables
+    this.lastTables = tables
+    this.els = new Map()
     this.curW = null
     this.fxCalc()
+    const nodes = [], redash = []
     const props = this.buildProps()
-    if (props) root.append(props)
+    if (props) nodes.push(props)
     const nums = olNumbers(this.blocks), hidden = this.hiddenFlags()
     this.blocks.forEach((b, i) => {
-      const el = this.renderBlock(b, nums[i])
-      if (hidden[i]) el.hidden = true
-      root.append(el)
+      const key = b.type === 'table' ? null : JSON.stringify(b) + '|' + nums[i] + '|' + view
+      let el = key && prev.get(b.id)
+      if (el && el.bwKey === key) {
+        if (b.type === 'code' && b.lang === 'dashboard' && tablesChanged) redash.push(b)
+      } else {
+        el = this.renderBlock(b, nums[i])
+        el.bwKey = key
+      }
+      el.hidden = !!hidden[i]
+      nodes.push(el)
       this.els.set(b.id, el)
       if (!ro && !hidden[i] && b.type === 'toggle' && b.open && !(this.blocks[i + 1]?.indent > b.indent)) {
         const hint = h('div', 'bw-hint', 'Empty toggle. Click to add a block.')
         hint.contentEditable = 'false'
         hint.dataset.for = b.id
         hint.style.setProperty('--indent', b.indent + 1)
-        root.append(hint)
+        nodes.push(hint)
       }
     })
+    // put the page together without moving the elements that stay: drop what's gone, then insert the new
+    const keep = new Set(nodes)
+    for (const n of [...root.childNodes]) if (!keep.has(n)) n.remove()
+    let ref = root.firstChild
+    for (const n of nodes) { if (n === ref) ref = ref.nextSibling; else root.insertBefore(n, ref) }
+    while (ref) { const nx = ref.nextSibling; ref.remove(); ref = nx }
     if (ro) { root.removeAttribute('contenteditable'); root.removeAttribute('role'); root.removeAttribute('aria-multiline') } else {
       root.contentEditable = 'true'
       this.dashSel = false
@@ -1657,7 +1678,8 @@ export class Editor {
     for (const ta of root.querySelectorAll('textarea')) autosize(ta)
     this.hydrate()
     this.drawUploads()
-    if (sc) { root.style.minHeight = ''; if (sc.scrollTop !== top0) sc.scrollTop = top0 }
+    for (const b of redash) { const d = this.els.get(b.id)?.querySelector('.bw-dashboard'); if (d) this.drawDashboard(b, d) }
+    if (sc && sc.scrollTop !== top0) sc.scrollTop = top0
     if (focus) this.focus(focus.id, focus.at)
   }
 
