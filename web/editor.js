@@ -1620,8 +1620,10 @@ export class Editor {
   // ----------------------------------------------------------- rendering
   render(focus) {
     const { root, ro } = this
-    // the note's scroll position, before anything here can move it
+    // the note's scroll position, before anything here can move it; on touch the keyboard bar also holds the
+    // note still for a moment after (iOS scrolls to the new caret on its own, even after a tap in a menu)
     const sc = root.isConnected ? scrollParent(root) : null, top0 = sc ? sc.scrollTop : 0
+    this.onBeforeRender?.()
     this.syncDashClass()
     this.kmenu?.()
     this.fxEnd()

@@ -119,13 +119,21 @@ export function attachKeyBar(editor) {
     const bandTop = Math.max(sr.top, vv ? vv.offsetTop : 0) + 8
     const bandBottom = Math.min(sr.bottom, vv ? vv.offsetTop + vv.height : innerHeight) - (on ? bar.offsetHeight : 0) - 12
     const d = needScroll(top, bottom, bandTop, bandBottom)
-    if (d) g.top = Math.max(0, Math.min(g.sc.scrollHeight - g.sc.clientHeight, g.top + d))
+    if (!d) return
+    // iOS may already have scrolled the same way, by enough to show the caret: keep that (pulling it back to an
+    // exact amount would be a visible jiggle)
+    const cur = g.sc.scrollTop
+    if (Math.sign(cur - g.top) === Math.sign(d) && !needScroll(r.top, r.bottom, bandTop, bandBottom)) { g.top = cur; return }
+    g.top = Math.max(0, Math.min(g.sc.scrollHeight - g.sc.clientHeight, g.top + d))
   }
   const pin = () => {
     const g = guard
     if (!g) return
-    fit(g)
-    if (g.sc.scrollTop !== g.top) g.sc.scrollTop = g.top
+    // in a code or math source (a textarea) the caret isn't measurable here: iOS keeps it in view itself
+    if (document.activeElement?.tagName !== 'TEXTAREA') {
+      fit(g)
+      if (g.sc.scrollTop !== g.top) g.sc.scrollTop = g.top
+    }
     const vv = window.visualViewport
     if (scrollY || (vv && vv.offsetTop)) scrollTo(0, 0)
   }
@@ -152,6 +160,7 @@ export function attachKeyBar(editor) {
   }
   const onEditKey = e => { if (coarse() && (e.type === 'beforeinput' || e.type === 'input' || e.key === 'Enter' || e.key === 'Backspace')) hold() }
   const onTouch = () => release() // the user scrolls: never fight it
+  editor.onBeforeRender = () => hold() // every edit the editor makes, a tap in a menu or the bar included
   // A field the editor moves focus to (a new code block's source, a table cell, a callout title) shows its
   // first line: when it's hidden under the keyboard bar the note scrolls by just enough, else nothing moves.
   const showField = t => {
@@ -187,6 +196,6 @@ export function attachKeyBar(editor) {
   for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
   return {
     update: later,
-    destroy() { for (const [t, n, f, c] of L) t.removeEventListener(n, f, !!c); release(); cancelAnimationFrame(raf); bar.remove(); document.documentElement.classList.remove('kbar-on') },
+    destroy() { for (const [t, n, f, c] of L) t.removeEventListener(n, f, !!c); release(); if (editor.onBeforeRender) editor.onBeforeRender = null; cancelAnimationFrame(raf); bar.remove(); document.documentElement.classList.remove('kbar-on') },
   }
 }
