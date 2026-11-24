@@ -1621,6 +1621,10 @@ export class Editor {
     this.syncDashClass()
     this.kmenu?.()
     this.fxEnd()
+    // Rebuilding empties the page for a moment, and the note's scroll position would drop to 0 with it (the
+    // whole note flashed to the top on every Enter). Hold the page's height and put the scroll position back.
+    const sc = root.isConnected ? scrollParent(root) : null, top0 = sc ? sc.scrollTop : 0
+    if (sc) root.style.minHeight = root.offsetHeight + 'px'
     root.textContent = ''
     this.els.clear()
     this.curW = null
@@ -1653,6 +1657,7 @@ export class Editor {
     for (const ta of root.querySelectorAll('textarea')) autosize(ta)
     this.hydrate()
     this.drawUploads()
+    if (sc) { root.style.minHeight = ''; if (sc.scrollTop !== top0) sc.scrollTop = top0 }
     if (focus) this.focus(focus.id, focus.at)
   }
 

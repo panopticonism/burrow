@@ -152,7 +152,23 @@ export function attachKeyBar(editor) {
   }
   const onEditKey = e => { if (coarse() && (e.type === 'beforeinput' || e.type === 'input' || e.key === 'Enter' || e.key === 'Backspace')) hold() }
   const onTouch = () => release() // the user scrolls: never fight it
-  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later], [root, 'beforeinput', onEditKey, true], [root, 'keydown', onEditKey, true], [root, 'input', onEditKey, true], [document, 'touchstart', onTouch, true]]
+  // When the keyboard comes up, the caret may be under it (iOS would pan the whole page, which touch.js stops):
+  // scroll the note by just enough to show it. Nothing moves when it's already in view.
+  let kbWas = 0
+  const onKeyboard = e => {
+    const kb = e.detail || 0, opened = kb > 80 && kbWas <= 80
+    kbWas = kb
+    if (!opened || !coarse()) return
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const sc = scroller(), r = editor.caretRect(), vv = window.visualViewport
+      if (!sc || !r || (!r.height && !r.top)) return
+      const sr = sc.getBoundingClientRect()
+      const d = needScroll(r.top, r.bottom, Math.max(sr.top, vv ? vv.offsetTop : 0) + 8,
+        Math.min(sr.bottom, vv ? vv.offsetTop + vv.height : innerHeight) - (bar.isConnected && !bar.hidden ? bar.offsetHeight : 0) - 12)
+      if (d) sc.scrollTop += d
+    }))
+  }
+  const L = [[document, 'focusin', onFocus], [document, 'focusout', onFocus], [document, 'selectionchange', later], [root, 'input', later], [window, 'burrow:keyboard', later], [root, 'beforeinput', onEditKey, true], [root, 'keydown', onEditKey, true], [root, 'input', onEditKey, true], [document, 'touchstart', onTouch, true], [window, 'burrow:keyboard', onKeyboard]]
   // (capture: the snapshot is taken before the editor handles the key)
   for (const [t, n, f, c] of L) t.addEventListener(n, f, !!c)
   return {
