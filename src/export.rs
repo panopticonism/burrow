@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use crate::AppState;
 use crate::api::blocking;
 use crate::error::{ApiError, ApiResult, Q};
-use crate::notes::{basename, join, resolve, visible_entries};
+use crate::notes::{basename, clean, is_at_or_under, join, resolve, visible_entries};
 use crate::shares::Scope;
 
 type St = State<Arc<AppState>>;
@@ -334,9 +334,9 @@ pub fn write_zip<W: Write>(w: W, entries: &[Entry]) -> io::Result<W> {
 
 /// Real path and archive name of the folder `client` asks for. The owner may export any folder
 /// (the root as "Notes"); a folder share its folder and the folders inside it; a page share or a
-/// shared file nothing.
+/// shared file nothing. (A person share's whole set of items: see `zip_entries`.)
 pub fn zip_target(st: &AppState, scope: &Scope, client: &str) -> ApiResult<(String, String)> {
-    if scope.file {
+    if scope.legacy_file() {
         return Err(ApiError::forbidden("Only folders can be exported as a zip."));
     }
     let real = scope.to_real(client)?;
@@ -345,8 +345,53 @@ pub fn zip_target(st: &AppState, scope: &Scope, client: &str) -> ApiResult<(Stri
     if !meta.is_dir() {
         return Err(ApiError::bad("not a folder"));
     }
-    let name = if real.is_empty() { "Notes".to_string() } else { basename(&real).to_string() };
+    // A person's item exports under its own label.
+    let label = scope.root_of(&real).filter(|r| r.real == real && !r.label.is_empty()).map(|r| r.label.clone());
+    let name = label.unwrap_or_else(|| if real.is_empty() { "Notes".to_string() } else { basename(&real).to_string() });
     Ok((real, name))
+}
+
+/// Name of the zip of a person's whole share.
+pub const PERSON_ZIP: &str = "Shared with you";
+
+/// Archive entries and name for `client`. For a person share's virtual root (""), every item:
+/// each folder item a top-level folder, each file item a top-level file. A folder never takes
+/// along the items nested inside it; those are entries of their own.
+pub fn zip_entries(st: &AppState, scope: &Scope, client: &str) -> ApiResult<(Vec<Entry>, String)> {
+    let mut entries = Vec::new();
+    let one = |entries: &mut Vec<Entry>, abs: &Path, name: &str, real: &str| -> ApiResult<()> {
+        let mtime = fs::metadata(abs).map(|m| mtime_of(&m)).unwrap_or(0);
+        entries.push(Entry { name: format!("{name}/"), abs: abs.to_path_buf(), dir: true, size: 0, mtime });
+        let start = entries.len();
+        collect(abs, name, entries)?;
+        // Skip what belongs to a deeper item.
+        if let Some(i) = scope.root_idx(real) {
+            let nested: Vec<PathBuf> = scope.nested_in(i).into_iter().filter(|n| is_at_or_under(n, real)).filter_map(|n| resolve(&st.root, n).ok()).collect();
+            if !nested.is_empty() {
+                let tail = entries.split_off(start);
+                entries.extend(tail.into_iter().filter(|e| !nested.iter().any(|n| e.abs.starts_with(n))));
+            }
+        }
+        Ok(())
+    };
+    if scope.is_virtual() && clean(client)?.is_empty() {
+        for r in &scope.roots {
+            let Ok(abs) = resolve(&st.root, &r.real) else { continue };
+            let Ok(meta) = fs::symlink_metadata(&abs) else { continue };
+            if r.file {
+                if meta.is_file() {
+                    entries.push(Entry { name: r.label.clone(), abs, dir: false, size: meta.len(), mtime: mtime_of(&meta) });
+                }
+            } else if meta.is_dir() {
+                one(&mut entries, &abs, &r.label, &r.real)?;
+            }
+        }
+        return Ok((entries, PERSON_ZIP.to_string()));
+    }
+    let (real, name) = zip_target(st, scope, client)?;
+    let abs = resolve(&st.root, &real)?;
+    one(&mut entries, &abs, &name, &real)?;
+    Ok((entries, name))
 }
 
 // ---------- the response ----------
@@ -414,11 +459,7 @@ pub async fn get_zip(State(st): St, headers: HeaderMap, Q(q): Q<ZipQuery>) -> Ap
     let scope = st.scope_with_token(&headers, q.s.as_deref())?;
     let st2 = st.clone();
     let (entries, name) = blocking(move || {
-        let (real, name) = zip_target(&st2, &scope, &q.path)?;
-        let abs = resolve(&st2.root, &real)?;
-        let mut entries = vec![Entry { name: format!("{name}/"), abs: abs.clone(), dir: true, size: 0, mtime: fs::metadata(&abs).map(|m| mtime_of(&m)).unwrap_or(0) }];
-        collect(&abs, &name, &mut entries)?;
-        Ok((entries, name))
+        zip_entries(&st2, &scope, &q.path)
     })
     .await?;
     let bytes = check_limits(&entries)?;
@@ -562,7 +603,7 @@ mod tests {
     }
 
     fn share(path: &str, is_dir: bool, perm: Perm) -> Scope {
-        Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0 })
+        Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() })
     }
 
     #[test]

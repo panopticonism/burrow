@@ -153,19 +153,24 @@ pub(crate) fn rows(files: Vec<(String, PathBuf)>) -> Vec<PropRow> {
 
 /// All notes in `scope` (optionally only under the client folder `under`).
 pub fn collect(root: &Path, scope: &Scope, under: Option<&str>) -> ApiResult<Vec<PropRow>> {
-    if scope.file {
-        // Page and file shares: rows would expose notes outside the share.
+    if scope.legacy_file() {
+        // Page and file links: rows would expose notes outside the share.
         return Err(ApiError::forbidden("not available in shares of a single note or file"));
     }
     let prefix = clean(under.unwrap_or(""))?;
+    if scope.is_virtual() && prefix.is_empty() {
+        // A person's whole share: the notes of every item.
+        return Ok(rows(crate::search::scope_files(root, scope)?));
+    }
     let real = scope.to_real(&prefix)?;
     let abs = resolve(root, &real)?;
-    if !abs.is_dir() {
-        return Err(ApiError::not_found("folder not found"));
+    let i = scope.root_idx(&real).filter(|_| abs.is_dir()).ok_or_else(|| ApiError::not_found("folder not found"))?;
+    if scope.legacy().is_some() {
+        let mut files = Vec::new();
+        notes::md_files(&abs, &prefix, &mut files);
+        return Ok(rows(files));
     }
-    let mut files = Vec::new();
-    notes::md_files(&abs, &prefix, &mut files);
-    Ok(rows(files))
+    Ok(rows(crate::search::root_files(root, scope, i, Some(&real))?))
 }
 
 #[derive(Deserialize)]
@@ -261,7 +266,7 @@ mod tests {
     }
 
     fn share(path: &str, is_dir: bool) -> Share {
-        Share { token: "t".into(), path: path.into(), is_dir, perm: Perm::Read, expires_at: None, password: None, created_at: 0 }
+        Share { token: "t".into(), path: path.into(), is_dir, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() }
     }
 
     #[test]

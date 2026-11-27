@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::api::blocking;
 use crate::error::{ApiError, ApiResult, J, Q};
-use crate::notes::{self, atomic_write, basename, is_md, resolve, version};
+use crate::notes::{self, atomic_write, is_md, resolve, version};
 use crate::shares::{Scope, Share};
 
 type St = State<Arc<AppState>>;
@@ -46,11 +46,14 @@ pub struct Writer {
     pub by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// `name` is a person (a person share), shown as is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 impl Writer {
     pub fn owner() -> Self {
-        Self { by: OWNER.into(), name: None }
+        Self { by: OWNER.into(), name: None, person: false }
     }
 
     pub fn from_scope(scope: &Scope) -> Self {
@@ -58,7 +61,8 @@ impl Writer {
             None => Self::owner(),
             Some(t) => Self {
                 by: format!("share:{}", t.get(..8).unwrap_or(t)),
-                name: Some(if scope.base.is_empty() { "Notes".into() } else { basename(&scope.base).into() }),
+                name: Some(scope.label.clone()),
+                person: scope.is_virtual(),
             },
         }
     }
@@ -291,21 +295,24 @@ pub fn untrashed(root: &Path, entry: &Path, real: &str) {
 
 // ---------- API ----------
 
-/// History is for the owner and folder shares with edit permission. Read
-/// shares and page shares get 403: visitors must not see removed text.
+/// History is for the owner and inside folders shared with edit permission.
+/// Read items and pages get 403: visitors must not see removed text.
 pub fn access(st: &AppState, h: &HeaderMap) -> ApiResult<Scope> {
     let s = st.scope(h)?;
-    if s.token.is_some() && (s.file || !s.can_edit) {
+    if !s.is_owner() && !s.any_manage() {
         return Err(ApiError::forbidden("history not available"));
     }
     Ok(s)
 }
 
-/// Client path → real path of a note or text file.
+/// Client path → real path of a note or text file whose history the caller may see.
 pub fn target(scope: &Scope, client: &str) -> ApiResult<String> {
     let real = scope.to_real(client)?;
     if real.is_empty() || !(is_md(&real) || crate::files::is_text_file(&real)) {
         return Err(ApiError::bad("no history for this file"));
+    }
+    if !scope.history_at(&real) {
+        return Err(ApiError::forbidden("history not available"));
     }
     Ok(real)
 }
@@ -316,15 +323,20 @@ fn label(w: &Writer, viewer: &Writer, shares: &[Share]) -> (String, String) {
         let l = if viewer.by == OWNER { "You" } else { "Owner" };
         return (w.by.clone(), l.into());
     }
-    let mine = viewer.by == OWNER || viewer.by == w.by;
-    if !mine {
+    if viewer.by != OWNER && viewer.by == w.by {
+        // the visitor's own edits: never the name the owner gave them
+        return (w.by.clone(), "You".into());
+    }
+    if viewer.by != OWNER {
         // Other links' tokens and folder names stay hidden from visitors.
         return ("share".into(), "Shared link (Can edit)".into());
     }
     let prefix = w.by.strip_prefix("share:").unwrap_or("");
-    let live = shares.iter().find(|s| !prefix.is_empty() && s.token.starts_with(prefix)).map(|s| s.name().to_string());
-    let label = match live.or_else(|| w.name.clone()) {
-        Some(n) => format!("Shared link (Can edit) · {n}"),
+    let live = shares.iter().find(|s| !prefix.is_empty() && s.token.starts_with(prefix)).map(|s| (s.label().to_string(), s.is_person()));
+    let label = match live.or_else(|| w.name.clone().map(|n| (n, w.person))) {
+        // A person's edits show as their name.
+        Some((n, true)) => n,
+        Some((n, false)) => format!("Shared link (Can edit) · {n}"),
         None => "Shared link (Can edit)".into(),
     };
     (w.by.clone(), label)
@@ -444,7 +456,7 @@ mod tests {
     }
 
     fn share(token: &str, path: &str, is_dir: bool, perm: Perm) -> Share {
-        Share { token: token.into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0 }
+        Share { token: token.into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() }
     }
 
     fn snaps(root: &Path, real: &str) -> Vec<(u64, String, String)> {
@@ -483,7 +495,7 @@ mod tests {
     fn snapshots_on_save() {
         let (d, _st) = vault("save");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()) };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false };
         let t = 1_700_000_000_000;
         let f = |cur: &str, new: &str, w: &Writer, now| before_write(&d, "A/note.md", cur.as_bytes(), new.as_bytes(), w, now, 365).unwrap();
         assert_eq!(f("v0", "v1", &o, t), Some(t)); // (c)
@@ -647,7 +659,7 @@ mod tests {
         assert_eq!(target(&ed, "note.md").unwrap(), "A/note.md"); // in scope
         assert_eq!(target(&ed, "sub/deep.md").unwrap(), "A/sub/deep.md");
         assert_eq!(target(&ed, "../B/x.md").unwrap_err().status, 400); // out of scope
-        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()) });
+        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()), person: false });
         for t in ["readdir0000000000", "editpage000000000", "readpage000000000"] {
             assert_eq!(access(&st, &headers(&st, Some(t))).unwrap_err().status, 403, "{t}");
         }
@@ -659,7 +671,8 @@ mod tests {
         assert_eq!(label(&o, &o, &shares), ("owner".into(), "You".into()));
         assert_eq!(label(&s, &o, &shares), ("share:editdir0".into(), "Shared link (Can edit) · A".into()));
         assert_eq!(label(&o, &s, &shares).1, "Owner");
-        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()) };
+        assert_eq!(label(&s, &s, &shares).1, "You"); // a visitor's own edits never show the owner's name for them
+        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false };
         assert_eq!(label(&other, &s, &shares), ("share".into(), "Shared link (Can edit)".into()));
         assert_eq!(label(&other, &o, &shares).1, "Shared link (Can edit) · Secret"); // deleted link
         let _ = fs::remove_dir_all(&d);
@@ -687,7 +700,7 @@ mod tests {
     fn restore_with_conflict() {
         let (d, st) = vault("rs");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()) };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false };
         let v1 = write_versioned(&st, "A/note.md", "v1", None, &o).unwrap();
         let id = ids(&dir(&d, "A/note.md"))[0];
         // Stale version → 409, nothing changes.

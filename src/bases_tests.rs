@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::*;
-use crate::shares::{Perm, Share};
+use crate::shares::{Perm, Scope, Share};
 
 fn vault(tag: &str, files: &[(&str, &str)]) -> (PathBuf, AppState) {
     let d = std::env::temp_dir().join(format!("burrow-bases-{tag}-{}", crate::auth::random_hex(6)));
@@ -18,11 +18,13 @@ fn vault(tag: &str, files: &[(&str, &str)]) -> (PathBuf, AppState) {
 }
 
 fn page(path: &str, perm: Perm) -> Scope {
-    Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir: false, perm, expires_at: None, password: None, created_at: 0 })
+    Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir: false, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() })
 }
 
 fn rows_of(st: &AppState, sc: &Scope, raw: &str, view: Option<&str>) -> Result<Value, (u16, String)> {
-    match base_rows(st, sc, raw, view) {
+    // As the handler does: the page whose rules apply, else 400.
+    let pg = sc.page(None).map_err(|e| (e.status.as_u16(), e.msg))?;
+    match base_rows(st, pg, raw, view) {
         Ok(Outcome::Rows(v)) => Ok(v),
         Ok(Outcome::Unsupported(d)) => Err((422, d)),
         Err(e) => Err((e.status.as_u16(), e.msg)),
@@ -316,9 +318,9 @@ fn access_rules() {
     let (d, st) = proj_vault("acc");
     // Owner and folder shares: 400.
     assert_eq!(rows_of(&st, &Scope::owner(), "Proj.base", None).unwrap_err().0, 400);
-    let folder = Scope::for_share(&Share { token: "t".into(), path: "A".into(), is_dir: true, perm: Perm::Read, expires_at: None, password: None, created_at: 0 });
+    let folder = Scope::for_share(&Share { token: "t".into(), path: "A".into(), is_dir: true, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() });
     assert_eq!(rows_of(&st, &folder, "Proj.base", None).unwrap_err().0, 400);
-    let file = Scope::for_share(&Share { token: "t".into(), path: "A/Proj.base".into(), is_dir: false, perm: Perm::Read, expires_at: None, password: None, created_at: 0 });
+    let file = Scope::for_share(&Share { token: "t".into(), path: "A/Proj.base".into(), is_dir: false, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() });
     assert_eq!(rows_of(&st, &file, "Proj.base", None).unwrap_err().0, 400);
     // Page shares: only bases the note embeds (not links, not code, not by path).
     assert_eq!(rows_of(&st, &page("A/linked.md", Perm::Read), "Proj.base", None).unwrap_err().0, 404);

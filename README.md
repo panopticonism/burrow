@@ -4,7 +4,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 - **Small:** one ~2 MB binary with the web app built in. Uses about 3–5 MB of memory when idle. No database, no runtime, no external requests.
 - **Your files stay files:** every page is a `.md` file and every folder is a directory. You can back them up, sync them, put them in git or edit them in any other editor.
-- **Sharing:** links to a page or a whole folder, set to *view* or *edit*, with an optional expiry date and password. You can revoke a link at any time.
+- **Sharing:** give each person their own link and add pages, folders and files to it, each set to *view* or *edit*; or make a one-off link to a page or folder. Links can have an expiry date and a password, and you can revoke them at any time.
 
 ## Features
 
@@ -94,16 +94,24 @@ Put burrow behind a reverse proxy with HTTPS (Caddy, nginx, Traefik) before shar
 
 ## Sharing
 
-Click **Share** on a page, or **⋯ → Share** on a folder. Choose:
+Click **Share** on a page, or **⋯ → Share** on a folder or file. There are two ways to share.
+
+**With people.** Each person gets one link of their own; you add pages, folders and files to it over time.
+- In the Share dialog, **People with access** lists who can see the item (directly, or through a folder above it). Pick someone from **Add to someone's link…**, or **New person…** to create a link with a name, default access, optional password and expiry.
+- Each item has its own access, **Can view** or **Can edit** (files are always view-only). Change it with the dropdown, or remove it with **×** (with **Undo**).
+- The person's link never changes, so they open it once and see everything you share with them later in a sidebar under **Shared with you**. They see only the items' own names, never where they sit in your notes. In an edit folder they can add, rename and delete pages; the items themselves and the top level stay fixed.
+- Their edits show in **Version history** under their name.
+
+**Anyone with the link.** A one-off link to a single page or folder, as before. Choose:
 - **Can view** or **Can edit**
 - an expiry: never, 1 day, 7 days or 30 days
 - an optional password
 
-People with the link see only what you shared:
+People with such a link see only what you shared:
 - **Folder links:** the visitor gets a sidebar with just that folder. With edit access, they can also create, rename and delete pages inside it.
 - **Page links:** the page opens on its own.
 
-Manage all links under **Shared links** in the sidebar. Links follow the item they point to when you rename or move it.
+Manage everything under **Shared links** in the sidebar: a card per person (their link, items and access; **⋯** to rename them or change the default access, expiry or password; **Revoke** to end it all at once), then the one-off links. Links follow the items they point to when you rename or move them. A person's link whose items are all deleted stays (and shows an empty page) until you revoke it.
 
 ## Printing and export
 

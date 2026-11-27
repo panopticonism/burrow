@@ -86,41 +86,79 @@ pub async fn list_shares(State(st): St, headers: HeaderMap) -> ApiResult<Json<Va
 }
 
 #[derive(Deserialize)]
-pub struct NewShare {
+pub struct ItemIn {
     path: String,
+    #[serde(default)]
+    perm: Option<Perm>,
+}
+
+#[derive(Deserialize)]
+pub struct NewShare {
+    /// Legacy link: the one shared path. Ignored for a person share.
+    #[serde(default)]
+    path: Option<String>,
+    /// Person share: the person's name.
+    #[serde(default)]
+    name: Option<String>,
     perm: Perm,
     #[serde(default)]
     expires_at: Option<u64>,
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    items: Vec<ItemIn>,
+}
+
+/// A new item for real path `path` (clean), `is_dir` from disk.
+fn new_item(st: &AppState, path: String, perm: Perm) -> ApiResult<shares::Item> {
+    let abs = resolve(&st.root, &path)?;
+    let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
+    let is_dir = meta.is_dir();
+    if !is_dir && !meta.is_file() {
+        return Err(ApiError::bad("only folders and files can be shared"));
+    }
+    // Plain files (images, PDFs…) can only be shared read-only.
+    let perm = shares::item_perm(&path, is_dir, perm);
+    Ok(shares::Item { path, is_dir, perm })
+}
+
+/// Add `item` to a person's items; an item already there gets the new perm.
+fn add_item(items: &mut Vec<shares::Item>, item: shares::Item) {
+    match items.iter_mut().find(|i| i.path == item.path) {
+        Some(i) => i.perm = item.perm,
+        None => items.push(item),
+    }
 }
 
 pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) -> ApiResult<Json<Value>> {
     st.require_owner(&headers)?;
-    let path = clean(&b.path)?;
+    let name = b.name.as_deref().map(shares::clean_name).transpose()?;
+    let path = match (&name, &b.path) {
+        (None, Some(p)) => Some(clean(p)?),
+        (None, None) => return Err(ApiError::bad("give path or name")),
+        (Some(_), _) => None,
+    };
+    let items = b.items.iter().map(|i| Ok((clean(&i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
     let created_at = auth::now();
     if b.expires_at.is_some_and(|e| e <= created_at) {
         return Err(ApiError::bad("expiry is in the past"));
     }
     let st2 = st.clone();
     let share = blocking(move || {
-        let abs = resolve(&st2.root, &path)?;
-        let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
-        let is_dir = meta.is_dir();
-        if !is_dir && !meta.is_file() {
-            return Err(ApiError::bad("only folders and files can be shared"));
-        }
-        // Plain files (images, PDFs…) can only be shared read-only.
-        let perm = if is_dir || notes::is_md(&path) { b.perm } else { Perm::Read };
         let password = b.password.filter(|p| !p.is_empty()).map(|p| auth::new_share_password(&p));
-        let share = Share {
-            token: auth::new_token(),
-            path,
-            is_dir,
-            perm,
-            expires_at: b.expires_at,
-            password,
-            created_at,
+        let share = match path {
+            Some(path) => {
+                let it = new_item(&st2, path, b.perm)?;
+                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new() }
+            }
+            None => {
+                let mut list = Vec::new();
+                for (p, perm) in items {
+                    add_item(&mut list, new_item(&st2, p, perm)?);
+                }
+                // The top-level fields point at nothing for older binaries (see `Share`).
+                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list }
+            }
         };
         let s = share.clone();
         update_shares(&st2, move |v| {
@@ -132,6 +170,125 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
     })
     .await?;
     Ok(Json(json!(share.out())))
+}
+
+#[derive(Deserialize)]
+pub struct ItemsBody {
+    token: String,
+    #[serde(default)]
+    add: Vec<ItemIn>,
+    #[serde(default)]
+    remove: Vec<String>,
+    #[serde(default)]
+    set: Vec<ItemIn>,
+}
+
+/// `POST /api/shares/items`: add, remove or re-permission a person's items.
+pub async fn share_items(State(st): St, headers: HeaderMap, J(b): J<ItemsBody>) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let add = b.add.iter().map(|i| Ok((clean(&i.path)?, i.perm))).collect::<ApiResult<Vec<_>>>()?;
+    let remove = b.remove.iter().map(|p| clean(p)).collect::<ApiResult<Vec<_>>>()?;
+    let set = b.set.iter().map(|i| Ok((clean(&i.path)?, i.perm.ok_or_else(|| ApiError::bad("set needs perm"))?))).collect::<ApiResult<Vec<_>>>()?;
+    let st2 = st.clone();
+    let out = blocking(move || {
+        let cur = st2.find_share(&b.token).filter(Share::is_person).ok_or_else(|| ApiError::not_found("share not found"))?;
+        let mut new_items = Vec::new();
+        for (p, perm) in add {
+            new_items.push(new_item(&st2, p, perm.unwrap_or(cur.perm))?);
+        }
+        let mut out = None;
+        update_shares(&st2, |v| {
+            let Some(s) = v.iter_mut().find(|s| s.token == b.token && s.is_person()) else { return false };
+            for it in new_items {
+                add_item(&mut s.items, it);
+            }
+            s.items.retain(|i| !remove.contains(&i.path));
+            for (p, perm) in &set {
+                if let Some(i) = s.items.iter_mut().find(|i| &i.path == p) {
+                    i.perm = shares::item_perm(&i.path, i.is_dir, *perm);
+                }
+            }
+            out = Some(s.out());
+            true
+        })?;
+        out.ok_or_else(|| ApiError::not_found("share not found"))
+    })
+    .await?;
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateShare {
+    token: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    perm: Option<Perm>,
+    /// Absent: unchanged; null: never expires.
+    #[serde(default, deserialize_with = "some")]
+    expires_at: Option<Option<u64>>,
+    /// Absent or null: unchanged; "": remove the password.
+    #[serde(default)]
+    password: Option<String>,
+}
+
+fn some<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// `POST /api/shares/update`: name (person shares only), default perm, expiry, password.
+pub async fn update_share(State(st): St, headers: HeaderMap, J(b): J<UpdateShare>) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let name = b.name.as_deref().map(shares::clean_name).transpose()?;
+    if let Some(Some(e)) = b.expires_at
+        && e <= auth::now()
+    {
+        return Err(ApiError::bad("expiry is in the past"));
+    }
+    let st2 = st.clone();
+    let out = blocking(move || {
+        let cur = st2.find_share(&b.token).ok_or_else(|| ApiError::not_found("share not found"))?;
+        if name.is_some() && !cur.is_person() {
+            return Err(ApiError::bad("only a person share has a name"));
+        }
+        let password = b.password.map(|p| (!p.is_empty()).then(|| auth::new_share_password(&p)));
+        let mut out = None;
+        update_shares(&st2, |v| {
+            let Some(s) = v.iter_mut().find(|s| s.token == b.token) else { return false };
+            if let Some(n) = name {
+                s.name = Some(n);
+            }
+            if let Some(p) = b.perm {
+                // A legacy link's perm is its item's; a person's is the default for new items.
+                s.perm = if s.is_person() { p } else { shares::item_perm(&s.path, s.is_dir, p) };
+            }
+            if let Some(e) = b.expires_at {
+                s.expires_at = e;
+            }
+            if let Some(pw) = password {
+                s.password = pw;
+            }
+            out = Some(s.out());
+            true
+        })?;
+        out.ok_or_else(|| ApiError::not_found("share not found"))
+    })
+    .await?;
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+pub struct ForQuery {
+    path: String,
+}
+
+/// `GET /api/shares/for?path=`: live shares that include `path` (an item at or above it).
+pub async fn shares_for(State(st): St, headers: HeaderMap, Q(q): Q<ForQuery>) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let path = clean(&q.path)?;
+    let t = auth::now();
+    let out: Vec<_> = st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.covers(&path)).map(Share::out).collect();
+    Ok(Json(json!(out)))
 }
 
 #[derive(Deserialize)]
@@ -161,12 +318,23 @@ fn require_header_share(st: &AppState, h: &HeaderMap) -> ApiResult<Share> {
 
 pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let s = require_header_share(&st, &headers)?;
+    let locked = !st.share_unlocked(&headers, &s);
+    if s.is_person() {
+        // Item names only once unlocked; real paths never.
+        let items: Vec<Value> = if locked {
+            Vec::new()
+        } else {
+            Scope::for_share(&s).roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read } })).collect()
+        };
+        // the name is the owner's label for this person: never shown to them
+        return Ok(Json(json!({ "name": null, "kind": "person", "items": items, "locked": locked })));
+    }
     Ok(Json(json!({
-        "name": s.name(),
+        "name": s.label(),
         "kind": if s.is_dir { "dir" } else { "file" },
         "mime": if s.is_dir { None } else { Some(crate::files::mime_for(&s.path)) },
         "perm": s.perm,
-        "locked": !st.share_unlocked(&headers, &s),
+        "locked": locked,
     })))
 }
 
@@ -201,28 +369,21 @@ pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiR
     let scope = st.scope(&headers)?;
     let all = q.all.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
     let nodes = blocking(move || {
-        let abs = resolve(&st.root, &scope.base)?;
-        if scope.file {
-            let meta = fs::metadata(&abs).ok().filter(|m| m.is_file());
-            if let Some(meta) = meta {
-                let name = basename(&scope.base).to_string();
-                if notes::is_md(&name) {
-                    return Ok(vec![notes::Node::note(name.clone(), name, all)]);
+        if scope.is_virtual() {
+            // Person share: the items themselves, a missing one left out.
+            let mut out = Vec::new();
+            for i in 0..scope.roots.len() {
+                if let Ok(Some(n)) = root_node(&st, &scope, i, all) {
+                    out.push(n);
                 }
-                // A shared plain file; always described like `all=1`.
-                let mime = crate::files::mime_for(&name);
-                return Ok(vec![notes::Node {
-                    name: name.clone(),
-                    path: name,
-                    dir: false,
-                    kind: Some("file"),
-                    size: Some(meta.len()),
-                    mime: Some(mime),
-                    children: None,
-                }]);
             }
-            return Ok(Vec::new());
+            return Ok(out);
         }
+        let r = &scope.roots[0];
+        if r.file {
+            return Ok(root_node(&st, &scope, 0, all)?.into_iter().collect());
+        }
+        let abs = resolve(&st.root, &r.real)?;
         if !abs.is_dir() {
             return Err(ApiError::not_found("not found"));
         }
@@ -230,6 +391,46 @@ pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiR
     })
     .await?;
     Ok(Json(json!(nodes)))
+}
+
+/// Tree node of root `i` under its label (a legacy file link: under its name).
+/// A folder root leaves out roots nested inside it, which are entries of their own.
+fn root_node(st: &AppState, scope: &Scope, i: usize, all: bool) -> ApiResult<Option<notes::Node>> {
+    let r = &scope.roots[i];
+    let abs = resolve(&st.root, &r.real)?;
+    let name = if r.label.is_empty() { basename(&r.real).to_string() } else { r.label.clone() };
+    if !r.file {
+        if !abs.is_dir() {
+            return Ok(None);
+        }
+        let mut children = notes::tree(&abs, &name, all)?;
+        let nested = scope.nested_in(i);
+        if !nested.is_empty() {
+            prune(&mut children, &r.real, &nested);
+        }
+        return Ok(Some(notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(children) }));
+    }
+    let Some(meta) = fs::metadata(&abs).ok().filter(|m| m.is_file()) else { return Ok(None) };
+    if notes::is_md(&r.real) {
+        return Ok(Some(notes::Node::note(name.clone(), name, all)));
+    }
+    // A shared plain file; always described like `all=1`.
+    let mime = crate::files::mime_for(&r.real);
+    Ok(Some(notes::Node { name: name.clone(), path: name, dir: false, kind: Some("file"), size: Some(meta.len()), mime: Some(mime), children: None }))
+}
+
+/// Drop the nodes whose real path (`real_dir` + name) is one of `nested`.
+fn prune(nodes: &mut Vec<notes::Node>, real_dir: &str, nested: &[&str]) {
+    nodes.retain_mut(|n| {
+        let real = notes::join(real_dir, &n.name);
+        if nested.contains(&real.as_str()) {
+            return false;
+        }
+        if let Some(c) = &mut n.children {
+            prune(c, &real, nested);
+        }
+        true
+    });
 }
 
 #[derive(Deserialize)]
@@ -241,7 +442,7 @@ pub(crate) fn note_real(scope: &Scope, client: &str) -> ApiResult<String> {
     let real = scope.to_real(client)?;
     if !real.ends_with(".md") {
         // A shared plain file has no notes.
-        if scope.file {
+        if scope.root_of(&real).is_some_and(|r| r.file) {
             return Err(ApiError::not_found("not found"));
         }
         return Err(ApiError::bad("not a note"));
@@ -284,10 +485,13 @@ pub struct PutNote {
 
 pub async fn put_note(State(st): St, headers: HeaderMap, J(b): J<PutNote>) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
-    if !scope.can_edit {
+    if !scope.any_edit() {
         return Err(ApiError::forbidden("read only"));
     }
     let real = note_real(&scope, &b.path)?;
+    if !scope.can_edit_at(&real) {
+        return Err(ApiError::forbidden("read only"));
+    }
     let w = crate::history::Writer::from_scope(&scope);
     let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)).await?;
     Ok(Json(json!({ "version": v })))
@@ -337,13 +541,19 @@ pub struct CreateBody {
 
 async fn create_item(st: Arc<AppState>, headers: HeaderMap, b: CreateBody, md: bool) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
-    if !scope.can_manage {
+    if !scope.any_manage() {
         return Err(ApiError::forbidden("not allowed"));
     }
     if clean(&b.path)?.is_empty() {
         return Err(ApiError::bad("invalid path"));
     }
+    if scope.at_virtual_root(&b.path) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     let real = scope.to_real(&b.path)?;
+    if !scope.can_manage_at(&real) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     if md && !real.ends_with(".md") {
         return Err(ApiError::bad("notes must end in .md"));
     }
@@ -393,7 +603,7 @@ pub struct MoveBody {
 
 pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
-    if !scope.can_manage {
+    if !scope.any_manage() {
         return Err(ApiError::forbidden("not allowed"));
     }
     if clean(&b.from)?.is_empty() {
@@ -402,8 +612,16 @@ pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> 
     if clean(&b.to)?.is_empty() {
         return Err(ApiError::bad("invalid destination"));
     }
+    // Items themselves stay put, and nothing moves to the virtual root.
+    if scope.at_virtual_root(&b.from) || scope.at_virtual_root(&b.to) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     let from = scope.to_real(&b.from)?;
     let to = scope.to_real(&b.to)?;
+    // Only within one edit folder item.
+    if !scope.can_manage_at(&from) || !scope.can_manage_at(&to) || !scope.same_root(&from, &to) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     let updated = blocking(move || move_real(&st, &from, &to)).await?;
     // Every rewritten note counts; only the ones inside the caller's scope are named.
     let visible: Vec<String> = updated.iter().filter_map(|p| scope.to_client(p)).collect();
@@ -450,13 +668,19 @@ pub struct PathBody {
 
 pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
-    if !scope.can_manage {
+    if !scope.any_manage() {
         return Err(ApiError::forbidden("not allowed"));
     }
     if clean(&b.path)?.is_empty() {
         return Err(ApiError::forbidden("cannot delete the root"));
     }
+    if scope.at_virtual_root(&b.path) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     let real = scope.to_real(&b.path)?;
+    if !scope.can_manage_at(&real) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     let by = Writer::from_scope(&scope).by;
     blocking(move || delete_real(&st, &real, &by).map(drop)).await?;
     Ok(ok())

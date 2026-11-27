@@ -210,6 +210,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/me", get(api::me))
         .route("/api/shares", get(api::list_shares).post(api::create_share))
         .route("/api/shares/delete", post(api::delete_share))
+        .route("/api/shares/items", post(api::share_items))
+        .route("/api/shares/update", post(api::update_share))
+        .route("/api/shares/for", get(api::shares_for))
         .route("/api/share-info", get(api::share_info))
         .route("/api/share-unlock", post(api::share_unlock))
         .route("/api/tree", get(api::tree))
@@ -388,3 +391,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "people_tests.rs"]
+mod people_tests;

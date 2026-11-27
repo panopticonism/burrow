@@ -1017,18 +1017,35 @@ pub fn facets(docs: &[(String, Arc<Doc>)]) -> Facets {
 
 // ============================================================ handlers
 
-/// The `.md` files in `scope` as (client path, absolute path).
+/// The `.md` files in `scope` as (client path, absolute path): every root's
+/// notes, each under the root it belongs to (a nested root's notes only once).
 pub fn scope_files(root: &Path, scope: &Scope) -> ApiResult<Vec<(String, PathBuf)>> {
-    let abs = resolve(root, &scope.base)?;
     let mut files = Vec::new();
-    if scope.file {
-        if abs.is_file() && notes::is_md(&scope.base) {
-            files.push((basename(&scope.base).to_string(), abs));
-        }
-    } else if abs.is_dir() {
-        notes::md_files(&abs, "", &mut files);
+    for i in 0..scope.roots.len() {
+        files.extend(root_files(root, scope, i, None)?);
     }
     Ok(files)
+}
+
+/// The `.md` files of root `i` (only under real folder `under`, if given) as
+/// (client path, absolute path), leaving out those of roots nested inside it.
+pub fn root_files(root: &Path, scope: &Scope, i: usize, under: Option<&str>) -> ApiResult<Vec<(String, PathBuf)>> {
+    let r = &scope.roots[i];
+    let start = under.unwrap_or(&r.real);
+    let abs = resolve(root, start)?;
+    let mut real = Vec::new();
+    if r.file {
+        if abs.is_file() && notes::is_md(&r.real) {
+            real.push((r.real.clone(), abs));
+        }
+    } else if abs.is_dir() {
+        notes::md_files(&abs, start, &mut real);
+    }
+    Ok(real
+        .into_iter()
+        .filter(|(p, _)| scope.root_idx(p) == Some(i))
+        .filter_map(|(p, a)| scope.to_client(&p).map(|c| (c, a)))
+        .collect())
 }
 
 fn now_ms() -> u64 {

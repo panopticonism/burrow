@@ -25,7 +25,7 @@ use crate::auth;
 use crate::error::{ApiError, ApiResult, J, Q};
 use crate::links::{self, Target, enc_component};
 use crate::notes::{basename, clean, join, resolve, version};
-use crate::shares::Scope;
+use crate::shares::{Root, Scope};
 
 type St = State<Arc<AppState>>;
 
@@ -195,6 +195,9 @@ pub struct FileQuery {
     /// …and its syntax: `wiki` (`[[raw]]`) or `href` (`[](raw)`).
     #[serde(default)]
     t: Option<String>,
+    /// Person shares: the page item (client path) whose reference this is.
+    #[serde(default)]
+    page: Option<String>,
     /// Share token for `<img src>` style requests that can't send headers.
     #[serde(default)]
     s: Option<String>,
@@ -211,19 +214,19 @@ fn ref_syntax(t: Option<&str>) -> ApiResult<bool> {
     }
 }
 
-/// Real path of the file a page share's note references as (`wiki`, `raw`),
+/// Real path of the file a shared page's note references as (`wiki`, `raw`),
 /// resolved against the note's current content. None when the note doesn't
-/// reference it (any more) or the share may not fetch it.
-pub(crate) fn page_ref_real(st: &AppState, scope: &Scope, wiki: bool, raw: &str) -> ApiResult<Option<String>> {
-    if !scope.is_page() {
+/// reference it (any more) or the page may not fetch it.
+pub(crate) fn page_ref_real(st: &AppState, page: &Root, wiki: bool, raw: &str) -> ApiResult<Option<String>> {
+    if !page.is_page() {
         return Ok(None);
     }
-    let bytes = read_note(st, &scope.base)?;
+    let bytes = read_note(st, &page.real)?;
     let text = String::from_utf8_lossy(&bytes);
     let files = links::vault_files(&st.root)?;
-    let hit = links::refs(&text, &scope.base, &files).into_iter().find(|r| r.wiki == wiki && r.raw == raw);
+    let hit = links::refs(&text, &page.real, &files).into_iter().find(|r| r.wiki == wiki && r.raw == raw);
     Ok(match hit.map(|r| r.target) {
-        Some(Target::File(p)) if scope.page_can_fetch(&p) => Some(p),
+        Some(Target::File(p)) if page.page_can_fetch(&p) => Some(p),
         _ => None,
     })
 }
@@ -238,18 +241,18 @@ pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> 
         (None, Some(_)) => None,
         _ => return Err(ApiError::bad("give path or ref")),
     };
-    if by_ref.is_some() && !scope.is_page() {
-        return Err(ApiError::bad("ref is for page shares; use path"));
-    }
+    let page = match &by_ref {
+        Some(_) => Some(scope.page(q.page.as_deref()).map_err(|_| ApiError::bad("ref is for page shares; use path"))?.clone()),
+        None => None,
+    };
     let real = match &q.path {
         Some(p) => scope.to_real(p)?,
         None => String::new(),
     };
     let st2 = st.clone();
-    let sc = scope.clone();
-    let real = match by_ref {
-        Some((wiki, raw)) => blocking(move || page_ref_real(&st2, &sc, wiki, &raw)).await?.ok_or_else(|| ApiError::not_found("not found"))?,
-        None => real,
+    let real = match (by_ref, page) {
+        (Some((wiki, raw)), Some(pg)) => blocking(move || page_ref_real(&st2, &pg, wiki, &raw)).await?.ok_or_else(|| ApiError::not_found("not found"))?,
+        _ => real,
     };
     if real.is_empty() {
         return Err(ApiError::not_found("not found"));
@@ -326,8 +329,8 @@ pub struct RefsQuery {
     s: Option<String>,
 }
 
-/// `/api/refs` entry for one reference, as seen by `scope`.
-pub(crate) fn ref_json(st: &AppState, scope: &Scope, r: &links::Ref) -> Value {
+/// `/api/refs` entry for one reference of the note at real path `note`, as seen by `scope`.
+pub(crate) fn ref_json(st: &AppState, scope: &Scope, note: &str, r: &links::Ref) -> Value {
     let syntax = if r.wiki { "wiki" } else { "href" };
     let tok = scope.token.as_deref().map(|t| format!("&s={}", enc_component(t))).unwrap_or_default();
     let (kind, real) = match &r.target {
@@ -340,17 +343,25 @@ pub(crate) fn ref_json(st: &AppState, scope: &Scope, r: &links::Ref) -> Value {
     let mut path = None;
     let mut url = None;
     let mut size = None;
+    let ref_url = |page: &str| format!("/api/file?ref={}&t={syntax}{page}{tok}", enc_component(&r.raw));
     match &r.target {
-        // Page shares see no other notes; others see the ones in scope.
-        Target::Note(p) if !scope.file => path = scope.to_client(p),
-        Target::File(p) if scope.is_page() => {
-            if scope.page_can_fetch(p) {
-                url = Some(format!("/api/file?ref={}&t={syntax}{tok}", enc_component(&r.raw)));
+        // Legacy page links see no other notes; others see the ones in scope.
+        Target::Note(p) if !scope.legacy_file() => path = scope.to_client(p),
+        Target::File(p) if scope.legacy_page().is_some() => {
+            if scope.legacy_page().is_some_and(|pg| pg.page_can_fetch(p)) {
+                url = Some(ref_url(""));
             }
         }
-        Target::File(p) if !scope.file => {
+        Target::File(p) if !scope.legacy_file() => {
             path = scope.to_client(p);
             url = path.as_ref().map(|c| format!("/api/file?path={}{tok}", enc_component(c)));
+            // A person's page item may also fetch what it references, like a page link.
+            if url.is_none()
+                && let (Some(pg), Some(c)) = (scope.page_at(note), scope.to_client(note))
+                && pg.page_can_fetch(p)
+            {
+                url = Some(ref_url(&format!("&page={}", enc_component(&c))));
+            }
         }
         _ => {}
     }
@@ -379,7 +390,7 @@ pub async fn get_refs(State(st): St, headers: HeaderMap, Q(q): Q<RefsQuery>) -> 
         let text = String::from_utf8_lossy(&bytes);
         let files = links::vault_files(&st.root)?;
         let refs = links::refs(&text, &real, &files);
-        Ok(refs.iter().map(|r| ref_json(&st, &scope, r)).collect::<Vec<_>>())
+        Ok(refs.iter().map(|r| ref_json(&st, &scope, &real, r)).collect::<Vec<_>>())
     })
     .await?;
     Ok(Json(Value::Array(out)))
@@ -466,11 +477,17 @@ pub async fn upload(State(st): St, headers: HeaderMap, Q(q): Q<UploadQuery>, bod
         return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "send the raw file, not a form"));
     }
     let scope = st.scope(&headers)?;
-    if !scope.can_manage {
+    if !scope.any_manage() {
         return Err(ApiError::forbidden("not allowed"));
     }
     let name = sanitize_name(&q.name).ok_or_else(|| ApiError::bad("invalid file name"))?;
+    if scope.is_virtual() && clean(&q.dir)?.is_empty() {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     let dir_real = scope.to_real(&q.dir)?;
+    if !scope.can_manage_at(&join(&dir_real, &name)) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
     let max = st.max_upload;
     let declared = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|n| n > max) {
@@ -579,12 +596,16 @@ pub struct PutText {
 pub async fn put_text(State(st): St, headers: HeaderMap, J(b): J<PutText>) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
     // Page shares can edit only their note; their attachments are read-only.
-    if !scope.can_edit || scope.file {
+    if !scope.any_manage() {
         return Err(ApiError::forbidden("read only"));
     }
     let real = scope.to_real(&b.path)?;
     if !is_text_file(&real) {
         return Err(ApiError::bad("not a text file"));
+    }
+    // Text files are writable inside edit folders only (a shared file is read-only).
+    if !scope.root_of(&real).is_some_and(|r| r.edit && !r.file) {
+        return Err(ApiError::forbidden("read only"));
     }
     let w = crate::history::Writer::from_scope(&scope);
     let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)).await?;
@@ -708,13 +729,15 @@ mod tests {
             expires_at: None,
             password: None,
             created_at: 0,
+            name: None,
+            items: Vec::new(),
         })
     }
 
     fn refs_for(st: &AppState, scope: &Scope, note: &str) -> Vec<Value> {
         let text = fs::read_to_string(st.root.join(note)).unwrap();
         let files = links::vault_files(&st.root).unwrap();
-        links::refs(&text, note, &files).iter().map(|r| ref_json(st, scope, r)).collect()
+        links::refs(&text, note, &files).iter().map(|r| ref_json(st, scope, note, r)).collect()
     }
 
     #[test]
@@ -754,7 +777,7 @@ mod tests {
         use crate::shares::Perm::*;
         let (d, st) = vault("page");
         let s = share("P/page.md", false, Read);
-        let get = |sc: &Scope, wiki, raw: &str| page_ref_real(&st, sc, wiki, raw).unwrap();
+        let get = |sc: &Scope, wiki, raw: &str| sc.page(None).ok().and_then(|pg| page_ref_real(&st, pg, wiki, raw).unwrap());
         assert_eq!(get(&s, true, "pic.png").as_deref(), Some("P/img/pic.png"));
         assert_eq!(get(&s, false, "../att/My%20doc.pdf").as_deref(), Some("att/My doc.pdf"));
         // Wrong syntax, notes, missing, code-only and unreferenced targets are denied.
@@ -790,7 +813,7 @@ mod tests {
         assert_eq!(s.to_client("Other/Secret.md"), None);
         // A shared plain file: notes endpoints 404, the file maps by basename only.
         let f = share("att/My doc.pdf", false, Edit);
-        assert!(!f.can_edit && !f.is_page());
+        assert!(!f.any_edit() && f.legacy_page().is_none());
         assert_eq!(note_real(&f, "My doc.pdf").unwrap_err().status, 404);
         assert_eq!(note_real(&f, "x.md").unwrap_err().status, 404);
         assert_eq!(f.to_real("My doc.pdf").unwrap(), "att/My doc.pdf");

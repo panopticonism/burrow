@@ -23,7 +23,7 @@ use crate::error::{ApiError, ApiResult, Q};
 use crate::links::{self, Files, Target};
 use crate::notes::{self, basename, resolve};
 use crate::props::PropRow;
-use crate::shares::Scope;
+use crate::shares::Root;
 
 /// Most rows one response carries.
 pub const MAX_ROWS: usize = 2000;
@@ -2449,22 +2449,23 @@ pub enum Outcome {
 
 /// The base `raw` embedded in the page-shared note: its real path, if the
 /// note's current content embeds it and the share may fetch it.
-fn embedded_base(st: &AppState, scope: &Scope, raw: &str, files: &Files) -> ApiResult<Option<String>> {
-    let bytes = read_note(st, &scope.base)?;
+fn embedded_base(st: &AppState, page: &Root, raw: &str, files: &Files) -> ApiResult<Option<String>> {
+    let bytes = read_note(st, &page.real)?;
     let text = String::from_utf8_lossy(&bytes);
-    let hit = links::wiki_embeds(&text, &scope.base, files).into_iter().find(|r| r.raw == raw);
+    let hit = links::wiki_embeds(&text, &page.real, files).into_iter().find(|r| r.raw == raw);
     Ok(match hit.map(|r| r.target) {
-        Some(Target::File(p)) if p.to_lowercase().ends_with(".base") && scope.page_can_fetch(&p) => Some(p),
+        Some(Target::File(p)) if p.to_lowercase().ends_with(".base") && page.page_can_fetch(&p) => Some(p),
         _ => None,
     })
 }
 
-pub fn base_rows(st: &AppState, scope: &Scope, raw: &str, view: Option<&str>) -> ApiResult<Outcome> {
-    if !scope.is_page() {
+/// Rows of the base `raw` embedded in the shared page `page` (see `Scope::page`).
+pub fn base_rows(st: &AppState, page: &Root, raw: &str, view: Option<&str>) -> ApiResult<Outcome> {
+    if !page.is_page() {
         return Err(ApiError::bad("use /api/props"));
     }
     let files = links::vault_files(&st.root)?;
-    let Some(base_real) = embedded_base(st, scope, raw, &files)? else {
+    let Some(base_real) = embedded_base(st, page, raw, &files)? else {
         return Err(ApiError::not_found("not found"));
     };
     let abs = resolve(&st.root, &base_real)?;
@@ -2476,7 +2477,7 @@ pub fn base_rows(st: &AppState, scope: &Scope, raw: &str, view: Option<&str>) ->
         return Ok(Outcome::Unsupported("the .base file is too large".into()));
     }
     let text = String::from_utf8_lossy(&std::fs::read(&abs)?).into_owned();
-    match evaluate(st, &text, &base_real, &scope.base, view)? {
+    match evaluate(st, &text, &base_real, &page.real, view)? {
         Ok(v) => Ok(Outcome::Rows(v)),
         Err(d) => Ok(Outcome::Unsupported(d)),
     }
@@ -2542,6 +2543,9 @@ pub struct BaseRowsQuery {
     reference: String,
     #[serde(default)]
     view: Option<String>,
+    /// Person shares: the page item (client path) the base is embedded in.
+    #[serde(default)]
+    page: Option<String>,
     #[serde(default)]
     s: Option<String>,
 }
@@ -2549,10 +2553,8 @@ pub struct BaseRowsQuery {
 /// `GET /api/base-rows?ref=<embed raw>&view=<name|index>[&s=token]`.
 pub async fn get_base_rows(State(st): State<Arc<AppState>>, headers: HeaderMap, Q(q): Q<BaseRowsQuery>) -> ApiResult<Response> {
     let scope = st.scope_with_token(&headers, q.s.as_deref())?;
-    if !scope.is_page() {
-        return Err(ApiError::bad("use /api/props"));
-    }
-    match blocking(move || base_rows(&st, &scope, &q.reference, q.view.as_deref())).await? {
+    let page = scope.page(q.page.as_deref()).map_err(|_| ApiError::bad("use /api/props"))?.clone();
+    match blocking(move || base_rows(&st, &page, &q.reference, q.view.as_deref())).await? {
         Outcome::Rows(v) => Ok(Json(v).into_response()),
         Outcome::Unsupported(d) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": "unsupported", "detail": d }))).into_response()),
     }
