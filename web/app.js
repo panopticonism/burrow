@@ -672,7 +672,7 @@ function showEmpty() {
   const home = S.user && S.nodes.get(S.home);
   if (S.user && !(home && home.children && home.children.length)) return fill(U.empty,
     el('h2', { text: 'Start your first page' }),
-    el('p', { text: 'My notes is your own space: only you and the owner of this Burrow can see it. Pages shared with you are in the sidebar too.' }),
+    el('p', { text: 'My notes is your own space: only you can see it. Pages shared with you are in the sidebar too.' }),
     el('button.btn.primary', { type: 'button', text: 'New page', onclick: () => createNote(S.home) }));
   if (S.person && !has) fill(U.empty, el('h2', { text: 'Nothing is shared with you right now' }),
     el('p', { text: 'Pages and folders shared with you show up here. This link stays the same, so you can keep it.' }));
@@ -919,7 +919,7 @@ async function move(from, to) {
 
 async function del(n) {
   const what = label(n.path, n.dir);
-  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + (!owner() ? 'The owner can restore it from their trash.' : 'You can restore it from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
+  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + (owner() ? 'You can restore it from Trash in the sidebar.' : S.user && S.home && inside(n.path, S.home) ? 'It goes to a trash of your own, which the owner can’t see. It can’t be restored from Burrow yet.' : 'The owner can restore it from their trash.'), ok: 'Move to trash', danger: true })) return;
   const affected = cur && inside(cur.path, n.path);
   if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
   try { await api('POST', '/api/delete', { path: n.path }); }
@@ -2442,12 +2442,6 @@ const SET_CTX = {
   logout,
   scroller: () => U.scroll,
   hashFor: tab => '#/' + SETTINGS + (tab && tab !== 'profile' ? '/' + tab : ''),
-  // a user's My notes folder in the owner's tree
-  async openFolder(path) {
-    try { await loadTree(); } catch {}
-    if (!S.nodes.has(path)) return toast('That folder isn’t there anymore. It’s created again when they next save a page.', 'err');
-    revealFolder(path);
-  },
 };
 
 // ---------- sign-up from a person link ----------
@@ -2505,7 +2499,7 @@ function signupDialog() {
   err,
   el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), ok));
   const d = modal('Create your own space',
-    el('p.confirm-text.dlg-lead', { text: 'You get My notes for pages of your own (the owner of this Burrow can see them too). Everything shared with you stays in the sidebar, and this link keeps working.' }), f);
+    el('p.confirm-text.dlg-lead', { text: 'You get My notes for pages of your own. Only you can see them. Everything shared with you stays in the sidebar, and this link keeps working.' }), f);
   d.classList.add('dlg-form');
   setTimeout(() => name.focus());
 }

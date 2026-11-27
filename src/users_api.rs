@@ -19,7 +19,7 @@ use crate::auth::{self, SESSION_COOKIE, SESSION_SECS, SHARE_HEADER, SessionKind}
 use crate::error::{ApiError, ApiResult, J};
 use crate::notes::resolve;
 use crate::shares::{self, Perm, Share};
-use crate::users::{self, ClientIp, MY_NOTES, PwHash, SPACES, User, Users};
+use crate::users::{self, ClientIp, MY_NOTES, PwHash, User, Users};
 
 type St = State<Arc<AppState>>;
 
@@ -284,8 +284,8 @@ pub async fn update_me(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<
 
 // ---------- creating accounts ----------
 
-/// Create a user, their space `People/<username>` (or `… (2)`, …) and,
-/// optionally, link a person share to them.
+/// Create a user, their private space `.burrow/spaces/<id>` and, optionally,
+/// link a person share to them.
 fn create_user(st: &AppState, username: String, name: String, password: &str, share: Option<String>) -> ApiResult<User> {
     let pw = PwHash::new(password);
     if let Some(t) = &share {
@@ -307,25 +307,23 @@ fn create_user(st: &AppState, username: String, name: String, password: &str, sh
     };
     check(&st.users.lock().unwrap())?;
     let _w = st.write_lock.lock().unwrap();
-    let people = resolve(&st.root, SPACES)?;
-    fs::create_dir_all(&people).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { ApiError::conflict("People is not a folder") } else { e.into() })?;
-    if !people.is_dir() {
-        return Err(ApiError::conflict("People is not a folder"));
-    }
-    let mut space = None;
-    for n in 1..=1000 {
-        let real = if n == 1 { format!("{SPACES}/{username}") } else { format!("{SPACES}/{username} ({n})") };
-        match fs::create_dir(resolve(&st.root, &real)?) {
+    fs::create_dir_all(resolve(&st.root, users::SPACES)?)?;
+    // A fresh id whose folder doesn't exist yet (left over from a deleted account, say).
+    let mut made = None;
+    for _ in 0..16 {
+        let id = users::new_id();
+        let space = users::space_of(&id);
+        match fs::create_dir(resolve(&st.root, &space)?) {
             Ok(()) => {
-                space = Some(real);
+                made = Some((id, space));
                 break;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
         }
     }
-    let space = space.ok_or_else(|| ApiError::conflict("exists"))?;
-    let user = User { id: users::new_id(), username: username.clone(), name, pw, space: space.clone(), shares: share.iter().cloned().collect(), created_at: auth::now() };
+    let (id, space) = made.ok_or_else(|| ApiError::conflict("exists"))?;
+    let user = User { id, username: username.clone(), name, pw, space: space.clone(), shares: share.iter().cloned().collect(), created_at: auth::now() };
     let u2 = user.clone();
     let res = try_update_users(st, |u| {
         check(u)?;
@@ -479,7 +477,8 @@ pub struct IdBody {
     id: String,
 }
 
-/// `POST /api/users/delete`: remove the account; the space folder stays.
+/// `POST /api/users/delete`: remove the account. Their private notes stay on
+/// disk in `.burrow/spaces/<id>` (and their trash, if any), reachable by no one.
 pub async fn delete(State(st): St, headers: HeaderMap, J(b): J<IdBody>) -> ApiResult<Json<Value>> {
     st.require_owner(&headers)?;
     let st2 = st.clone();

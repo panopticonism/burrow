@@ -119,14 +119,14 @@ Manage everything under **Shared links** in the sidebar: a card per person (thei
 
 Click your name at the bottom of the sidebar to open **Settings**:
 - **Profile:** your display name (shown in page history), your username and your password, and **Log out**. Until you pick a username, log in with the password alone (leave the username empty); that keeps working afterwards too. If `BURROW_PASSWORD` is set, change the password there instead.
-- **Users** (the owner): who has an account, a switch for **Let people create an account from their link**, and **New user** (name, username, password, and optionally their person link). Each user's **⋯** resets their password or deletes the account; deleting keeps their folder.
+- **Users** (the owner): who has an account, a switch for **Let people create an account from their link**, and **New user** (name, username, password, and optionally their person link). Each user's **⋯** resets their password or deletes the account; deleting keeps their private notes, which then no one can open.
 - **About:** the version and the `BURROW_*` settings in use.
 
 A user logs in with their username and password and gets:
-- **My notes**, their own space, which is the folder `People/<username>` in your notes (you can see and edit it). If you move or rename it, their account follows.
+- **My notes**, their own private space. Only they can see it: it isn't in your notes, search, exports or trash, and you can't share it. A new username moves nothing.
 - **Shared with you**: everything on their person link, with the same rules as on the link.
 
-Anyone with a person link can turn it into an account from **Create your own space** in the sidebar (unless you switch that off). Their link keeps working as before. Users can't share; their deletes go to your trash.
+Anyone with a person link can turn it into an account from **Create your own space** in the sidebar (unless you switch that off). Their link keeps working as before. Users can't share. What they delete in My notes goes to a trash of their own, not yours; what they delete in a folder you shared with them goes to your trash.
 
 ## Printing and export
 

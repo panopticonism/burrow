@@ -388,7 +388,8 @@ pub async fn get_refs(State(st): St, headers: HeaderMap, Q(q): Q<RefsQuery>) -> 
     let out = blocking(move || {
         let bytes = read_note(&st, &real)?;
         let text = String::from_utf8_lossy(&bytes);
-        let files = links::vault_files(&st.root)?;
+        // The vault, plus the caller's own private space (never anyone else's).
+        let files = links::scope_files(&st.root, &scope)?;
         let refs = links::refs(&text, &real, &files);
         Ok(refs.iter().map(|r| ref_json(&st, &scope, &real, r)).collect::<Vec<_>>())
     })

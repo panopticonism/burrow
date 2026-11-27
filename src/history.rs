@@ -72,7 +72,9 @@ impl Writer {
     }
 }
 
-/// History folder of real path `real` (already clean, never under `.burrow`).
+/// History folder of real path `real`: a clean vault path, or a path inside a
+/// user's private space (`.burrow/history/.burrow/spaces/<id>/…`), which no
+/// client path of the owner can name.
 pub fn dir(root: &Path, real: &str) -> PathBuf {
     let h = root.join(".burrow").join("history");
     if real.is_empty() { h } else { h.join(real) }

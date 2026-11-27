@@ -766,33 +766,70 @@ impl Files {
     }
 }
 
-/// Index of every visible file and folder in the vault.
+/// Index of every visible file and folder in the vault. A user's private
+/// space (under `.burrow/`) is never part of it.
 pub fn vault_files(root: &Path) -> std::io::Result<Files> {
-    let mut items = Vec::new();
-    flatten(&notes::tree(root, "", true)?, &mut items);
+    let items = index_items(root, None)?;
     Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
 }
 
-/// Rewrite links across the whole vault after `from` → `to` was renamed on disk.
-/// Must be called with the write lock held. Returns the real paths (after the
-/// move) of the notes that were rewritten. Failures on single notes are logged
-/// and skipped: the move itself already succeeded.
-pub fn after_move(root: &Path, from: &str, to: &str) -> Vec<String> {
+/// The vault's visible items, plus (with `space`) the items of that private
+/// space under their real paths (`.burrow/spaces/<id>/…`).
+fn index_items(root: &Path, space: Option<&str>) -> std::io::Result<Vec<(String, bool)>> {
     let mut items = Vec::new();
-    match notes::tree(root, "", true) {
-        Ok(t) => flatten(&t, &mut items),
+    flatten(&notes::tree(root, "", true)?, &mut items);
+    if let Some(sp) = space {
+        let abs = notes::resolve(root, sp).map_err(|e| std::io::Error::other(e.msg))?;
+        if abs.is_dir() {
+            items.push((sp.to_string(), true));
+            flatten(&notes::tree(&abs, sp, true)?, &mut items);
+        }
+    }
+    Ok(items)
+}
+
+/// Index for resolving links of notes in `scope`: the vault, plus the
+/// scope's own private space (a user's "My notes"), and nobody else's.
+pub fn scope_files(root: &Path, scope: &crate::shares::Scope) -> std::io::Result<Files> {
+    let items = index_items(root, scope.private_space())?;
+    Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
+}
+
+/// Rewrite links after `from` → `to` was renamed on disk. Must be called with
+/// the write lock held. Inside a private space only that space's notes are
+/// rewritten (nothing else can link into it). Elsewhere the vault's notes
+/// are, and then each private space in `spaces`, each resolved against the
+/// vault plus itself only. Returns the real paths (after the move) of the
+/// notes that were rewritten.
+pub fn after_move(root: &Path, from: &str, to: &str, spaces: &[String]) -> Vec<String> {
+    if let Some(sp) = spaces.iter().find(|s| notes::is_at_or_under(from, s)) {
+        return after_move_in(root, Some(sp), from, to);
+    }
+    let mut updated = after_move_in(root, None, from, to);
+    for sp in spaces {
+        updated.extend(after_move_in(root, Some(sp), from, to));
+    }
+    updated
+}
+
+/// One pass of `after_move`: with `space`, the index has that space too and
+/// only its notes are rewritten; without, the vault's. Failures on single
+/// notes are logged and skipped: the move itself already succeeded.
+fn after_move_in(root: &Path, space: Option<&str>, from: &str, to: &str) -> Vec<String> {
+    let items = match index_items(root, space) {
+        Ok(i) => i,
         Err(e) => {
             eprintln!("link rewrite: listing notes: {e}");
             return Vec::new();
         }
-    }
+    };
     let new = Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d)));
     let olds: Vec<(String, bool)> = items.iter().map(|(p, d)| (remap(p, to, from).unwrap_or_else(|| p.clone()), *d)).collect();
     let old = Files::from_paths(olds.iter().map(|(p, d)| (p.as_str(), *d)));
     let mv = Move { from, to };
     let mut updated = Vec::new();
     for (p, dir) in &items {
-        if *dir || !is_md(p) {
+        if *dir || !is_md(p) || space.is_some_and(|sp| !notes::is_at_or_under(p, sp)) {
             continue;
         }
         let abs = root.join(p);
@@ -984,11 +1021,11 @@ mod tests {
         fs::write(d.join("plain.md"), "nothing").unwrap();
         fs::write(d.join(".obsidian/hidden.md"), "[a](../A/t.md)").unwrap();
         fs::rename(d.join("A/t.md"), d.join("A/u.md")).unwrap();
-        let up = after_move(&d, "A/t.md", "A/u.md");
+        let up = after_move(&d, "A/t.md", "A/u.md", &[]);
         assert_eq!(up, ["n.md"]);
         assert_eq!(fs::read_to_string(d.join("n.md")).unwrap(), "[[u]] [a](A/u.md)\n");
         assert_eq!(fs::read_to_string(d.join(".obsidian/hidden.md")).unwrap(), "[a](../A/t.md)");
-        assert!(after_move(&d, "A/t.md", "A/u.md").is_empty());
+        assert!(after_move(&d, "A/t.md", "A/u.md", &[]).is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -335,6 +335,12 @@ impl Scope {
         self.roots.iter().find(|r| r.own)
     }
 
+    /// Real path of the scope's private space (a user's "My notes" under
+    /// `.burrow/spaces/`), which no other scope can reach.
+    pub fn private_space(&self) -> Option<&str> {
+        self.own_root().map(|r| r.real.as_str()).filter(|r| r.starts_with(".burrow/"))
+    }
+
     /// Person share: the client root is virtual.
     pub fn is_virtual(&self) -> bool {
         self.person.is_some()
@@ -819,29 +825,37 @@ mod tests {
 
     #[test]
     fn user_scope() {
+        let sp = ".burrow/spaces/u_1";
         let a = person(&[("Work", true, Perm::Edit), ("People/maja", true, Perm::Read), ("Home/My notes", true, Perm::Read)]);
         let mut b = person(&[("Work", true, Perm::Read), ("Other/Work", true, Perm::Read), ("att/x.png", false, Perm::Edit)]);
         b.token = "second".into();
-        let sc = Scope::for_user("u_1", "Maja", "People/maja", &[a, b, share("Legacy", true, Perm::Edit)]);
+        let sc = Scope::for_user("u_1", "Maja", sp, &[a, b, share("Legacy", true, Perm::Edit)]);
         let l: Vec<_> = sc.roots.iter().map(|r| (r.label.as_str(), r.edit, r.own)).collect();
-        // The space is never shared twice; "My notes" is never reused; first item wins; legacy links add nothing.
-        assert_eq!(l, [("My notes", true, true), ("Work", true, false), ("My notes (2)", false, false), ("Work (2)", false, false), ("x.png", false, false)]);
+        // "My notes" is never reused; first item wins; legacy links add nothing.
+        assert_eq!(l, [("My notes", true, true), ("Work", true, false), ("maja", false, false), ("My notes (2)", false, false), ("Work (2)", false, false), ("x.png", false, false)]);
         assert!(sc.is_virtual() && !sc.is_owner() && sc.token.is_none() && sc.legacy().is_none());
-        assert_eq!(sc.to_real("My notes/a.md").unwrap(), "People/maja/a.md");
-        assert_eq!(sc.to_real("My notes").unwrap(), "People/maja");
-        assert_eq!(sc.to_client("People/maja/x/y.md").as_deref(), Some("My notes/x/y.md"));
-        for bad in ["", "People/maja/a.md", "My notes/../x.md", "my notes/a.md", "maja/a.md", "../People/ola/a.md", "My notes/.burrow/x"] {
+        // The internal real paths live under .burrow; client paths still can't name dot folders.
+        assert_eq!(sc.to_real("My notes/a.md").unwrap(), ".burrow/spaces/u_1/a.md");
+        assert_eq!(sc.to_real("My notes").unwrap(), sp);
+        assert_eq!(sc.to_client(".burrow/spaces/u_1/x/y.md").as_deref(), Some("My notes/x/y.md"));
+        for bad in ["", ".burrow/spaces/u_1/a.md", "My notes/../x.md", "my notes/a.md", "u_1/a.md", "../.burrow/spaces/u_2/a.md", "My notes/.burrow/x", "My notes/../u_2/a.md", "My notes/.history/a.md"] {
             assert!(sc.to_real(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(sc.to_client("People/ola/a.md"), None);
-        assert_eq!(sc.to_client("People/maja2/a.md"), None);
-        assert!(sc.can_manage_at("People/maja/a.md") && sc.can_manage_at("People/maja/sub/b.md") && sc.can_edit_at("People/maja/a.md"));
-        assert!(!sc.can_manage_at("People/maja") && !sc.can_manage_at("People") && !sc.can_manage_at("Work"));
-        assert!(sc.history_at("People/maja/a.md") && !sc.history_at("Other/Work/a.md"));
+        assert_eq!(sc.to_client(".burrow/spaces/u_2/a.md"), None);
+        assert_eq!(sc.to_client(".burrow/spaces/u_10/a.md"), None);
+        assert_eq!(sc.to_client(".burrow/users.json"), None);
+        assert!(sc.can_manage_at(".burrow/spaces/u_1/a.md") && sc.can_manage_at(".burrow/spaces/u_1/sub/b.md") && sc.can_edit_at(".burrow/spaces/u_1/a.md"));
+        assert!(!sc.can_manage_at(sp) && !sc.can_manage_at(".burrow/spaces") && !sc.can_manage_at(".burrow") && !sc.can_manage_at("Work"));
+        assert!(sc.history_at(".burrow/spaces/u_1/a.md") && !sc.history_at("Other/Work/a.md"));
         assert!(sc.at_virtual_root("My notes") && sc.at_virtual_root("new.md"));
-        assert_eq!(sc.own_root().unwrap().real, "People/maja");
-        assert!(!sc.same_root("People/maja/a.md", "Work/a.md"));
-        assert!(Scope::owner().own_root().is_none());
+        assert_eq!((sc.own_root().unwrap().real.as_str(), sc.private_space()), (sp, Some(sp)));
+        assert!(!sc.same_root(".burrow/spaces/u_1/a.md", "Work/a.md"));
+        assert!(Scope::owner().own_root().is_none() && Scope::owner().private_space().is_none());
+        // The owner's identity scope never maps a client path into .burrow.
+        let o = Scope::owner();
+        for bad in [".burrow/spaces/u_1/a.md", ".burrow", "a/../.burrow/spaces", "%2Eburrow/spaces"] {
+            assert!(o.to_real(bad).map_or(true, |r| !r.starts_with(".burrow")), "{bad:?}");
+        }
     }
 
     #[test]

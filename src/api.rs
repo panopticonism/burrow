@@ -399,7 +399,7 @@ fn root_node(st: &AppState, scope: &Scope, i: usize, all: bool) -> ApiResult<Opt
     let name = if r.label.is_empty() { basename(&r.real).to_string() } else { r.label.clone() };
     if !r.file {
         if !abs.is_dir() {
-            // A user's own space shows empty until their next write recreates it.
+            // A user's own space shows empty until their first write creates it.
             return Ok(r.own.then(|| notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(Vec::new()) }));
         }
         let mut children = notes::tree(&abs, &name, all)?;
@@ -571,7 +571,8 @@ async fn create_item(st: Arc<AppState>, headers: HeaderMap, b: CreateBody, md: b
         let max = if b.unique { 1000 } else { 1 };
         for n in 1..=max {
             let cand = notes::numbered(&real, n, md);
-            if clean(&cand).is_err() {
+            // `cand` is a real path (maybe inside `.burrow/spaces/<id>`): check the new name.
+            if clean(basename(&cand)).is_err() || cand.len() > 1024 {
                 break;
             }
             let abs = parent_abs.join(basename(&cand));
@@ -661,9 +662,8 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
     }
     fs::rename(&af, &at)?;
     update_shares(st, |v| shares::rewrite_moved(v, from, to))?;
-    // Users' spaces follow the owner's moves too.
-    update_users(st, |u| u.rewrite_moved(from, to))?;
-    let updated = crate::links::after_move(&st.root, from, to);
+    let spaces: Vec<String> = st.users.lock().unwrap().users.iter().map(|u| crate::users::space_of(&u.id)).collect();
+    let updated = crate::links::after_move(&st.root, from, to, &spaces);
     history::moved(&st.root, from, to);
     Ok(updated)
 }
@@ -698,7 +698,12 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
 pub(crate) fn delete_real(st: &AppState, real: &str, by: &str) -> ApiResult<std::path::PathBuf> {
     let _w = st.write_lock.lock().unwrap();
     let abs = resolve(&st.root, real)?;
-    let dest = crate::trash::move_in(&st.trash, real, &abs, by)?;
+    // A user's private deletes go to their own trash, never the owner's.
+    let trash = match crate::users::space_owner(real) {
+        Some(id) => crate::trash::user_trash(st, id),
+        None => st.trash.clone(),
+    };
+    let dest = crate::trash::move_in(&trash, real, &abs, by)?;
     history::trashed(&st.root, real, &dest);
     update_shares(st, |v| shares::drop_under(v, real))?;
     Ok(dest)

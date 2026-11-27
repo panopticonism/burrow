@@ -76,9 +76,7 @@
 }
 .set-chip span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .set-chip svg { width: 13px; height: 13px; }
-.set-folder { cursor: pointer; color: var(--fg); transition: background-color .15s ease-out, border-color .15s ease-out; }
-.set-folder svg { color: var(--accent); }
-.set-folder:hover { background: var(--hover); border-color: color-mix(in srgb, var(--fg) 20%, var(--border)); }
+.set-private { color: var(--muted); white-space: nowrap; }
 .set-when { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: 2px; }
 .set-more { opacity: 1; width: 28px; height: 28px; color: var(--muted); }
 .set-new { margin: 0 0 10px; }

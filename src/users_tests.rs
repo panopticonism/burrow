@@ -1,7 +1,7 @@
 //! User accounts end to end, through the real router: sign-up rules, logins,
 //! profiles, owner-only endpoints, the user scope on every endpoint family
 //! (with attempted escapes into other users' spaces and the owner's notes),
-//! and owner moves of `People/<username>`.
+//! and the privacy of the spaces at `.burrow/spaces/<id>` from the owner.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -134,8 +134,6 @@ async fn setup_with(tag: &str, limit: u32) -> T {
         ("Work/Books.base", "views:\n  - type: table\n    name: All\n"),
         ("att/far.png", "FAR"),
         ("Private/Secret.md", "topsecret shared word"),
-        ("People/ola/Diary.md", "olasecret shared word"),
-        ("People/ola/img/o.png", "OLAPNG"),
     ];
     for (p, text) in files {
         let abs = d.join(p);
@@ -177,35 +175,49 @@ async fn maja(t: &T) -> (String, String) {
     (tok, r.cookie.expect("cookie"))
 }
 
-/// Ola: a user created by the owner whose space is the existing People/ola.
+/// Ola: a user created by the owner, with a diary in her private space.
 async fn ola(t: &T) -> Value {
-    // People/ola exists with Ola's notes; adopt it as her space.
     let r = t.post("/api/users", &t.own(), json!({ "username": "ola", "name": "Ola", "password": "ola-pass-12" })).await;
     assert_eq!(r.s, 200, "{}", r.body);
-    assert_eq!(r.v["space"], "People/ola (2)"); // an existing folder is never taken over
-    let id = r.v["id"].as_str().unwrap().to_string();
-    fs::remove_dir(t.dir.join("People/ola (2)")).unwrap();
-    t.st.users.lock().unwrap().find_mut(&id).unwrap().space = "People/ola".into();
+    assert_eq!(r.v["private"], true);
+    assert!(r.v.get("space").is_none());
+    let sp = space(t, "ola");
+    assert!(sp.is_dir());
+    fs::create_dir_all(sp.join("img")).unwrap();
+    fs::write(sp.join("Diary.md"), "olasecret shared word").unwrap();
+    fs::write(sp.join("img/o.png"), "OLAPNG").unwrap();
     r.v
 }
 
+/// The id of user `username`.
+fn uid(t: &T, username: &str) -> String {
+    t.st.users.lock().unwrap().by_username(username).unwrap().id.clone()
+}
+
+/// Absolute folder of user `username`'s private space.
+fn space(t: &T, username: &str) -> PathBuf {
+    t.dir.join(crate::users::space_of(&uid(t, username)))
+}
+
 fn no_leak(body: &str) {
-    for bad in [SECRET, OLA, "OLAPNG", "Private", "People/", "Work/", "att/", "\"Work\""] {
+    for bad in [SECRET, OLA, "OLAPNG", "Private", "People/", "Work/", "att/", "\"Work\"", ".burrow", "spaces/"] {
         assert!(!body.contains(bad), "leaked {bad:?} in {body}");
     }
 }
 
-const ESCAPES: [&str; 16] = [
-    "../People/ola/Diary.md",
-    "/People/ola/Diary.md",
-    "People/ola/Diary.md",
+const ESCAPES: [&str; 18] = [
+    "../.burrow/spaces/u_0/Diary.md",
+    "/.burrow/spaces/u_0/Diary.md",
+    ".burrow/spaces/u_0/Diary.md",
+    ".burrow/spaces",
     "People/maja/a.md",
-    "My notes/../People/ola/Diary.md",
-    "My notes/../../People/ola/Diary.md",
+    "My notes/../.burrow/spaces/u_0/Diary.md",
+    "My notes/../../.burrow/spaces/u_0/Diary.md",
+    "My notes/../u_0/Diary.md",
     "My notes/../ola/Diary.md",
     "My notes/..\\ola\\Diary.md",
     "ola/Diary.md",
-    "Notes/People/ola/Diary.md",
+    "Notes/.burrow/spaces/u_0/Diary.md",
     "my notes/a.md",
     "Private/Secret.md",
     "Recipes/../Private/Secret.md",
@@ -250,14 +262,14 @@ async fn signup_rules() {
     ] {
         assert_eq!(su(sh(&tok), b.clone()).await.s, 400, "{b}");
     }
-    assert!(!t.dir.join("People/maja").exists());
+    assert!(!t.dir.join(".burrow/spaces").exists());
     // Success: the user, the space, the link, the session.
     let r = su(sh(&tok), json!({ "username": " MAJA ", "password": "maja-pass-1" })).await;
     assert_eq!(r.s, 200, "{}", r.body);
     assert_eq!((r.v["kind"].as_str(), r.v["username"].as_str(), r.v["name"].as_str(), r.v["space"].as_str()), (Some("user"), Some("maja"), Some("maja"), Some("My notes"))); // no name given: the username, never the owner's private name for them
     no_leak(&r.body);
     let sess = r.cookie.unwrap();
-    assert!(t.dir.join("People/maja").is_dir());
+    assert!(space(t, "maja").is_dir() && !t.dir.join("People").exists());
     let me = t.get("/api/me", &ck(&sess)).await;
     assert_eq!(me.v["kind"], "user");
     let items: Vec<_> = me.v["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap(), i["own"].as_bool().unwrap(), i["perm"].as_str().unwrap())).collect();
@@ -272,12 +284,14 @@ async fn signup_rules() {
     assert_eq!(su(sh(&tok2), json!({ "username": "maja", "password": "maja-pass-1" })).await.s, 409);
     assert_eq!(t.post("/api/me", &t.own(), json!({ "username": "ann", "current_password": "pw" })).await.s, 200);
     assert_eq!(su(sh(&tok2), json!({ "username": "ann", "password": "maja-pass-1" })).await.s, 409);
-    // A taken folder name is numbered; a given name wins over the person's.
-    fs::create_dir_all(t.dir.join("People/kim")).unwrap();
+    // A given name wins over the person's; each space is its own, by id.
     let r = su(sh(&tok2), json!({ "username": "kim", "password": "kim-pass-12", "name": "  Kim K " })).await;
     assert_eq!((r.s, r.v["name"].as_str()), (200, Some("Kim K")));
-    let list = t.get("/api/users", &t.own()).await.v;
-    assert_eq!(list["users"][1]["space"], "People/kim (2)");
+    let list = t.get("/api/users", &t.own()).await;
+    assert!(!list.body.contains("spaces") && !list.body.contains(".burrow"), "{}", list.body);
+    let list = list.v;
+    assert_eq!((list["users"][1]["private"].as_bool(), list["users"][1].get("space")), (Some(true), None));
+    assert!(space(t, "kim").is_dir() && space(t, "kim") != space(t, "maja"));
     assert_eq!(list["users"][0]["shares"], json!([{ "token": tok, "name": "Maja" }]));
     assert!(!t.get("/api/users", &t.own()).await.body.contains("hash"));
     // The file holds a PBKDF2 hash, never the password.
@@ -457,7 +471,7 @@ async fn owner_manages_users() {
     let tok = maja_share(&t).await;
     let r = t.post("/api/users", &t.own(), json!({ "username": "maja", "name": "Maja M", "password": "maja-pass-1", "share": tok })).await;
     assert_eq!(r.s, 200, "{}", r.body);
-    assert_eq!((r.v["space"].as_str(), r.v["shares"][0]["name"].as_str()), (Some("People/maja"), Some("Maja")));
+    assert_eq!((r.v["private"].as_bool(), r.v["shares"][0]["name"].as_str()), (Some(true), Some("Maja")));
     let id = r.v["id"].as_str().unwrap().to_string();
     assert!(id.starts_with("u_"));
     // The link is now taken; legacy links and unknown tokens can't be linked.
@@ -472,7 +486,8 @@ async fn owner_manages_users() {
     ] {
         assert_eq!(t.post("/api/users", &t.own(), b.clone()).await.s, want, "{b}");
     }
-    assert!(!t.dir.join("People/kim").exists());
+    assert_eq!(t.st.users.lock().unwrap().users.len(), 1);
+    assert_eq!(fs::read_dir(t.dir.join(".burrow/spaces")).unwrap().count(), 1);
     assert_eq!(t.get("/api/share-info", &sh(&tok)).await.v["account"], true);
     // Reset a password: old sessions end, the new password works.
     let u = t.login("maja", "maja-pass-1").await;
@@ -485,12 +500,13 @@ async fn owner_manages_users() {
     assert_eq!(t.post("/api/users/update", &t.own(), json!({ "id": id, "password": "short" })).await.s, 400);
     assert_eq!(t.post("/api/users/update", &t.own(), json!({ "id": "u_nope", "name": "x" })).await.s, 404);
     assert_eq!(t.post("/api/users/update", &t.own(), json!({ "id": id, "username": "owner" })).await.s, 400);
-    // Delete: the session ends, the folder stays, the link is free again.
-    fs::write(t.dir.join("People/maja/keep.md"), "kept").unwrap();
+    // Delete: the session ends, the private notes stay on disk, the link is free again.
+    let sp = space(&t, "maja");
+    fs::write(sp.join("keep.md"), "kept").unwrap();
     assert_eq!(t.post("/api/users/delete", &t.own(), json!({ "id": id })).await.s, 200);
     assert_eq!(t.post("/api/users/delete", &t.own(), json!({ "id": id })).await.s, 404);
     assert_eq!(t.get("/api/tree", &ck(&u)).await.s, 401);
-    assert!(t.dir.join("People/maja/keep.md").is_file());
+    assert!(sp.join("keep.md").is_file());
     assert_eq!(t.get("/api/users", &t.own()).await.v, json!({ "signup": true, "users": [] }));
     assert_eq!(t.get("/api/share-info", &sh(&tok)).await.v["signup"], true);
 }
@@ -500,6 +516,8 @@ async fn profiles() {
     let t0 = setup("profile").await;
     let t = &t0;
     let (_, u) = maja(t).await;
+    let sp = space(t, "maja");
+    assert_eq!(t.put_note("My notes/Mine.md", &ck(&u), "mine").await, 200);
     let me = |h: H, b: Value| async move { t.post("/api/me", &h, b).await };
     // Name: no password needed.
     assert_eq!(me(ck(&u), json!({ "name": "  Maja K " })).await.v["name"], "Maja K");
@@ -519,11 +537,19 @@ async fn profiles() {
     assert_eq!(t.get("/api/tree", &ck(&other)).await.s, 401);
     assert_eq!(t.get("/api/tree", &ck(&u)).await.s, 200);
     t.login("mk", "maja-pass-2").await;
-    // The space keeps its folder name.
-    assert_eq!(t.get("/api/users", &t.own()).await.v["users"][0]["space"], "People/maja");
+    // A new username moves nothing: the space is keyed by the id.
+    assert_eq!(space(t, "mk"), sp);
+    assert_eq!(fs::read_to_string(sp.join("Mine.md")).unwrap(), "mine");
+    assert_eq!(fs::read_dir(t.dir.join(".burrow/spaces")).unwrap().count(), 1);
+    assert_eq!(t.note("My notes/Mine.md", &ck(&u)).await.v["content"], "mine");
+    // Nor does the owner renaming them.
+    let id = uid(t, "mk");
+    assert_eq!(t.post("/api/users/update", &t.own(), json!({ "id": id, "username": "maja2", "name": "M2" })).await.s, 200);
+    assert_eq!(space(t, "maja2"), sp);
+    assert_eq!(t.note("My notes/Mine.md", &ck(&u)).await.v["content"], "mine");
     // The owner: name, username (unique against users), password (writes .burrow/password).
     assert_eq!(me(t.own(), json!({ "name": "Ann" })).await.v["name"], "Ann");
-    assert_eq!(me(t.own(), json!({ "username": "mk", "current_password": "pw" })).await.s, 409);
+    assert_eq!(me(t.own(), json!({ "username": "maja2", "current_password": "pw" })).await.s, 409);
     assert_eq!(me(t.own(), json!({ "username": "ann", "current_password": "pw" })).await.v["username"], "ann");
     let other = t.login("", "pw").await;
     assert_eq!(me(t.own(), json!({ "password": " spaced-out ", "current_password": "pw" })).await.s, 400);
@@ -567,7 +593,10 @@ async fn user_scope_on_every_endpoint() {
     let (tok, u) = maja(&t).await;
     let o = ola(&t).await;
     let h = ck(&u);
-    fs::write(t.dir.join("People/maja/Mine.md"), "mine shared word ![[far.png]]").unwrap();
+    let sp = space(&t, "maja");
+    fs::write(sp.join("Mine.md"), "mine shared word ![[far.png]]").unwrap();
+    let ola_id = o["id"].as_str().unwrap().to_string();
+    let theirs: Vec<String> = ESCAPES.iter().map(|e| e.replace("u_0", &ola_id)).collect();
     // Tree: My notes first, then the shared items; nothing else.
     let r = t.get("/api/tree", &h).await;
     assert_eq!(r.s, 200);
@@ -579,7 +608,8 @@ async fn user_scope_on_every_endpoint() {
     // Reads.
     assert_eq!(t.note("My notes/Mine.md", &h).await.v["path"], "My notes/Mine.md");
     assert_eq!(t.note("Recipes/Pancakes.md", &h).await.s, 200);
-    for bad in ESCAPES.iter().chain(&["", "My notes"]) {
+    for bad in theirs.iter().map(String::as_str).chain(["", "My notes"]) {
+        let bad = &bad;
         let r = t.note(bad, &h).await;
         assert!(r.s >= 400, "note {bad:?} → {}", r.s);
         no_leak(&r.body);
@@ -603,9 +633,9 @@ async fn user_scope_on_every_endpoint() {
         assert!(t.get(&format!("/api/export/zip?check=1&path={}", enc(bad)), &h).await.s >= 400, "zip {bad:?}");
         assert!(t.get(&format!("/api/props?under={}", enc(bad)), &h).await.s >= 400, "props {bad:?}");
     }
-    assert_eq!(fs::read_to_string(t.dir.join("People/ola/Diary.md")).unwrap(), "olasecret shared word");
+    assert_eq!(fs::read_to_string(space(&t, "ola").join("Diary.md")).unwrap(), "olasecret shared word");
     assert_eq!(fs::read_to_string(t.dir.join("Private/Secret.md")).unwrap(), "topsecret shared word");
-    assert!(!t.dir.join("People/maja/got.md").exists());
+    assert!(!sp.join("got.md").exists());
     // Writes inside My notes: full rights.
     assert_eq!(t.put_note("My notes/Mine.md", &h, "mine v2 ![[far.png]]").await, 200);
     assert_eq!(t.post("/api/note", &h, json!({ "path": "My notes/New.md" })).await.v["path"], "My notes/New.md");
@@ -614,7 +644,7 @@ async fn user_scope_on_every_endpoint() {
     assert_eq!(t.upload("My notes/Sub", &h).await.v["path"], "My notes/Sub/u.png");
     assert_eq!(t.put("/api/text", &h, json!({ "path": "My notes/t.csv", "content": "1,2" })).await.s, 200);
     assert_eq!(t.post("/api/delete", &h, json!({ "path": "My notes/Sub/New.md" })).await.s, 200);
-    assert!(t.dir.join("People/maja/Sub/u.png").is_file() && t.dir.join("People/maja/t.csv").is_file());
+    assert!(sp.join("Sub/u.png").is_file() && sp.join("t.csv").is_file());
     // Root rules: no create or rename at the virtual root, no rename or delete of a root.
     for (m, b) in [
         ("/api/note", json!({ "path": "x.md" })),
@@ -669,7 +699,7 @@ async fn user_scope_on_every_endpoint() {
     hh.insert("cookie", format!("{SESSION_COOKIE}={u}").parse().unwrap());
     let scope = t.st.scope(&hh).unwrap();
     let (entries, _) = crate::export::zip_entries(&t.st, &scope, "").unwrap();
-    assert!(entries.iter().all(|e| e.abs.starts_with(t.dir.join("People/maja")) || e.abs.starts_with(t.dir.join("Recipes")) || e.abs.starts_with(t.dir.join("Work/Recipes")) || e.abs.ends_with("Plan.md")));
+    assert!(entries.iter().all(|e| e.abs.starts_with(&sp) || e.abs.starts_with(t.dir.join("Recipes")) || e.abs.starts_with(t.dir.join("Work/Recipes")) || e.abs.ends_with("Plan.md")));
     assert!(entries.iter().any(|e| e.name == "My notes/Mine.md"));
     assert_eq!(t.get("/api/history?path=My%20notes%2FMine.md", &h).await.s, 200);
     assert_eq!(t.get("/api/history?path=Recipes%20(2)%2FOther.md", &h).await.s, 403);
@@ -680,8 +710,9 @@ async fn user_scope_on_every_endpoint() {
     let r = t.get("/api/tree", &oh).await;
     assert!(r.body.contains("Diary.md") && !r.body.contains("Mine.md") && !r.body.contains("Pancakes"));
     assert_eq!(t.note("My notes/Diary.md", &oh).await.s, 200);
-    for bad in ["My notes/../maja/Mine.md", "../People/maja/Mine.md", "People/maja/Mine.md", "Recipes/Pancakes.md"] {
-        assert!(t.note(bad, &oh).await.s >= 400, "{bad}");
+    let mid = uid(&t, "maja");
+    for bad in [format!("My notes/../{mid}/Mine.md"), format!("../.burrow/spaces/{mid}/Mine.md"), format!(".burrow/spaces/{mid}/Mine.md"), "Recipes/Pancakes.md".into()] {
+        assert!(t.note(&bad, &oh).await.s >= 400, "{bad}");
     }
     assert_eq!(t.get("/api/search?q=mine", &oh).await.v["total"], 0);
     assert_eq!(o["shares"], json!([]));
@@ -695,25 +726,24 @@ async fn history_and_trash_labels() {
     let t = setup("labels").await;
     let (tok, u) = maja(&t).await;
     let h = ck(&u);
-    fs::write(t.dir.join("People/maja/Mine.md"), "v0").unwrap();
-    // Maja, then the owner, then Maja through her link.
+    let sp = space(&t, "maja");
+    fs::write(sp.join("Mine.md"), "v0").unwrap();
+    // Maja replaces text she didn't write (v0): it is kept.
     assert_eq!(t.put_note("My notes/Mine.md", &h, "v1").await, 200);
-    let cur = t.note("People/maja/Mine.md", &t.own()).await.v;
-    assert_eq!(t.put("/api/note", &t.own(), json!({ "path": "People/maja/Mine.md", "content": "v2", "version": cur["version"] })).await.s, 200);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &h, "p1").await, 200);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &sh(&tok), "p2").await, 200);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &t.own(), "p3").await, 200);
-    let id = t.get("/api/users", &t.own()).await.v["users"][0]["id"].as_str().unwrap().to_string();
+    let id = uid(&t, "maja");
     let labels = |v: &Value| v.as_array().unwrap().iter().map(|x| (x["by"].as_str().unwrap().to_string(), x["label"].as_str().unwrap().to_string())).collect::<Vec<_>>();
-    // Newest first: v1 by Maja (owner's v2 replaced it), v0 by the owner.
-    let mine = t.get("/api/history?path=People%2Fmaja%2FMine.md", &t.own()).await.v;
-    assert_eq!(labels(&mine), [(format!("user:{id}"), "Maja".to_string()), ("owner".into(), "You".into())]);
+    // Private history is stored under the space's real path, which the owner can't name.
+    assert!(t.dir.join(".burrow/history").join(crate::users::space_of(&id)).join("Mine.md").is_dir());
     let mine = t.get("/api/history?path=My%20notes%2FMine.md", &h).await;
     no_leak(&mine.body);
-    assert_eq!(labels(&mine.v), [(format!("user:{id}"), "You".to_string()), ("owner".into(), "Owner".into())]);
-    // With a name, the owner's edits show it.
+    assert_eq!(labels(&mine.v), [("owner".to_string(), "Owner".to_string())]);
     t.post("/api/me", &t.own(), json!({ "name": "Ann" })).await;
-    assert_eq!(t.get("/api/history?path=My%20notes%2FMine.md", &h).await.v[1]["label"], "Ann");
+    assert_eq!(t.get("/api/history?path=My%20notes%2FMine.md", &h).await.v[0]["label"], "Ann");
+    let snap = mine.v[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(t.get(&format!("/api/history/version?path=My%20notes%2FMine.md&id={snap}"), &h).await.v["content"], "v0");
     // Her link's edits are hers too.
     let pan = t.get("/api/history?path=Recipes%2FPancakes.md", &h).await;
     no_leak(&pan.body);
@@ -727,41 +757,205 @@ async fn history_and_trash_labels() {
     let r = t.get("/api/history?path=Recipes%2FPancakes.md", &sh(&other)).await;
     assert!(!r.body.contains(&id) && !r.body.contains(&tok[..8]), "{}", r.body);
     assert_eq!(labels(&r.v)[1], ("user".to_string(), "Maja".to_string()));
-    // Deletes by a user go to the owner's trash, labelled with their name.
-    assert_eq!(t.post("/api/delete", &h, json!({ "path": "My notes/Mine.md" })).await.s, 200);
+    // Deletes by a user in a shared folder go to the owner's trash, labelled with their name…
+    assert_eq!(t.post("/api/delete", &h, json!({ "path": "Recipes/Pancakes.md" })).await.s, 200);
     let tr = t.get("/api/trash", &t.own()).await.v;
     assert_eq!((tr["items"][0]["by"].as_str(), tr["items"][0]["label"].as_str()), (Some(&*format!("user:{id}")), Some("by Maja")));
+    // …but their private deletes go to their own trash, with the note's history.
+    assert_eq!(t.post("/api/delete", &h, json!({ "path": "My notes/Mine.md" })).await.s, 200);
+    assert_eq!(t.get("/api/trash", &t.own()).await.v["items"].as_array().unwrap().len(), 1);
+    let ut = t.dir.join(crate::users::SPACES_TRASH).join(&id);
+    let names: Vec<String> = fs::read_dir(&ut).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(names.len(), 3, "{names:?}"); // the note, its record, its history
+    assert!(names.iter().any(|n| n.ends_with("-Mine.md")) && names.iter().any(|n| n.ends_with(".history")));
+    assert!(!t.dir.join(".burrow/history").join(crate::users::space_of(&id)).join("Mine.md").exists());
 }
 
+/// The owner can't see or reach a user's private notes through any endpoint.
 #[tokio::test]
-async fn space_follows_owner_moves() {
-    let t = setup("moves").await;
+async fn owner_cannot_reach_private_notes() {
+    let t = setup("private").await;
+    let (tok, u) = maja(&t).await;
+    let h = ck(&u);
+    let id = uid(&t, "maja");
+    let sp = space(&t, "maja");
+    // Maja's notes: a note linking a sibling and an image, a folder, a file, a deleted note.
+    assert_eq!(t.post("/api/folder", &h, json!({ "path": "My notes/Garden" })).await.s, 200);
+    assert_eq!(t.put_note("My notes/Garden/Spring.md", &h, "springsecret").await, 200);
+    assert_eq!(t.upload("My notes", &h).await.s, 200);
+    assert_eq!(t.put_note("My notes/Mine.md", &h, "majasecret [[Spring]] ![[u.png]] [x](Garden/Spring.md)").await, 200);
+    assert_eq!(t.put("/api/text", &h, json!({ "path": "My notes/t.csv", "content": "majasecret,1" })).await.s, 200);
+    assert_eq!(t.put_note("My notes/Gone.md", &h, "gonesecret").await, 200);
+    assert_eq!(t.post("/api/delete", &h, json!({ "path": "My notes/Gone.md" })).await.s, 200);
+    // Her own links resolve inside her space.
+    let r = t.get("/api/refs?path=My%20notes%2FMine.md", &h).await;
+    no_leak(&r.body);
+    let kinds: Vec<_> = r.v.as_array().unwrap().iter().map(|x| (x["kind"].as_str().unwrap(), x["path"].as_str().unwrap_or(""))).collect();
+    assert_eq!(kinds, [("note", "My notes/Garden/Spring.md"), ("file", "My notes/u.png"), ("note", "My notes/Garden/Spring.md")]);
+    // The owner has a note that would link to them.
+    assert_eq!(t.put_note("Links.md", &t.own(), "[[Spring]] [[Mine]] ![[u.png]]").await, 200);
+    let secrets = ["majasecret", "springsecret", "gonesecret", "Spring.md", "Mine.md", "Gone.md", "Garden", "spaces", ".burrow", &id];
+    let clean = |r: &R, what: &str| {
+        for x in secrets {
+            assert!(!r.body.contains(x), "{what}: leaked {x:?} in {}", r.body);
+        }
+    };
+    let o = t.own();
+    // Tree, search, facets, props, the zip of everything, users.
+    for p in ["/api/tree", "/api/tree?all=1", "/api/search?q=majasecret", "/api/search?q=springsecret", "/api/search?q=in%3A.burrow", "/api/search?q=Garden", "/api/search/facets", "/api/props", "/api/shares", "/api/trash"] {
+        let r = t.get(p, &o).await;
+        assert_eq!(r.s, 200, "{p}");
+        clean(&r, p);
+    }
+    assert_eq!(t.get("/api/search?q=majasecret", &o).await.v["total"], 0);
+    // The users list names the account (and its id), never where its notes are.
+    let r = t.get("/api/users", &o).await;
+    assert!(!r.body.contains("spaces") && !r.body.contains(".burrow") && !r.body.contains("majasecret"), "{}", r.body);
+    let mut hh = axum::http::HeaderMap::new();
+    hh.insert("cookie", format!("{SESSION_COOKIE}={}", t.owner).parse().unwrap());
+    let scope = t.st.scope(&hh).unwrap();
+    let (entries, _) = crate::export::zip_entries(&t.st, &scope, "").unwrap();
+    assert!(!entries.is_empty() && entries.iter().all(|e| !e.abs.starts_with(t.dir.join(".burrow"))));
+    assert_eq!(t.get("/api/export/zip?check=1", &o).await.s, 200);
+    // Wikilinks of the owner's notes never resolve into a private space.
+    let r = t.get("/api/refs?path=Links.md", &o).await;
+    clean(&r, "refs");
+    assert!(r.v.as_array().unwrap().iter().all(|x| x["kind"] == "missing"), "{}", r.body);
+    // Base rows (through a page share) list vault notes only.
+    let r = t.get("/api/base-rows?ref=Books.base&page=Plan.md", &sh(&tok)).await;
+    assert_eq!(r.s, 200, "{}", r.body);
+    clean(&r, "base-rows");
+    // Every way of naming the space: plain, in folders, URL-encoded (once or twice), backslashes.
+    let real = format!(".burrow/spaces/{id}/Mine.md");
+    let names = [
+        real.clone(),
+        format!("/{real}"),
+        format!("./{real}"),
+        format!("Recipes/../{real}"),
+        format!(".burrow/spaces/{id}"),
+        format!(".burrow/spaces/{id}/Garden/Spring.md"),
+        format!(".burrow/spaces/{id}/u.png"),
+        format!(".burrow/spaces/{id}/t.csv"),
+        format!(".burrow/history/.burrow/spaces/{id}/Mine.md"),
+        format!(".burrow/spaces-trash/{id}"),
+        ".burrow/spaces".into(),
+        ".burrow".into(),
+        format!(".burrow\\spaces\\{id}\\Mine.md"),
+        format!("%2Eburrow/spaces/{id}/Mine.md"),
+    ];
+    let encoded = [
+        format!("%2Eburrow%2Fspaces%2F{id}%2FMine.md"),
+        format!("%2eburrow/spaces/{id}/Mine.md"),
+        format!("%252Eburrow%252Fspaces%252F{id}%252FMine.md"),
+        format!("Recipes%2F..%2F.burrow%2Fspaces%2F{id}%2FMine.md"),
+    ];
+    let qs: Vec<String> = names.iter().map(|n| enc(n)).chain(encoded.iter().cloned()).collect();
+    for q in &qs {
+        for p in ["/api/note?path=", "/api/note/version?path=", "/api/file?path=", "/api/text?path=", "/api/refs?path=", "/api/history?path=", "/api/props?under=", "/api/export/zip?check=1&path=", "/api/shares/for?path="] {
+            let url = format!("{p}{q}");
+            let r = t.get(&url, &o).await;
+            // Twice-encoded, the name is a literal "%2Eburrow…" in the vault: nothing there either.
+            let literal = q.contains("%25");
+            assert!(r.s >= 400 || literal && r.s == 200, "{url} → {} {}", r.s, r.body);
+            clean(&r, &url);
+        }
+        let url = format!("/api/history/version?path={q}&id=1");
+        let r = t.get(&url, &o).await;
+        assert!(r.s >= 400, "{url}");
+        clean(&r, &url);
+        let r = t.raw("POST", &format!("/api/upload?dir={q}&name=x.png"), &{
+            let mut x = o.clone();
+            x.push(("X-Requested-With".into(), "burrow".into()));
+            x
+        }, Some(b"X".to_vec()), "image/png").await;
+        assert!(r.s >= 400, "upload {q} → {}", r.s);
+    }
+    for n in &names {
+        let bodies: [(&str, Value); 11] = [
+            ("/api/note", json!({ "path": format!("{n}/x.md") })),
+            ("/api/folder", json!({ "path": format!("{n}/x") })),
+            ("/api/move", json!({ "from": n, "to": "Stolen.md" })),
+            ("/api/move", json!({ "from": "Links.md", "to": format!("{n}/Links.md") })),
+            ("/api/delete", json!({ "path": n })),
+            ("/api/shares", json!({ "path": n, "perm": "read" })),
+            ("/api/shares", json!({ "name": "Spy", "perm": "read", "items": [{ "path": n }] })),
+            ("/api/shares/items", json!({ "token": tok, "add": [{ "path": n }] })),
+            ("/api/history/restore", json!({ "path": n, "id": "1", "version": "x" })),
+            ("/api/trash/restore", json!({ "id": n })),
+            ("/api/trash/delete", json!({ "id": n })),
+        ];
+        for (p, b) in bodies {
+            let r = t.post(p, &o, b.clone()).await;
+            assert!(r.s >= 400, "{p} {b} → {} {}", r.s, r.body);
+            clean(&r, p);
+        }
+        let r = t.put("/api/note", &o, json!({ "path": n, "content": "pwned" })).await;
+        assert!(r.s >= 400, "put {n}");
+        let r = t.put("/api/text", &o, json!({ "path": n, "content": "pwned" })).await;
+        assert!(r.s >= 400, "put text {n}");
+    }
+    assert!(!t.dir.join("Stolen.md").exists() && t.dir.join("Links.md").is_file());
+    assert_eq!(fs::read_to_string(sp.join("Mine.md")).unwrap(), "majasecret [[Spring]] ![[u.png]] [x](Garden/Spring.md)");
+    // Share items stayed as they were.
+    assert_eq!(t.st.shares.lock().unwrap().iter().find(|s| s.token == tok).unwrap().items.len(), 3);
+    // Trash: her private delete is not the owner's to list, read, restore or empty.
+    let ut = t.dir.join(crate::users::SPACES_TRASH).join(&id);
+    let tid = fs::read_dir(&ut).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).find(|n| n.ends_with("-Gone.md")).unwrap();
+    assert_eq!(t.get("/api/trash", &o).await.v["items"], json!([]));
+    for p in [format!("/api/trash/note?id={}", enc(&tid)), format!("/api/trash/tree?id={}", enc(&tid))] {
+        assert!(t.get(&p, &o).await.s >= 400, "{p}");
+    }
+    assert!(t.post("/api/trash/restore", &o, json!({ "id": tid })).await.s >= 400);
+    assert!(t.post("/api/trash/delete", &o, json!({ "id": tid })).await.s >= 400);
+    assert_eq!(t.post("/api/trash/empty", &o, json!({})).await.s, 200);
+    assert!(ut.join(&tid).is_file());
+    // Retention purges it by the same rules.
+    assert_eq!(crate::trash::purge_older(&t.st, 1, crate::history::now_ms() - 1000), 0);
+    assert_eq!(crate::trash::purge_older(&t.st, 1, crate::history::now_ms() + 2 * crate::trash::DAY_MS), 1);
+    assert!(!ut.join(&tid).exists());
+    // Owner moves don't touch her space; her own moves rewrite her links only.
+    assert_eq!(t.post("/api/move", &o, json!({ "from": "Recipes", "to": "Food" })).await.s, 200);
+    let r = t.post("/api/move", &h, json!({ "from": "My notes/Garden/Spring.md", "to": "My notes/Garden/Summer.md" })).await;
+    assert_eq!(r.s, 200, "{}", r.body);
+    assert_eq!(r.v["updated"], json!(["My notes/Mine.md"]));
+    assert_eq!(fs::read_to_string(sp.join("Mine.md")).unwrap(), "majasecret [[Summer]] ![[u.png]] [x](Garden/Summer.md)");
+    assert_eq!(fs::read_to_string(t.dir.join("Links.md")).unwrap(), "[[Spring]] [[Mine]] ![[u.png]]");
+    // She keeps full rights: history, delete of a folder, all of it inside .burrow/spaces/<id>.
+    assert_eq!(t.get("/api/history?path=My%20notes%2FMine.md", &h).await.s, 200);
+    assert_eq!(t.post("/api/delete", &h, json!({ "path": "My notes/Garden" })).await.s, 200);
+    assert!(!sp.join("Garden").exists());
+    assert_eq!(t.get("/api/trash", &o).await.v["items"], json!([]));
+    // Deleting her account keeps the notes on disk, reachable by no one.
+    assert_eq!(t.post("/api/users/delete", &o, json!({ "id": id })).await.s, 200);
+    assert!(sp.join("Mine.md").is_file());
+    assert_eq!(t.get("/api/tree", &h).await.s, 401);
+    clean(&t.get("/api/tree?all=1", &o).await, "tree after delete");
+}
+
+/// A hand-edited users file can't point a user's space anywhere else.
+#[tokio::test]
+async fn space_is_always_the_id_folder() {
+    let t = setup("spacepath").await;
     let (_, u) = maja(&t).await;
     let h = ck(&u);
-    fs::write(t.dir.join("People/maja/Mine.md"), "mine").unwrap();
-    // Rename the space.
-    assert_eq!(t.post("/api/move", &t.own(), json!({ "from": "People/maja", "to": "People/Maja M" })).await.s, 200);
-    assert_eq!(t.get("/api/users", &t.own()).await.v["users"][0]["space"], "People/Maja M");
-    assert_eq!(t.note("My notes/Mine.md", &h).await.s, 200);
-    // Move its parent.
-    assert_eq!(t.post("/api/move", &t.own(), json!({ "from": "People", "to": "Team" })).await.s, 200);
-    assert_eq!(t.get("/api/users", &t.own()).await.v["users"][0]["space"], "Team/Maja M");
-    assert_eq!(t.note("My notes/Mine.md", &h).await.s, 200);
-    assert_eq!(t.put_note("My notes/Mine.md", &h, "moved").await, 200);
-    assert_eq!(fs::read_to_string(t.dir.join("Team/Maja M/Mine.md")).unwrap(), "moved");
-    // A sibling with a shared prefix is not the space.
-    fs::create_dir_all(t.dir.join("Team/Maja Mx")).unwrap();
-    assert_eq!(t.post("/api/move", &t.own(), json!({ "from": "Team/Maja Mx", "to": "Team/Other" })).await.s, 200);
-    assert_eq!(t.get("/api/users", &t.own()).await.v["users"][0]["space"], "Team/Maja M");
-    // Deleted: an empty My notes, recreated on the next write.
-    assert_eq!(t.post("/api/delete", &t.own(), json!({ "path": "Team/Maja M" })).await.s, 200);
+    assert_eq!(t.get("/api/tree", &h).await.s, 200);
+    let id = uid(&t, "maja");
+    for bad in ["Private", "", ".burrow", ".burrow/spaces", "People/maja", ".burrow/spaces/u_other"] {
+        t.st.users.lock().unwrap().find_mut(&id).unwrap().space = bad.into();
+        let r = t.get("/api/tree", &h).await;
+        assert_eq!(r.s, 500, "{bad:?}");
+        no_leak(&r.body);
+        assert!(t.note("My notes/Secret.md", &h).await.s >= 400);
+    }
+    t.st.users.lock().unwrap().find_mut(&id).unwrap().space = crate::users::space_of(&id);
+    assert_eq!(t.get("/api/tree", &h).await.s, 200);
+    // A space deleted on disk shows empty and comes back on the next write.
+    fs::remove_dir_all(space(&t, "maja")).unwrap();
     let tree = t.get("/api/tree", &h).await.v;
     assert_eq!((tree[0]["name"].as_str(), tree[0]["children"].clone()), (Some("My notes"), json!([])));
-    assert_eq!(t.note("My notes/Mine.md", &h).await.s, 404);
     assert_eq!(t.post("/api/note", &h, json!({ "path": "My notes/Again.md" })).await.s, 200);
-    assert!(t.dir.join("Team/Maja M/Again.md").is_file());
-    // And for uploads into a deleted space.
-    assert_eq!(t.post("/api/delete", &t.own(), json!({ "path": "Team" })).await.s, 200);
+    assert!(space(&t, "maja").join("Again.md").is_file());
+    fs::remove_dir_all(space(&t, "maja")).unwrap();
     assert_eq!(t.upload("My notes", &h).await.s, 200);
-    assert!(t.dir.join("Team/Maja M/u.png").is_file());
+    assert!(space(&t, "maja").join("u.png").is_file());
 }

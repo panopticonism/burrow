@@ -210,7 +210,7 @@ function users(ctx, panel) {
   const signup = el('div.set-card.set-row', {},
     el('div.set-row-t', {},
       el('strong', { id: 'set-signup-l', text: 'Let people create an account from their link' }),
-      el('span', { id: 'set-signup-d', text: 'Anyone you gave a personal link can turn it into an account, with a folder of their own under People. Links for anyone don’t offer this.' })),
+      el('span', { id: 'set-signup-d', text: 'Anyone you gave a personal link can turn it into an account, with private notes only they can see. Links for anyone don’t offer this.' })),
     sw)
   const setSw = on => { sw.setAttribute('aria-checked', String(!!on)); sw.disabled = false }
   sw.addEventListener('click', async () => {
@@ -242,7 +242,6 @@ function users(ctx, panel) {
     const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + name, 'aria-haspopup': 'menu', html: ctx.I.more })
     more.onclick = () => ctx.menu([
       ['Reset password…', () => resetPw(u)],
-      ['Open their folder', () => ctx.openFolder(u.space)],
       null,
       ['Delete account…', () => delUser(u), 'danger'],
     ], more)
@@ -252,8 +251,7 @@ function users(ctx, panel) {
       el('div.set-user-m', {},
         el('div.set-user-n', {}, el('span.person-name', { text: name }), el('span.set-handle', { text: '@' + u.username })),
         el('div.set-user-meta', {},
-          el('button.set-chip.set-folder', { type: 'button', title: 'Show “' + u.space + '” in the sidebar', onclick: () => ctx.openFolder(u.space) },
-            el('span', { html: ctx.I.folder }), el('span', { text: u.space })),
+          el('span.set-private', { text: 'Private notes' }),
           links,
           el('span.set-when', { text: joined(u.created_at) }))),
       more)
@@ -288,12 +286,12 @@ function users(ctx, panel) {
     const name = u.name || u.username
     const ok = await ctx.askConfirm({
       title: `Delete ${name}’s account?`,
-      body: `${name} can’t log in anymore. Their folder “${u.space}” stays in your notes with everything in it, and their personal link keeps working.`,
+      body: `${name} can’t log in anymore, and their personal link keeps working. Their private notes are kept, but no one can open them in Burrow, you included.`,
       ok: 'Delete account', danger: true,
     })
     if (!ok) return
     try { await api('POST', '/api/users/delete', { id: u.id }) } catch (e) { return ctx.toastErr(e) }
-    ctx.toast(`Deleted ${name}’s account. “${u.space}” is still in your notes.`)
+    ctx.toast(`Deleted ${name}’s account. Their private notes are kept, unopened.`)
     refresh()
   }
 
@@ -326,24 +324,22 @@ function users(ctx, panel) {
         const pErr = ctx.passwordError(pw.value)
         if (pErr) { err.textContent = pErr; return pw.focus() }
         ok.disabled = true
-        let made
-        try { made = await api('POST', '/api/users', { username: u, name: n, password: pw.value, ...(link.value ? { share: link.value } : {}) }) }
+        try { await api('POST', '/api/users', { username: u, name: n, password: pw.value, ...(link.value ? { share: link.value } : {}) }) }
         catch (x) {
           ok.disabled = false
           if (x.status === 409) { err.textContent = /link|share/i.test(x.message) ? 'That person link already belongs to an account.' : 'That username is taken. Pick another one.'; return un.focus() }
           err.textContent = x.message; return
         }
-        const space = (made && made.space) || 'People/' + u
         const pass = pw.value
         const copy = el('button.btn.small', { type: 'button', text: 'Copy login details', onclick: async () => { const okc = await ctx.copyText(loginText(location.origin, u, pass)); copy.textContent = okc ? 'Copied' : 'Couldn’t copy'; setTimeout(() => { copy.textContent = 'Copy login details' }, 1600) } })
         formHost.replaceChildren(el('div.np.np-done', {},
           el('div.np-title', {}, el('strong', { text: `${n}’s account is ready` }),
-            el('span.muted', { text: `Their notes go in “${space}”. Send them the address, their username @${u} and the password.` })),
+            el('span.muted', { text: `Send them the address, their username @${u} and the password.` })),
           el('div.np-actions', {}, copy, el('button.btn.primary.small', { type: 'button', text: 'Done', onclick: done }))))
         refresh()
       },
     },
-    el('div.np-title', {}, el('strong', { text: 'New user' }), el('span.muted', { text: 'They get My notes, a folder of their own under People, and see what you share with their link.' })),
+    el('div.np-title', {}, el('strong', { text: 'New user' }), el('span.muted', { text: 'They get My notes, private pages only they can see, and what you share with their link.' })),
     el('div.np-row', {}, ctx.field('Name', name), ctx.field('Username', un)),
     pwF,
     ctx.field('Person link', link, free.length ? 'Optional. What’s shared on that link shows up in their account.' : 'No unlinked person links. Create one from Shared links to share with them.'),

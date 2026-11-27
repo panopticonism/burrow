@@ -2,8 +2,14 @@
 //! name rules, and the per-IP attempt limiter for logins and sign-ups.
 //!
 //! A user is like a person share signed in with a password: their scope has a
-//! "My notes" root (their space, `People/<username>`, a normal folder of the
-//! owner's tree) followed by the items of the person shares linked to them.
+//! "My notes" root (their private space) followed by the items of the person
+//! shares linked to them.
+//!
+//! A space lives at `.burrow/spaces/<user id>/`: inside the notes directory
+//! (so the volume and backups hold it) but in the state folder, which no
+//! client path can name (`notes::clean` refuses dot segments) and no walk of
+//! the vault enters (`visible_entries` skips dot entries). The owner never
+//! sees it. It is keyed by the id, so a new username moves nothing.
 
 use std::collections::HashMap;
 use std::fs;
@@ -27,8 +33,10 @@ pub const ITER: u32 = if cfg!(test) { 1000 } else { 120_000 };
 /// Stored hashes with more iterations than this are refused (a broken file must not hang logins).
 const MAX_ITER: u32 = 10_000_000;
 pub const ALG: &str = "pbkdf2-sha256";
-/// Folder that holds the users' spaces.
-pub const SPACES: &str = "People";
+/// Folder (real path) that holds the users' private spaces, one per user id.
+pub const SPACES: &str = ".burrow/spaces";
+/// Folder (real path) of the users' own trash, one per user id.
+pub const SPACES_TRASH: &str = ".burrow/spaces-trash";
 /// Client label of a user's own space.
 pub const MY_NOTES: &str = "My notes";
 pub const MIN_PASSWORD: usize = 8;
@@ -149,7 +157,7 @@ pub struct User {
     pub username: String,
     pub name: String,
     pub pw: PwHash,
-    /// Real path of the user's space (follows owner moves).
+    /// Real path of the user's private space: always `space_of(id)`.
     pub space: String,
     /// Linked person-share tokens, in order.
     #[serde(default)]
@@ -211,15 +219,6 @@ impl Users {
         self.users.iter().find(|u| u.shares.iter().any(|t| t.starts_with(prefix)))
     }
 
-    /// After the owner moved real path `from` → `to`, spaces at/under `from` follow.
-    pub fn rewrite_moved(&mut self, from: &str, to: &str) -> bool {
-        let mut changed = false;
-        for u in &mut self.users {
-            changed |= crate::shares::moved(&mut u.space, from, to);
-        }
-        changed
-    }
-
     /// Drop a revoked share token from every user.
     pub fn unlink(&mut self, token: &str) -> bool {
         let mut changed = false;
@@ -239,7 +238,7 @@ impl Users {
             .filter_map(|t| shares.iter().find(|s| &s.token == t && s.is_person() && !s.expired(now)))
             .map(|s| json!({ "token": s.token, "name": s.label() }))
             .collect();
-        json!({ "id": u.id, "username": u.username, "name": u.name, "space": u.space, "shares": linked, "created_at": u.created_at })
+        json!({ "id": u.id, "username": u.username, "name": u.name, "private": true, "shares": linked, "created_at": u.created_at })
     }
 }
 
@@ -323,6 +322,24 @@ pub fn check_owner_password(p: &str) -> ApiResult<()> {
 
 pub fn new_id() -> String {
     format!("u_{}", random_hex(8))
+}
+
+/// A user id as `new_id` makes them: `u_` and 1–64 lowercase hex digits
+/// (safe as a single path segment).
+pub fn valid_id(id: &str) -> bool {
+    id.strip_prefix("u_").is_some_and(|h| (1..=64).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Real path of user `id`'s private space.
+pub fn space_of(id: &str) -> String {
+    format!("{SPACES}/{id}")
+}
+
+/// The user id whose private space holds real path `real`, if any.
+pub fn space_owner(real: &str) -> Option<&str> {
+    let rest = real.strip_prefix(SPACES)?.strip_prefix('/')?;
+    let id = rest.split('/').next()?;
+    valid_id(id).then_some(id)
 }
 
 // ---------- throttling ----------
@@ -512,23 +529,32 @@ mod tests {
     }
 
     #[test]
-    fn file_defaults_and_moves() {
+    fn file_defaults_and_spaces() {
         let u: Users = serde_json::from_str("{}").unwrap();
         assert!(u.signup && u.users.is_empty() && u.owner.username.is_none());
         let mut u: Users = serde_json::from_value(json!({ "owner": { "name": "Ann", "username": "ann" }, "signup": false, "users": [
-            { "id": "u_1", "username": "maja", "name": "Maja", "pw": PwHash::new("pw123456"), "space": "People/maja", "shares": ["tok1"], "created_at": 1 },
-            { "id": "u_2", "username": "ola", "name": "Ola", "pw": PwHash::new("pw123456"), "space": "People/maja2" }
+            { "id": "u_1", "username": "maja", "name": "Maja", "pw": PwHash::new("pw123456"), "space": ".burrow/spaces/u_1", "shares": ["tok1"], "created_at": 1 },
+            { "id": "u_2", "username": "ola", "name": "Ola", "pw": PwHash::new("pw123456"), "space": ".burrow/spaces/u_2" }
         ]})).unwrap();
         assert!(u.taken("ann", None) && u.taken("ola", Some("u_1")) && !u.taken("ola", Some("u_2")) && !u.taken("x", None));
         assert_eq!(u.linked("tok1").unwrap().id, "u_1");
         assert_eq!(u.user_of_writer("share:tok1").unwrap().id, "u_1");
         assert_eq!(u.user_of_writer("user:u_2").unwrap().id, "u_2");
         assert!(u.user_of_writer("share:").is_none() && u.user_of_writer("owner").is_none());
-        assert!(u.rewrite_moved("People/maja", "People/Maja M"));
-        assert_eq!((u.users[0].space.as_str(), u.users[1].space.as_str()), ("People/Maja M", "People/maja2"));
-        assert!(u.rewrite_moved("People", "Team"));
-        assert_eq!((u.users[0].space.as_str(), u.users[1].space.as_str()), ("Team/Maja M", "Team/maja2"));
-        assert!(!u.rewrite_moved("Te", "X"));
         assert!(u.unlink("tok1") && u.users[0].shares.is_empty() && !u.unlink("tok1"));
+        // Owner-facing output: no path of the space at all.
+        let out = Users::out(&u.users[0], &[], 0).to_string();
+        assert!(!out.contains("spaces") && out.contains("\"private\":true"));
+        // Ids and spaces.
+        let id = new_id();
+        assert!(valid_id(&id) && space_of(&id) == format!(".burrow/spaces/{id}"));
+        for bad in ["", "u_", "x_1", "u_1/..", "u_..", "u_A", "u_1 ", &format!("u_{}", "a".repeat(65))] {
+            assert!(!valid_id(bad), "{bad:?}");
+        }
+        assert_eq!(space_owner(".burrow/spaces/u_1/a/b.md"), Some("u_1"));
+        assert_eq!(space_owner(".burrow/spaces/u_1"), Some("u_1"));
+        for none in [".burrow/spaces", ".burrow/spacesx/u_1", "People/u_1", ".burrow/spaces/../u_1", ".burrow/spaces/x/a.md"] {
+            assert_eq!(space_owner(none), None, "{none:?}");
+        }
     }
 }

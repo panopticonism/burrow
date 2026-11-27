@@ -6,6 +6,12 @@
 //!
 //! Items deleted before records existed have no `.json`: they are listed with
 //! their name at the top level as their path, and `legacy: true`.
+//!
+//! A user's deletes inside their private space go to their own trash,
+//! `.burrow/spaces-trash/<user id>/`, laid out the same way. The owner's
+//! trash endpoints never read it (nor does "Empty trash"); the retention
+//! purge applies to it like to the owner's. Items there can be recovered by
+//! hand (there is no user Trash UI yet).
 
 use std::fs;
 use std::io;
@@ -338,7 +344,8 @@ pub fn delete_forever(st: &AppState, id: &str) -> ApiResult<()> {
     Ok(erase(&abs)?)
 }
 
-/// Erase everything in the trash; returns how many items there were.
+/// Erase everything in the owner's trash; returns how many items there were.
+/// Users' own trash folders are not touched (the owner can't see them).
 pub fn empty_real(st: &AppState) -> ApiResult<usize> {
     let _w = st.write_lock.lock().unwrap();
     let n = ids(&st.trash).len();
@@ -349,29 +356,48 @@ pub fn empty_real(st: &AppState) -> ApiResult<usize> {
     Ok(n)
 }
 
+/// A user's own trash folder (for deletes inside their private space).
+pub fn user_trash(st: &AppState, id: &str) -> PathBuf {
+    st.root.join(crate::users::SPACES_TRASH).join(id)
+}
+
 /// Retention: erase items deleted more than `days` ago (0 = keep forever), and
-/// leftover records and histories as old as that. Returns the items erased.
+/// leftover records and histories as old as that, in the owner's trash and in
+/// every user's. Returns the items erased.
 pub fn purge_older(st: &AppState, days: u64, now: u64) -> usize {
     if days == 0 {
         return 0;
     }
     let cutoff = now.saturating_sub(days.saturating_mul(DAY_MS));
     let _w = st.write_lock.lock().unwrap();
+    let mut n = purge_dir(&st.trash, cutoff);
+    let users = st.root.join(crate::users::SPACES_TRASH);
+    for e in fs::read_dir(&users).into_iter().flatten().flatten() {
+        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && e.file_name().to_str().is_some_and(crate::users::valid_id) {
+            n += purge_dir(&e.path(), cutoff);
+        }
+    }
+    n
+}
+
+/// `purge_older` for one trash folder.
+fn purge_dir(trash: &Path, cutoff: u64) -> usize {
     let mut n = 0;
-    for id in ids(&st.trash) {
-        if origin(&st.trash, &id).1 < cutoff {
-            match erase(&st.trash.join(&id)) {
+    for id in ids(trash) {
+        if origin(trash, &id).1 < cutoff {
+            match erase(&trash.join(&id)) {
                 Ok(()) => n += 1,
                 Err(e) => eprintln!("trash: purging {id}: {e}"),
             }
         }
     }
-    let Ok(rd) = fs::read_dir(&st.trash) else { return n };
+    let Ok(rd) = fs::read_dir(trash) else { return n };
     for name in rd.flatten().filter_map(|e| e.file_name().into_string().ok()) {
         let stem = name.strip_suffix(".json").or_else(|| name.strip_suffix(".history"));
         let Some((stamp, _)) = stem.and_then(stamp_of) else { continue };
-        if stem.is_some_and(|s| !exists(&st.trash.join(s))) && stamp.saturating_mul(1000) < cutoff {
-            let _ = remove_any(&st.trash.join(&name));
+        if stem.is_some_and(|s| !exists(&trash.join(s))) && stamp.saturating_mul(1000) < cutoff {
+            let _ = remove_any(&trash.join(&name));
         }
     }
     n

@@ -167,8 +167,8 @@ impl AppState {
 
     /// Scope of user `u`: their space, then their live linked person shares.
     pub fn user_scope(&self, u: &crate::users::User) -> ApiResult<Scope> {
-        // The space is written only by the server; refuse anything that could widen it.
-        if crate::notes::clean(&u.space).map_or(true, |s| s.is_empty() || s != u.space) {
+        // The space is always `.burrow/spaces/<id>`; refuse anything else (a hand-edited file).
+        if !crate::users::valid_id(&u.id) || u.space != crate::users::space_of(&u.id) {
             return Err(ApiError::internal());
         }
         let t = now();
@@ -177,7 +177,7 @@ impl AppState {
         Ok(Scope::for_user(&u.id, &u.name, &u.space, &linked))
     }
 
-    /// Before a user writes inside "My notes": recreate the space if the owner deleted it.
+    /// Before a user writes inside "My notes": create the space if it is missing.
     pub fn ensure_space(&self, scope: &Scope, real: &str) -> ApiResult<()> {
         let Some(r) = scope.own_root() else { return Ok(()) };
         if !crate::notes::is_at_or_under(real, &r.real) {
