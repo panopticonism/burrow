@@ -438,6 +438,15 @@ input::placeholder { color: var(--faint); }
 .row:hover .ro-ico:not(:last-child) { display: none; }
 @media (hover: none) { .row:hover .ro-ico:not(:last-child) { display: grid; } }
 .side-head + .tree { min-height: calc(100% - 28px); }
+/* the owner's tree: shared rows carry a marker right after their name (who, in its tooltip); it stays on hover */
+.sh-ico { display: grid; place-items: center; flex: none; color: var(--accent); margin: 0 auto 0 6px; cursor: default; }
+.sh-ico svg { width: 13px; height: 13px; }
+/* it sits right after the name (the name no longer stretches; the icon's auto margin takes the rest) */
+.row:has(> .sh-ico) > .name { flex: 0 1 auto; }
+/* Share button of a shared page */
+.btn.is-shared { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.sh-btn-ico { display: grid; place-items: center; }
+.sh-btn-ico svg { width: 13px; height: 13px; }
 /* a user's sidebar: My notes, then Shared with you (both inside the tree) */
 .tree > .side-head { margin: 6px 6px 4px; }
 .tree > .side-head-2 { margin-top: 18px; }

@@ -69,6 +69,7 @@ const I = {
   offline: svg('<path d="M2.5 2.5l11 11"/><path d="M8 12.75h.01"/><path d="M6 10.4a3 3 0 0 1 3.6-.3"/><path d="M3.6 8a6.4 6.4 0 0 1 2.3-1.45M8.6 6.4a6.4 6.4 0 0 1 3.8 1.6"/><path d="M1.5 5.6a9.5 9.5 0 0 1 2.6-1.7M7 3.55a9.5 9.5 0 0 1 7.5 2.05"/>'),
   sliders: svg('<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>'),
   user: svg('<circle cx="8" cy="5.75" r="2.75"/><path d="M2.75 13.75a5.25 5.25 0 0 1 10.5 0"/>'),
+  people: svg('<circle cx="6" cy="5.5" r="2.25"/><path d="M1.75 13a4.25 4.25 0 0 1 8.5 0"/><path d="M10.25 3.4a2.25 2.25 0 0 1 0 4.2M11.5 9.1a4.25 4.25 0 0 1 2.75 3.9"/>'),
   file: svg('<path d="M10.5 5.5l-4.25 4.25a1.25 1.25 0 0 0 1.75 1.75l4.5-4.5a2.5 2.5 0 0 0-3.5-3.5l-4.5 4.5a3.75 3.75 0 0 0 5.3 5.3l3.7-3.7"/>'),
 };
 // The app icon's mark (web/icons/icon.svg, on a 32 grid), in the text colour.
@@ -469,6 +470,46 @@ const histAt = p => (S.person ? itemManage(S.items, p) : S.canManage);
 const pageItem = p => S.person && itemPage(S.items, p);
 // the owner's own app (not a share link, not a user account)
 const owner = () => !S.token && !S.user;
+
+// ---------- what you share (owner): a marker on shared rows in the tree and on the Share button ----------
+S.shared = new Map(); // path -> { people: [{ name, perm }], links: [perm] }
+function setShared(all) {
+  if (!owner()) return;
+  const m = new Map();
+  for (const s of all || []) for (const it of sharesItems(s)) {
+    if (it.path == null) continue;
+    const e = m.get(it.path) || { people: [], links: [] };
+    m.set(it.path, e);
+    if (isPerson(s)) e.people.push({ name: s.name, perm: it.perm }); else e.links.push(it.perm);
+  }
+  S.shared = m;
+  renderTree(); updateShareBtn();
+}
+async function refreshShared() { if (owner()) try { setShared(await api('GET', '/api/shares')); } catch {} }
+function sharedText(e) {
+  const who = e.people.map(x => x.name + (x.perm === 'edit' ? ' (can edit)' : ' (can view)'));
+  if (e.links.length) who.push(e.links.length === 1 ? 'a link' : e.links.length + ' links');
+  return 'Shared with ' + who.join(', ');
+}
+// every share reaching `path`: its own, then those of the folders above it (nearest first)
+function sharedAt(path) {
+  const out = [];
+  if (!S.shared) return out;
+  for (let p = path; ; p = parentOf(p)) {
+    const e = S.shared.get(p);
+    if (e) out.push({ path: p, e });
+    if (!p) return out;
+  }
+}
+// "Share" turns into "Shared" (with who in its tooltip) when the open page is shared, itself or through a folder
+function updateShareBtn() {
+  const b = U.shareBtn;
+  if (!b) return;
+  const all = cur ? sharedAt(cur.path) : [];
+  b.classList.toggle('is-shared', all.length > 0);
+  b.replaceChildren(...(all.length ? [el('span.sh-btn-ico', { html: all.some(x => x.e.people.length) ? I.people : I.link }), 'Shared'] : ['Share']));
+  b.title = all.map(x => sharedText(x.e) + (x.path === cur.path ? '' : ' (through “' + label(x.path, true) + '”)')).join('\n');
+}
 const shareTitle = () => (S.info && S.info.kind === 'person' ? 'Shared with you' : S.info.name);
 
 // ---------- shell ----------
@@ -653,6 +694,7 @@ async function loadTree() {
   S.paths = null;
   if (S.user) for (const n of S.tree) if (!S.items.some(i => i.label === n.path)) S.items.push({ label: n.path, is_dir: !!n.dir, perm: 'read' });
   renderTree();
+  refreshShared(); // shares follow moves and deletes on the server
 }
 
 function openSet() { return new Set(lsGet('open', [])); }
@@ -673,6 +715,7 @@ function renderTree() {
     el('span.name', { text: label(n.path, n.dir) }),
     // mixed access: the read items say so
     S.person && S.canEdit && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.lock }),
+    owner() && S.shared && S.shared.get(n.path) && el('span.sh-ico', { title: sharedText(S.shared.get(n.path)), 'aria-label': sharedText(S.shared.get(n.path)), html: S.shared.get(n.path).people.length ? I.people : I.link }),
     (alterAt(n.path) || (n.dir && manageIn(n.path)) || S.canShare || (n.dir && canZip()) || isFile(n)) && el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
     row.style.setProperty('--depth', depth);
     out.push(row);
@@ -1393,6 +1436,7 @@ function shareDialog(path, isDir) {
       try { rows = await api('GET', '/api/shares/for?path=' + encodeURIComponent(path)); }
       catch (e) { if (e.status !== 404 && e.status !== 405) throw e; rows = null; }
       all = await api('GET', '/api/shares');
+      setShared(all);
       rows = (rows || all).filter(s => isPerson(s) && grantFor(s, path));
       rows.sort((a, b) => a.name.localeCompare(b.name));
       fill(people, rows.length ? rows.map(s => personRow(s)) : el('p.muted.people-empty', { text: 'Only you can see this ' + what + '.' }));
@@ -1472,6 +1516,7 @@ function sharedLinks() {
   const refresh = async () => {
     try {
       const all = await api('GET', '/api/shares');
+      setShared(all);
       const ps = all.filter(isPerson).sort((a, b) => a.name.localeCompare(b.name));
       const ls = all.filter(s => !isPerson(s)).sort((a, b) => b.created_at - a.created_at);
       fill(people, ps.length ? ps.map(s => personCard(s, refresh, d)) : el('p.muted', { text: 'Give someone their own link, then add pages and folders to it from Share.' }));
@@ -1640,6 +1685,7 @@ function updateHeader() {
   if (U.shareBtn) U.shareBtn.disabled = false;
   if (U.histBtn) U.histBtn.hidden = !!cur.file || !histAt(cur.path);
   if (U.pageBtn) U.pageBtn.hidden = false;
+  updateShareBtn();
   const parts = cur.path.split('/');
   const crumbs = [];
   // a folder share starts at its folder; a person share's paths already start at the item
