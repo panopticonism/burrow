@@ -2279,6 +2279,7 @@ async function openTrash(route) {
   if (seq !== openSeq || !S.started) return;
   clearTimeout(saveTimer);
   cur = null;
+  leaveSettings(); // Trash replaces Settings (Settings already closes Trash when it opens)
   histCall('close'); hideBanner(); setStatus('');
   U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
   if (U.shareBtn) U.shareBtn.hidden = true; // nothing to share on the Trash page
