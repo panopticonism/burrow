@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::auth::{self, SESSION_COOKIE, SESSION_SECS, SessionKind};
+use crate::auth::{self, SESSION_SECS, SessionKind};
 use crate::error::{ApiError, ApiResult, J, Q};
 use crate::history::{self, Writer};
 use crate::notes::{self, basename, clean, parent, resolve, version};
@@ -45,35 +45,21 @@ fn update_shares(st: &AppState, f: impl FnOnce(&mut Vec<Share>) -> bool) -> ApiR
     Ok(true)
 }
 
-// ---------- owner auth ----------
+/// Apply a change to the users file and persist it; memory is updated only on success.
+pub(crate) fn update_users(st: &AppState, f: impl FnOnce(&mut crate::users::Users) -> bool) -> ApiResult<bool> {
+    let mut guard = st.users.lock().unwrap();
+    let mut next = guard.clone();
+    if !f(&mut next) {
+        return Ok(false);
+    }
+    crate::users::save(&st.users_file, &next)?;
+    *guard = next;
+    Ok(true)
+}
 
 #[derive(Deserialize)]
 pub struct PasswordBody {
     password: String,
-}
-
-pub async fn login(State(st): St, J(b): J<PasswordBody>) -> ApiResult<Response> {
-    let _g = st.auth_lock.lock().await;
-    if auth::ct_eq(&auth::digest(&b.password), &st.pw_digest) {
-        let token = st.new_session(SessionKind::Owner);
-        let cookie = auth::make_cookie(SESSION_COOKIE, &token, st.secure, SESSION_SECS);
-        Ok(([(SET_COOKIE, cookie)], ok()).into_response())
-    } else {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        Err(ApiError::unauthorized("wrong password"))
-    }
-}
-
-pub async fn logout(State(st): St, headers: HeaderMap) -> Response {
-    if let Some(t) = auth::cookie_get(&headers, SESSION_COOKIE) {
-        st.end_session(t);
-    }
-    let cookie = auth::make_cookie(SESSION_COOKIE, "", st.secure, 0);
-    ([(SET_COOKIE, cookie)], ok()).into_response()
-}
-
-pub async fn me(State(st): St, headers: HeaderMap) -> Json<Value> {
-    Json(json!({ "owner": st.is_owner(&headers) }))
 }
 
 // ---------- share management (owner) ----------
@@ -305,6 +291,13 @@ pub async fn delete_share(State(st): St, headers: HeaderMap, J(b): J<TokenBody>)
             v.retain(|s| s.token != b.token);
             v.len() != n
         })
+        .and_then(|removed| {
+            // A revoked link no longer feeds anyone's account.
+            if removed {
+                update_users(&st2, |u| u.unlink(&b.token))?;
+            }
+            Ok(removed)
+        })
     })
     .await?;
     if removed { Ok(ok()) } else { Err(ApiError::not_found("share not found")) }
@@ -327,7 +320,12 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
             Scope::for_share(&s).roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read } })).collect()
         };
         // the name is the owner's label for this person: never shown to them
-        return Ok(Json(json!({ "name": null, "kind": "person", "items": items, "locked": locked })));
+        let (account, signup) = {
+            let u = st.users.lock().unwrap();
+            let account = u.linked(&s.token).is_some();
+            (account, u.signup && !account && !locked)
+        };
+        return Ok(Json(json!({ "name": null, "kind": "person", "items": items, "locked": locked, "account": account, "signup": signup })));
     }
     Ok(Json(json!({
         "name": s.label(),
@@ -401,7 +399,8 @@ fn root_node(st: &AppState, scope: &Scope, i: usize, all: bool) -> ApiResult<Opt
     let name = if r.label.is_empty() { basename(&r.real).to_string() } else { r.label.clone() };
     if !r.file {
         if !abs.is_dir() {
-            return Ok(None);
+            // A user's own space shows empty until their next write recreates it.
+            return Ok(r.own.then(|| notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(Vec::new()) }));
         }
         let mut children = notes::tree(&abs, &name, all)?;
         let nested = scope.nested_in(i);
@@ -493,7 +492,11 @@ pub async fn put_note(State(st): St, headers: HeaderMap, J(b): J<PutNote>) -> Ap
         return Err(ApiError::forbidden("read only"));
     }
     let w = crate::history::Writer::from_scope(&scope);
-    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)).await?;
+    let v = blocking(move || {
+        st.ensure_space(&scope, &real)?;
+        write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)
+    })
+    .await?;
     Ok(Json(json!({ "version": v })))
 }
 
@@ -557,7 +560,9 @@ async fn create_item(st: Arc<AppState>, headers: HeaderMap, b: CreateBody, md: b
     if md && !real.ends_with(".md") {
         return Err(ApiError::bad("notes must end in .md"));
     }
+    let sc = scope.clone();
     let created = blocking(move || {
+        st.ensure_space(&sc, &real)?;
         let _w = st.write_lock.lock().unwrap();
         let parent_abs = resolve(&st.root, parent(&real))?;
         if !parent_abs.is_dir() {
@@ -656,6 +661,8 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
     }
     fs::rename(&af, &at)?;
     update_shares(st, |v| shares::rewrite_moved(v, from, to))?;
+    // Users' spaces follow the owner's moves too.
+    update_users(st, |u| u.rewrite_moved(from, to))?;
     let updated = crate::links::after_move(&st.root, from, to);
     history::moved(&st.root, from, to);
     Ok(updated)

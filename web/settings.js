@@ -1,0 +1,383 @@
+// Settings page: Profile (everyone signed in), Users (the owner), About. Lazy-loaded by app.js, which
+// passes its helpers as `ctx` (el, api, dialogs, dropdown, menus…). Each tab has its own URL
+// (#/.settings, #/.settings/users, #/.settings/about); switching tabs pushes a history entry.
+
+let T = null
+
+// ---------- pure (tested in tests/users.test.mjs) ----------
+// Easy to read out loud and type: no 0/O, 1/l/I.
+const PW_CHARS = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+export function genPassword(len = 16, rand = n => crypto.getRandomValues(new Uint32Array(n))) {
+  const r = rand(len)
+  let s = ''
+  for (let i = 0; i < len; i++) s += PW_CHARS[r[i] % PW_CHARS.length]
+  return s
+}
+export const joined = (t, now = Date.now()) => {
+  if (!t) return ''
+  const d = new Date(t * 1000)
+  return 'Joined ' + d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric' })
+}
+// What to send someone so they can log in.
+export const loginText = (origin, username, password) => `${origin}\nUsername: ${username}${password ? '\nPassword: ' + password : ''}`
+// Person links a new account can be tied to: person shares not linked to anyone yet.
+export function freePeople(shares, users) {
+  const used = new Set((users || []).flatMap(u => (u.shares || []).map(s => s.token)))
+  return (shares || []).filter(s => s && s.name && !used.has(s.token)).sort((a, b) => a.name.localeCompare(b.name))
+}
+// ---------- end pure ----------
+
+export const isOpen = () => !!T
+export function close() { if (T) T.closed = true; T = null }
+
+export function open(ctx, host, tab, push) {
+  T = { ctx, host, tab: null, settings: null, settingsP: null }
+  show(tab, push)
+}
+
+const TABS = [['profile', 'Profile'], ['users', 'Users'], ['about', 'About']]
+const tabsFor = ctx => TABS.filter(([k]) => k !== 'users' || ctx.isOwner())
+
+export function show(tab, push) {
+  if (!T) return
+  const { ctx, host } = T, { el } = ctx
+  const tabs = tabsFor(ctx)
+  if (!tabs.some(([k]) => k === tab)) tab = 'profile'
+  const h = ctx.hashFor(tab)
+  if (location.hash !== h) push ? history.pushState(null, '', h) : history.replaceState(null, '', h)
+  T.tab = tab
+  const panel = el('section.set-panel', { role: 'tabpanel', id: 'set-panel', 'aria-labelledby': 'set-tab-' + tab })
+  const bar = el('div.set-tabs', { role: 'tablist', 'aria-label': 'Settings' }, tabs.map(([k, label]) =>
+    el('button.set-tab', { type: 'button', role: 'tab', id: 'set-tab-' + k, 'aria-selected': String(k === tab), 'aria-controls': 'set-panel', tabindex: k === tab ? '0' : '-1', onclick: () => k !== T.tab && show(k, true) }, label)))
+  bar.addEventListener('keydown', e => {
+    const b = [...bar.children], i = b.indexOf(document.activeElement)
+    if (i < 0) return
+    const j = e.key === 'ArrowRight' ? (i + 1) % b.length : e.key === 'ArrowLeft' ? (i - 1 + b.length) % b.length : e.key === 'Home' ? 0 : e.key === 'End' ? b.length - 1 : -1
+    if (j < 0) return
+    e.preventDefault(); b[j].click(); requestAnimationFrame(() => document.getElementById(b[j].id)?.focus())
+  })
+  host.replaceChildren(el('div.settings', {}, el('h1.set-h1', { text: 'Settings' }), bar, panel))
+  ctx.scroller().scrollTop = 0
+  ;({ profile, users, about })[tab](ctx, panel)
+}
+
+// GET /api/settings (the owner): {signup, version, env: [{key, value}]}. Fetched once per visit.
+function settings(ctx) {
+  if (!ctx.isOwner()) return Promise.resolve(null)
+  return (T.settingsP ??= ctx.api('GET', '/api/settings').then(s => (T && (T.settings = s), s), e => { if (T) T.settingsP = null; throw e }))
+}
+const live = panel => T && !T.closed && panel.isConnected
+
+// ---------- Profile ----------
+function profile(ctx, panel) {
+  const { el, api, field } = ctx
+  const me = ctx.me(), owner = ctx.isOwner()
+  const name = el('input', { type: 'text', value: me.name, maxlength: '60', autocomplete: 'name', spellcheck: 'false', placeholder: owner ? 'Your name' : '' })
+  const un = el('input', { type: 'text', value: me.username, maxlength: '32', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', placeholder: owner ? 'Not set' : '' })
+  const unErr = el('p.err.fld-err', { role: 'alert' })
+  const save = el('button.btn.primary', { type: 'submit', text: 'Save changes', disabled: true })
+  const head = el('div.set-who')
+  const drawHead = () => {
+    const m = ctx.me()
+    head.replaceChildren(ctx.avatar(m.name || m.username), el('div.set-who-t', {},
+      el('strong', { text: ctx.displayName(m) }),
+      el('span', { text: [m.username && '@' + m.username, owner ? 'Owner' : 'Account'].filter(Boolean).join(' · ') })))
+  }
+  drawHead()
+  const dirty = () => name.value.trim() !== ctx.me().name || un.value.trim() !== ctx.me().username
+  const sync = () => { save.disabled = !dirty() }
+  name.addEventListener('input', sync)
+  un.addEventListener('input', () => { const c = ctx.usernameClean(un.value); if (c !== un.value) un.value = c; unErr.textContent = ''; sync() })
+  const prof = el('form.fields.set-card', {
+    onsubmit: async e => {
+      e.preventDefault()
+      const m = ctx.me(), n = name.value.trim(), u = un.value.trim()
+      if (!n && !owner) { name.focus(); return ctx.toast('Your name can’t be empty.', 'err') }
+      // the owner may leave the username empty (then the password alone logs in); a user can't
+      const uErr = u || !owner ? ctx.usernameError(u) : null
+      if (uErr) { unErr.textContent = uErr; return un.focus() }
+      if (!u && m.username) { unErr.textContent = 'A username can’t be removed once it’s set.'; return un.focus() }
+      const body = {}
+      if (n !== m.name) body.name = n
+      if (u !== m.username) body.username = u
+      if (!Object.keys(body).length) return sync()
+      // a new username needs the current password
+      if (body.username != null) {
+        const pw = await askCurrent(ctx, 'Confirm your username change', `You’ll log in as @${u} from now on.`)
+        if (pw == null) return
+        body.current_password = pw
+      }
+      save.disabled = true
+      try {
+        await api('POST', '/api/me', body)
+      } catch (x) {
+        sync()
+        if (x.status === 409) { unErr.textContent = 'That username is taken. Pick another one.'; return un.focus() }
+        if (x.status === 403) return ctx.toast('That password isn’t right. Nothing was changed.', 'err')
+        if (x.status === 400) { unErr.textContent = x.message; return un.focus() }
+        return ctx.toastErr(x)
+      }
+      ctx.updated({ name: n, username: u })
+      show('profile') // the username's hint changes once one is set
+      ctx.toast(body.username != null ? `Saved. You log in as @${u} now.` : 'Saved')
+    },
+  },
+  field('Name', name, owner ? 'Shown next to your edits in page history.' : 'Shown next to your edits in page history.'),
+  field('Username', un, owner && !me.username ? 'Pick one to log in with it. Until then, leave the username empty when you log in.' : 'You log in with it.'),
+  unErr,
+  el('div.set-actions', {}, save))
+
+  // password
+  const cur = el('input', { type: 'password', autocomplete: 'current-password' })
+  const pw = el('input', { type: 'password', autocomplete: 'new-password' })
+  const pw2 = el('input', { type: 'password', autocomplete: 'new-password' })
+  const pErr = el('p.err.fld-err', { role: 'alert' })
+  const change = el('button.btn.primary', { type: 'submit', text: 'Change password' })
+  const pwForm = el('form.fields.set-card', {
+    onsubmit: async e => {
+      e.preventDefault()
+      pErr.textContent = ''
+      if (!cur.value) { pErr.textContent = 'Enter your current password.'; return cur.focus() }
+      const bad = ctx.passwordError(pw.value, pw2.value)
+      if (bad) { pErr.textContent = bad; return (pw.value.length < 8 ? pw : pw2).focus() }
+      change.disabled = true
+      try {
+        await api('POST', '/api/me', { password: pw.value, current_password: cur.value })
+        cur.value = pw.value = pw2.value = ''
+        ctx.toast('Password changed. Use the new one next time you log in.')
+      } catch (x) {
+        if (x.status === 403) { pErr.textContent = 'Your current password isn’t right.'; cur.select(); cur.focus() }
+        else pErr.textContent = x.message
+      }
+      change.disabled = false
+    },
+  },
+  // for password managers: whose password this is
+  el('input', { type: 'text', autocomplete: 'username', value: me.username || 'owner', hidden: true, tabindex: '-1', 'aria-hidden': 'true' }),
+  field('Current password', cur),
+  field('New password', pw, 'At least 8 characters.'),
+  field('Repeat new password', pw2),
+  pErr,
+  el('div.set-actions', {}, change))
+  const pwHost = el('div', {}, pwForm)
+  // the owner's password set in the environment can't be changed here
+  settings(ctx).then(s => {
+    if (!live(panel) || !s || !(s.password_from_env || envSet(s, 'BURROW_PASSWORD'))) return
+    pwHost.replaceChildren(el('div.set-card.set-note', {},
+      el('p', {}, 'Your password is set by ', el('code', { text: 'BURROW_PASSWORD' }), ' in your docker-compose / .env. To change it, edit it there and restart Burrow.')))
+  }, () => {})
+
+  panel.append(
+    el('div.set-sec', {}, el('h2.set-h2', { text: 'Profile' }), head, prof),
+    el('div.set-sec', {}, el('h2.set-h2', { text: 'Password' }), pwHost),
+    el('div.set-sec', {}, el('h2.set-h2', { text: 'Session' }),
+      el('div.set-card.set-row', {},
+        el('div.set-row-t', {}, el('strong', { text: 'Log out' }), el('span', { text: 'End your session in this browser. Your notes stay where they are.' })),
+        el('button.btn', { type: 'button', text: 'Log out', onclick: () => ctx.logout() }))))
+}
+const envSet = (s, key) => Array.isArray(s.env) && s.env.some(e => e && e.key === key && e.value != null && e.value !== '' && e.value !== false)
+
+// A small dialog asking for the current password. Resolves the password, or null if cancelled.
+function askCurrent(ctx, title, text) {
+  const { el } = ctx
+  return new Promise(res => {
+    let out = null
+    const pw = el('input', { type: 'password', autocomplete: 'current-password' })
+    const d = ctx.modal(title,
+      el('form.fields', { onsubmit: e => { e.preventDefault(); if (!pw.value) return pw.focus(); out = pw.value; d.close() } },
+        el('p.confirm-text', { text }),
+        ctx.field('Current password', pw),
+        el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), el('button.btn.primary', { type: 'submit', text: 'Confirm' }))))
+    d.classList.add('dlg-confirm')
+    d.addEventListener('close', () => res(out))
+    setTimeout(() => pw.focus())
+  })
+}
+
+// A password field with Generate: a generated password shows in plain text so it can be passed on.
+function pwField(ctx, label, hint) {
+  const { el } = ctx
+  const inp = el('input', { type: 'password', autocomplete: 'new-password', spellcheck: 'false' })
+  inp.addEventListener('input', () => { if (!inp.value) inp.type = 'password' })
+  const gen = el('button.btn.small.set-gen', { type: 'button', text: 'Generate', onclick: () => { inp.type = 'text'; inp.value = genPassword(); inp.dispatchEvent(new Event('input')); inp.focus(); inp.select() } })
+  return { f: ctx.field(label, inp, hint, el('div.set-pw', {}, inp, gen)), inp }
+}
+
+// ---------- Users (the owner) ----------
+function users(ctx, panel) {
+  const { el, api } = ctx
+  const sw = el('button.set-switch', { type: 'button', role: 'switch', 'aria-checked': 'false', 'aria-labelledby': 'set-signup-l', 'aria-describedby': 'set-signup-d', disabled: true })
+  const signup = el('div.set-card.set-row', {},
+    el('div.set-row-t', {},
+      el('strong', { id: 'set-signup-l', text: 'Let people create an account from their link' }),
+      el('span', { id: 'set-signup-d', text: 'Anyone you gave a personal link can turn it into an account, with a folder of their own under People. Links for anyone don’t offer this.' })),
+    sw)
+  const setSw = on => { sw.setAttribute('aria-checked', String(!!on)); sw.disabled = false }
+  sw.addEventListener('click', async () => {
+    const on = sw.getAttribute('aria-checked') !== 'true'
+    setSw(on); sw.disabled = true
+    try { await api('POST', '/api/settings', { signup: on }); if (T && T.settings) T.settings.signup = on; ctx.toast(on ? 'People can create an account from their link' : 'Sign-up from links is off') }
+    catch (e) { setSw(!on); ctx.toastErr(e) }
+    sw.disabled = false
+  })
+
+  const list = el('div.set-users', {}, el('p.muted', { text: 'Loading…' }))
+  const formHost = el('div.add-host')
+  const newBtn = el('button.btn.small.new-link', { type: 'button', onclick: () => openNew() }, el('span', { html: ctx.I.plus }), 'New user')
+  let data = { users: [], signup: true }, shares = []
+
+  const refresh = async () => {
+    try {
+      const [d, sh] = await Promise.all([api('GET', '/api/users'), api('GET', '/api/shares').catch(() => [])])
+      if (!live(panel)) return
+      data = d || { users: [] }; shares = Array.isArray(sh) ? sh : []
+      setSw(data.signup !== false)
+      const us = (data.users || []).slice().sort((a, b) => (a.name || a.username).localeCompare(b.name || b.username))
+      list.replaceChildren(...(us.length ? us.map(u => userRow(u)) : [el('p.muted.set-empty', { text: 'No accounts yet. Create one here, or let people turn their personal link into an account.' })]))
+    } catch (e) { if (live(panel)) list.replaceChildren(el('p.err', { text: e.message })) }
+  }
+
+  function userRow(u) {
+    const name = u.name || u.username
+    const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + name, 'aria-haspopup': 'menu', html: ctx.I.more })
+    more.onclick = () => ctx.menu([
+      ['Reset password…', () => resetPw(u)],
+      ['Open their folder', () => ctx.openFolder(u.space)],
+      null,
+      ['Delete account…', () => delUser(u), 'danger'],
+    ], more)
+    const links = (u.shares || []).map(s => el('span.set-chip', { title: 'Linked person link' }, el('span', { html: ctx.I.link }), el('span', { text: (s.name || 'Person') + '’s link' })))
+    return el('div.set-user', { role: 'listitem' },
+      ctx.avatar(name),
+      el('div.set-user-m', {},
+        el('div.set-user-n', {}, el('span.person-name', { text: name }), el('span.set-handle', { text: '@' + u.username })),
+        el('div.set-user-meta', {},
+          el('button.set-chip.set-folder', { type: 'button', title: 'Show “' + u.space + '” in the sidebar', onclick: () => ctx.openFolder(u.space) },
+            el('span', { html: ctx.I.folder }), el('span', { text: u.space })),
+          links,
+          el('span.set-when', { text: joined(u.created_at) }))),
+      more)
+  }
+
+  function resetPw(u) {
+    const name = u.name || u.username
+    const { f, inp } = pwField(ctx, 'New password', 'At least 8 characters. Tell ' + name + ' the new one.')
+    const err = el('p.err.fld-err', { role: 'alert' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Reset password' })
+    const d = ctx.modal('Reset ' + name + '’s password',
+      el('form.fields', {
+        onsubmit: async e => {
+          e.preventDefault()
+          const bad = ctx.passwordError(inp.value)
+          if (bad) { err.textContent = bad; return inp.focus() }
+          ok.disabled = true
+          try { await api('POST', '/api/users/update', { id: u.id, password: inp.value }) }
+          catch (x) { ok.disabled = false; err.textContent = x.message; return }
+          const pw = inp.value
+          d.close()
+          ctx.toast(`${name}’s password is reset`, null, { label: 'Copy login', run: async () => ctx.toast(await ctx.copyText(loginText(location.origin, u.username, pw)) ? 'Copied the address, username and password' : 'Couldn’t copy') })
+        },
+      },
+      el('p.confirm-text', { text: `${name} logs in with the new password from now on. Their notes don’t change.` }), f, err,
+      el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), ok)))
+    d.classList.add('dlg-form')
+    setTimeout(() => inp.focus())
+  }
+
+  async function delUser(u) {
+    const name = u.name || u.username
+    const ok = await ctx.askConfirm({
+      title: `Delete ${name}’s account?`,
+      body: `${name} can’t log in anymore. Their folder “${u.space}” stays in your notes with everything in it, and their personal link keeps working.`,
+      ok: 'Delete account', danger: true,
+    })
+    if (!ok) return
+    try { await api('POST', '/api/users/delete', { id: u.id }) } catch (e) { return ctx.toastErr(e) }
+    ctx.toast(`Deleted ${name}’s account. “${u.space}” is still in your notes.`)
+    refresh()
+  }
+
+  function openNew() {
+    newBtn.hidden = true
+    const done = () => { formHost.replaceChildren(); newBtn.hidden = false }
+    const name = el('input', { type: 'text', maxlength: '60', autocomplete: 'off', spellcheck: 'false', placeholder: 'e.g. Maja' })
+    const un = el('input', { type: 'text', maxlength: '32', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'e.g. maja' })
+    let own = false
+    name.addEventListener('input', () => { if (!own) un.value = ctx.usernameFrom(name.value) })
+    un.addEventListener('input', () => { own = !!un.value; const c = ctx.usernameClean(un.value); if (c !== un.value) un.value = c })
+    const { f: pwF, inp: pw } = pwField(ctx, 'Password', 'At least 8 characters. You pass it on; they can change it in Settings.')
+    const free = freePeople(shares, data.users)
+    const link = ctx.dropdown([['', 'None'], ...(free.length ? [null] : []), ...free.map(s => [s.token, s.name + '’s link'])], { value: '', label: 'Person link' })
+    // picking a person fills in an empty name
+    link.addEventListener('change', () => {
+      const s = free.find(x => x.token === link.value)
+      if (s && !name.value.trim()) { name.value = s.name; name.dispatchEvent(new Event('input')) }
+    })
+    const err = el('p.err.fld-err', { role: 'alert' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Create user' })
+    const form = el('form.np.fields.set-new', {
+      onsubmit: async e => {
+        e.preventDefault()
+        err.textContent = ''
+        const n = name.value.trim(), u = un.value.trim()
+        if (!n) { err.textContent = 'Give them a name.'; return name.focus() }
+        const uErr = ctx.usernameError(u)
+        if (uErr) { err.textContent = uErr; return un.focus() }
+        const pErr = ctx.passwordError(pw.value)
+        if (pErr) { err.textContent = pErr; return pw.focus() }
+        ok.disabled = true
+        let made
+        try { made = await api('POST', '/api/users', { username: u, name: n, password: pw.value, ...(link.value ? { share: link.value } : {}) }) }
+        catch (x) {
+          ok.disabled = false
+          if (x.status === 409) { err.textContent = /link|share/i.test(x.message) ? 'That person link already belongs to an account.' : 'That username is taken. Pick another one.'; return un.focus() }
+          err.textContent = x.message; return
+        }
+        const space = (made && made.space) || 'People/' + u
+        const pass = pw.value
+        const copy = el('button.btn.small', { type: 'button', text: 'Copy login details', onclick: async () => { const okc = await ctx.copyText(loginText(location.origin, u, pass)); copy.textContent = okc ? 'Copied' : 'Couldn’t copy'; setTimeout(() => { copy.textContent = 'Copy login details' }, 1600) } })
+        formHost.replaceChildren(el('div.np.np-done', {},
+          el('div.np-title', {}, el('strong', { text: `${n}’s account is ready` }),
+            el('span.muted', { text: `Their notes go in “${space}”. Send them the address, their username @${u} and the password.` })),
+          el('div.np-actions', {}, copy, el('button.btn.primary.small', { type: 'button', text: 'Done', onclick: done }))))
+        refresh()
+      },
+    },
+    el('div.np-title', {}, el('strong', { text: 'New user' }), el('span.muted', { text: 'They get My notes, a folder of their own under People, and see what you share with their link.' })),
+    el('div.np-row', {}, ctx.field('Name', name), ctx.field('Username', un)),
+    pwF,
+    ctx.field('Person link', link, free.length ? 'Optional. What’s shared on that link shows up in their account.' : 'No unlinked person links. Create one from Shared links to share with them.'),
+    err,
+    el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
+    formHost.replaceChildren(form)
+    setTimeout(() => name.focus())
+  }
+
+  panel.append(
+    el('div.set-sec', {}, el('h2.set-h2', { text: 'Sign-up' }), signup),
+    el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Accounts' }), newBtn), formHost,
+      el('div.set-users-wrap', { role: 'list' }, list)))
+  refresh()
+}
+
+// ---------- About ----------
+function about(ctx, panel) {
+  const { el } = ctx
+  const body = el('div.set-card', {}, el('p.muted', { text: 'Loading…' }))
+  panel.append(el('div.set-sec', {}, el('h2.set-h2', { text: 'About Burrow' }), body))
+  const draw = s => {
+    const env = Array.isArray(s && s.env) ? s.env : []
+    body.replaceChildren(
+      el('dl.set-dl', {},
+        s && s.version && [el('dt', { text: 'Version' }), el('dd', {}, el('code', { text: s.version }))],
+        el('dt', { text: 'Signed in as' }), el('dd', { text: ctx.displayName(ctx.me()) + (ctx.isOwner() ? ' (owner)' : '') })),
+      ctx.isOwner() && el('h3.set-h3', { text: 'Server settings' }),
+      ctx.isOwner() && el('p.muted.set-env-note', {}, 'Read from the environment (your docker-compose.yml or .env). Change them there and restart Burrow.'),
+      ctx.isOwner() && (env.length
+        ? el('dl.set-dl.set-env', {}, env.flatMap(e => [el('dt', {}, el('code', { text: e.key })), el('dd', { text: envText(e) })]))
+        : el('p.muted', { text: 'All defaults.' })))
+  }
+  if (!ctx.isOwner()) return draw(null)
+  settings(ctx).then(s => live(panel) && draw(s), e => live(panel) && body.replaceChildren(el('p.err', { text: 'Couldn’t load: ' + e.message })))
+}
+const envText = e => (e.value === true ? 'set' : e.value == null || e.value === '' ? 'not set (default)' : String(e.value)) + (e.default ? ' (default)' : '')

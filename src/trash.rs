@@ -423,7 +423,20 @@ fn owner(st: &AppState, h: &HeaderMap) -> ApiResult<()> {
 pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
     owner(&st, &headers)?;
     let days = st.trash_days;
-    let items = blocking(move || Ok(list_real(&st.trash))).await?;
+    let items = blocking(move || {
+        let mut items = list_real(&st.trash);
+        // A user's deletes: "by <their name>".
+        let users = st.users.lock().unwrap().clone();
+        for it in &mut items {
+            if let Some(u) = it["by"].as_str().filter(|b| b.starts_with("user:")).and_then(|b| users.user_of_writer(b)) {
+                it["label"] = json!(format!("by {}", u.name));
+            } else if it["by"].as_str().is_some_and(|b| b.starts_with("user:")) {
+                it["label"] = json!("by a user");
+            }
+        }
+        Ok(items)
+    })
+    .await?;
     Ok(Json(json!({ "retention_days": days, "items": items })))
 }
 

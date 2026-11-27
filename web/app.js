@@ -9,6 +9,8 @@ const S = {
   token: tokenMatch ? decodeURIComponent(tokenMatch[1]) : null,
   info: null, started: false, tree: [], nodes: new Map(),
   canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false, person: false, items: [],
+  // the signed-in account (GET /api/me): owner or user; a user's tree is "My notes" (home) plus what's shared
+  me: null, user: false, home: '',
   refs: { path: null, list: [], byRaw: new Map() }, refsApi: null,
   moving: false, renaming: false, drag: null, pending: null, timers: [],
 };
@@ -17,7 +19,7 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl+';
 
 // ---------- small helpers ----------
-const lsKey = k => 'burrow:' + (S.token ? S.token.slice(0, 12) + ':' : '') + k;
+const lsKey = k => 'burrow:' + (S.token ? S.token.slice(0, 12) + ':' : S.user && S.me ? 'u:' + S.me.username + ':' : '') + k;
 function lsGet(k, d) { try { const v = localStorage.getItem(lsKey(k)); return v == null ? d : JSON.parse(v); } catch { return d; } }
 function lsSet(k, v) { try { localStorage.setItem(lsKey(k), JSON.stringify(v)); } catch {} }
 
@@ -65,6 +67,8 @@ const I = {
   video: svg('<rect x="1.75" y="3.5" width="9" height="9" rx="1.25"/><path d="M10.75 7l3.5-2v6l-3.5-2"/>'),
   text: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/><path d="M6 8h4M6 10.25h4"/>'),
   offline: svg('<path d="M2.5 2.5l11 11"/><path d="M8 12.75h.01"/><path d="M6 10.4a3 3 0 0 1 3.6-.3"/><path d="M3.6 8a6.4 6.4 0 0 1 2.3-1.45M8.6 6.4a6.4 6.4 0 0 1 3.8 1.6"/><path d="M1.5 5.6a9.5 9.5 0 0 1 2.6-1.7M7 3.55a9.5 9.5 0 0 1 7.5 2.05"/>'),
+  sliders: svg('<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>'),
+  user: svg('<circle cx="8" cy="5.75" r="2.75"/><path d="M2.75 13.75a5.25 5.25 0 0 1 10.5 0"/>'),
   file: svg('<path d="M10.5 5.5l-4.25 4.25a1.25 1.25 0 0 0 1.75 1.75l4.5-4.5a2.5 2.5 0 0 0-3.5-3.5l-4.5 4.5a3.75 3.75 0 0 0 5.3 5.3l3.7-3.7"/>'),
 };
 // The app icon's mark (web/icons/icon.svg, on a 32 grid), in the text colour.
@@ -252,6 +256,9 @@ function teardown() {
   cur = null; editor = null; saveP = null;
   histCall('close');
   closePop();
+  // the next shell starts on neither page (a new login lands on a fresh one)
+  if (S.inSettings) { S.inSettings = false; if (setM) setM.close(); }
+  if (S.inTrash) { S.inTrash = false; if (trashM) trashM.close(); }
   if (swM) swM.close(false);
   if (sxM) sxM.close(false);
   document.querySelectorAll('dialog').forEach(d => d.remove());
@@ -266,27 +273,37 @@ function card(title, sub, ...body) {
   return c;
 }
 
-function pwForm(btnText, submit) {
+// `user`: a visible username field (the login screen); a share's unlock has a hidden one for password managers.
+function pwForm(btnText, submit, { user = false, hint = null } = {}) {
+  const un = user
+    ? el('input', { type: 'text', name: 'username', placeholder: 'Username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', 'aria-label': 'Username', 'aria-describedby': hint ? 'login-hint' : null })
+    : el('input', { type: 'text', name: 'username', autocomplete: 'username', value: S.token ? 'share' : 'owner', hidden: true, tabindex: '-1' });
   const pw = el('input', { type: 'password', name: 'password', placeholder: 'Password', autocomplete: 'current-password', required: true, 'aria-label': 'Password' });
   const err = el('p.err', { role: 'alert' });
   const btn = el('button.btn.primary.wide', { type: 'submit', text: btnText });
+  if (hint) hint.id = 'login-hint';
   const f = el('form.stack', {
     onsubmit: async e => {
       e.preventDefault();
       btn.disabled = true; err.textContent = '';
-      try { await submit(pw.value); }
-      catch (x) { err.textContent = x.status === 401 ? 'That password isn’t right. Try again.' : x.message; btn.disabled = false; pw.select(); }
+      try { await submit(pw.value, user ? un.value.trim().toLowerCase() : ''); }
+      catch (x) {
+        err.textContent = x.status === 401 ? (user && un.value.trim() ? 'That username and password don’t match. Try again.' : 'That password isn’t right. Try again.')
+          : x.status === 429 ? 'Too many tries. Wait a minute, then try again.' : x.message;
+        btn.disabled = false; pw.select();
+      }
     },
-  }, el('input', { type: 'text', name: 'username', autocomplete: 'username', value: S.token ? 'share' : 'owner', hidden: true, tabindex: '-1' }), pw, btn, err);
-  setTimeout(() => pw.focus());
+  }, un, user && hint, pw, btn, err);
+  setTimeout(() => (user && !un.value ? un : pw).focus());
   return f;
 }
 
 function showLogin(msg) {
-  card('Burrow', msg || 'Enter your password to open your notes.', pwForm('Log in', async pw => {
-    await api('POST', '/api/login', { password: pw });
-    start();
-  }));
+  // the login screen tells nobody anything about the accounts here (an empty username still logs in the owner)
+  card('Burrow', msg || 'Log in to open your notes.', pwForm('Log in', async (pw, username) => {
+    await api('POST', '/api/login', username ? { username, password: pw } : { password: pw });
+    await boot();
+  }, { user: true }));
 }
 
 function showUnlock(msg) {
@@ -324,14 +341,28 @@ async function boot() {
       if (S.info.locked) return showUnlock();
       start();
     } else {
-      const me = await api('GET', '/api/me');
-      if (!me.owner) return showLogin();
+      const me = meOf(await api('GET', '/api/me'));
+      if (!me) return showLogin();
+      S.me = me;
       start();
+      welcome();
     }
   } catch (e) {
     if (e.status === 0) showOffline();
     else card('Burrow', 'Couldn’t load: ' + e.message, el('button.btn.wide', { text: 'Try again', onclick: boot }));
   }
+}
+// GET /api/me: {kind: owner|user|share|null, name, username, items?}; older servers answer {owner}.
+function meOf(r) {
+  const kind = r && (r.kind || (r.owner ? 'owner' : null));
+  if (kind !== 'owner' && kind !== 'user') return null;
+  return { kind, name: r.name || '', username: r.username || '', space: r.space || null, items: Array.isArray(r.items) ? r.items : null };
+}
+// After signing up from a link the page reloads into the new account: say hello once.
+function welcome() {
+  let w = null;
+  try { w = sessionStorage.getItem('burrow:welcome'); sessionStorage.removeItem('burrow:welcome'); } catch {}
+  if (w && S.user) toast(`Welcome, ${S.me.name || S.me.username}. My notes is your own space.`);
 }
 // The app opened (from the worker's cached shell, say) but the server can't be reached.
 // Coming back online retries on its own.
@@ -358,7 +389,19 @@ function setPerms() {
       S.canEdit = S.items.some(i => i.perm === 'edit');
       S.canManage = S.items.some(i => i.perm === 'edit' && i.is_dir);
     }
-  } else Object.assign(S, { canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false, person: false, items: [] });
+  } else if (S.me && S.me.kind === 'user') {
+    // a user: like a person link signed in with a password. "My notes" (edit, manage) first, then what's shared.
+    const items = userItems(S.me);
+    Object.assign(S, { user: true, person: true, canShare: false, fileShare: false, rootFile: false, items, canEdit: true, canManage: true,
+      home: (items.find(i => i.own) || items[0]).label });
+  } else Object.assign(S, { canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false, person: false, items: [], user: false, home: '' });
+}
+// A user's roots. Without `items` from /api/me, "My notes" is theirs and anything else in the tree is
+// treated as view-only (loadTree adds those) until the server says otherwise.
+function userItems(me) {
+  const it = (me.items || []).filter(i => i && i.label);
+  if (!it.some(i => i.own)) it.unshift({ label: 'My notes', is_dir: true, perm: 'edit', own: true });
+  return it;
 }
 // ---------- share items (pure; tested in isolation by tests/people.test.mjs) ----------
 // A person share: one link, many items, each with its own permission. A visitor's tree has the
@@ -389,6 +432,32 @@ function grantFor(s, path) {
   return best;
 }
 // ---------- end share items ----------
+// ---------- accounts (pure; tested in isolation by tests/users.test.mjs) ----------
+// Usernames: 2–32 of a–z, 0–9, dot, dash and underscore, lowercase; a few are reserved.
+const RESERVED_NAMES = ['owner', 'admin', 'burrow'];
+function usernameError(u) {
+  u = String(u ?? '');
+  if (!u) return 'Pick a username.';
+  if (u.length < 2) return 'A username needs at least 2 characters.';
+  if (u.length > 32) return 'A username can have up to 32 characters.';
+  if (/[A-Z]/.test(u)) return 'Use lowercase letters.';
+  if (!/^[a-z0-9._-]+$/.test(u)) return 'Use only letters, numbers, dots, dashes and underscores.';
+  if (RESERVED_NAMES.includes(u)) return `“${u}” is reserved. Pick another username.`;
+  return null;
+}
+// Lowercase and drop what a username can't hold (as it's typed: spaces, accents, symbols).
+const usernameClean = v => String(v ?? '').toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32);
+// A suggestion from a display name: "Maja Novak" → "maja.novak".
+const usernameFrom = name => String(name ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+  .replace(/\s+/g, '.').replace(/[^a-z0-9._-]/g, '').replace(/\.{2,}/g, '.').replace(/^[._-]+|[._-]+$/g, '').slice(0, 32);
+function passwordError(pw, again) {
+  if (!pw || pw.length < 8) return 'A password needs at least 8 characters.';
+  if (again != null && pw !== again) return 'The two passwords don’t match.';
+  return null;
+}
+// What the account button and avatar call someone.
+const displayName = me => (me && (me.name || (me.username ? '@' + me.username : ''))) || 'Your account';
+// ---------- end accounts ----------
 const itemOf = p => (S.person ? itemIn(S.items, p) : null);
 const itemEdit = itemEditable;
 // edit the text of the note (or .base) at p
@@ -398,6 +467,8 @@ const alterAt = p => (S.person ? itemAlter(S.items, p) : S.canManage);
 // version history for p: the owner and edit folder items (like edit folder shares)
 const histAt = p => (S.person ? itemManage(S.items, p) : S.canManage);
 const pageItem = p => S.person && itemPage(S.items, p);
+// the owner's own app (not a share link, not a user account)
+const owner = () => !S.token && !S.user;
 const shareTitle = () => (S.info && S.info.kind === 'person' ? 'Shared with you' : S.info.name);
 
 // ---------- shell ----------
@@ -421,10 +492,11 @@ function buildShell() {
   U.empty = el('div.empty', { hidden: true });
   U.viewer = el('article.viewer', { hidden: true });
   U.trash = el('div.trash-host', { hidden: true });
+  U.settings = el('div.settings-host', { hidden: true });
   // Version history: the owner and edit folder shares (read and page shares get 403).
   U.histBtn = S.canManage ? iconBtn('clock', 'Version history', toggleHistory, '.hist-btn') : null;
   if (U.histBtn) { U.histBtn.hidden = true; U.histBtn.setAttribute('aria-expanded', 'false'); }
-  U.shareBtn = share ? null : el('button.btn.small', { type: 'button', text: 'Share', disabled: true, onclick: () => cur && shareDialog(cur.path, false) });
+  U.shareBtn = !owner() ? null : el('button.btn.small', { type: 'button', text: 'Share', disabled: true, onclick: () => cur && shareDialog(cur.path, false) });
   // Print and export (and Download for an attachment), for share visitors too
   U.pageBtn = iconBtn('more', 'Page options', e => pageMenu(e.currentTarget), '.page-btn');
   U.pageBtn.hidden = true;
@@ -435,16 +507,19 @@ function buildShell() {
   const side = el('aside.side', {},
     el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), U.rootBtn),
     el('div.search-wrap', {}, U.search),
-    manageIn('') && el('div.side-actions', {},
-      el('button.side-btn', { type: 'button', onclick: () => createNote('') }, el('span', { html: I.plus }), 'New page'),
-      el('button.side-btn', { type: 'button', onclick: () => createFolder('') }, el('span', { html: I.newFolder }), 'New folder'),
-      el('button.side-btn', { type: 'button', title: 'Upload files (or drop them on a folder)', onclick: () => pickUpload('') }, el('span', { html: I.upload }), 'Upload')),
-    el('div.side-scroll', {}, S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
+    // a user's New page / folder / Upload go into My notes (S.home); the owner's into the top level ('')
+    manageIn(S.home) && el('div.side-actions', {},
+      el('button.side-btn', { type: 'button', onclick: () => createNote(S.home) }, el('span', { html: I.plus }), 'New page'),
+      el('button.side-btn', { type: 'button', onclick: () => createFolder(S.home) }, el('span', { html: I.newFolder }), 'New folder'),
+      el('button.side-btn', { type: 'button', title: 'Upload files (or drop them on a folder)', onclick: () => pickUpload(S.home) }, el('span', { html: I.upload }), 'Upload')),
+    el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
-      el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.link }), 'Shared links'),
-      U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
-        U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' })),
-      el('button.side-btn', { type: 'button', onclick: logout }, 'Log out')));
+      !S.user && el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.link }), 'Shared links'),
+      !S.user && (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
+        U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' }))),
+      U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
+    share && S.person && joinFoot());
+  if (U.acctBtn) setAcct();
 
   U.helpBtn = iconBtn('help', 'Keyboard shortcuts', e => helpPop(e.currentTarget), '.help');
   U.helpBtn.textContent = '?';
@@ -452,10 +527,10 @@ function buildShell() {
     !S.fileShare && iconBtn('menu', 'Toggle sidebar', () => U.shell.classList.toggle('side-open'), '.menu-btn'),
     U.crumbs, el('span.grow'), U.status, U.histBtn, U.shareBtn, U.pageBtn, U.helpBtn);
 
-  U.shareBar = share && el('div.sharebar');
+  U.shareBar = (share || S.user) && el('div.sharebar');
   setShareBar(null);
 
-  U.main = el('main.main', {}, top, U.shareBar, U.banner, el('div.scroll', {}, U.page, U.viewer, U.trash, U.empty));
+  U.main = el('main.main', {}, top, U.shareBar, U.banner, el('div.scroll', {}, U.page, U.viewer, U.trash, U.settings, U.empty));
   U.shell = el('div.shell' + (S.fileShare ? '.no-side' : '') + (S.canEdit ? '' : '.readonly'), {},
     !S.fileShare && side, el('div.scrim', { onclick: closeSide }), U.main);
   U.scroll = U.main.querySelector('.scroll');
@@ -470,6 +545,8 @@ function buildShell() {
 // "Shared · Can edit": a person share says it for the open page's item. Never the name the owner gave them.
 function setShareBar(path) {
   if (!U.shareBar) return;
+  // a user's own notes aren't shared with them: no bar there (nor on Settings or with nothing open)
+  if (S.user) { U.shareBar.hidden = !path || inside(path, S.home); if (U.shareBar.hidden) return; }
   const ed = S.person ? (path ? editAt(path) : null) : S.canEdit;
   fill(U.shareBar, el('span', { html: ed ? I.link : I.lock }), el('span', { text: 'Shared' }),
     ed != null && el('span', { text: ' · ' }), ed != null && el('strong', { text: ed ? 'Can edit' : 'View only' }));
@@ -477,6 +554,13 @@ function setShareBar(path) {
 // A person share's items can change while it's open (the owner adds, removes or retunes them).
 async function refreshInfo() {
   if (!S.person) return;
+  if (S.user) {
+    let m; try { m = meOf(await api('GET', '/api/me')); } catch { return; }
+    if (!S.started || !m || m.kind !== 'user' || JSON.stringify(m) === JSON.stringify(S.me)) return;
+    S.me = m; setPerms(); renderTree(); setAcct();
+    if (cur) applyPerms(cur.path);
+    return;
+  }
   let i; try { i = await shareInfo(); } catch { return; }
   if (!S.started || i.kind !== 'person' || JSON.stringify(i.items) === JSON.stringify(S.info.items)) return;
   S.info = i; setPerms(); renderTree();
@@ -505,10 +589,12 @@ async function start() {
   U.page.hidden = true; U.empty.hidden = true;
   try { await loadTree(); } catch (e) { toastErr(e); }
   const pend = S.pending; S.pending = null;
-  const wantTrash = trashRoute(), hash = wantTrash ? null : parseHash();
+  const wantSet = settingsRoute(), wantTrash = owner() ? trashRoute() : null, hash = wantTrash || wantSet ? null : parseHash();
   const first = hash || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
-  const target = first && (S.nodes.has(first) || first === hash || (pend && first === pend.path)) ? first : firstFile(S.tree);
-  if (wantTrash && !S.token) await openTrash(wantTrash);
+  // a user starts in My notes (its empty state when there's nothing yet), not on someone's shared page
+  const target = first && (S.nodes.has(first) || first === hash || (pend && first === pend.path)) ? first : firstFile(S.user ? (S.nodes.get(S.home) || {}).children || [] : S.tree);
+  if (wantSet) await openSettings(wantSet.tab, true);
+  else if (wantTrash) await openTrash(wantTrash);
   else {
     if (target) await openPath(target, { replace: true });
     if (!cur) showEmpty();
@@ -542,6 +628,11 @@ function showEmpty() {
   U.crumbs.replaceChildren(); setStatus('');
   const has = S.tree.length > 0;
   setShareBar(null);
+  const home = S.user && S.nodes.get(S.home);
+  if (S.user && !(home && home.children && home.children.length)) return fill(U.empty,
+    el('h2', { text: 'Start your first page' }),
+    el('p', { text: 'My notes is your own space: only you and the owner of this Burrow can see it. Pages shared with you are in the sidebar too.' }),
+    el('button.btn.primary', { type: 'button', text: 'New page', onclick: () => createNote(S.home) }));
   if (S.person && !has) fill(U.empty, el('h2', { text: 'Nothing is shared with you right now' }),
     el('p', { text: 'Pages and folders shared with you show up here. This link stays the same, so you can keep it.' }));
   else fill(U.empty,
@@ -560,6 +651,7 @@ async function loadTree() {
   const walk = ns => ns.forEach(n => { S.nodes.set(n.path, n); if (n.children) walk(n.children); });
   walk(S.tree);
   S.paths = null;
+  if (S.user) for (const n of S.tree) if (!S.items.some(i => i.label === n.path)) S.items.push({ label: n.path, is_dir: !!n.dir, perm: 'read' });
   renderTree();
 }
 
@@ -589,8 +681,15 @@ function renderTree() {
       else { const e = el('div.row.hint', { text: 'Empty folder' }); e.style.setProperty('--depth', depth + 1); out.push(e); }
     }
   });
-  walk(S.tree, 0);
-  if (!S.tree.length) out.push(el('p.tree-empty', { text: S.person ? 'Nothing is shared with you right now.' : S.canManage ? 'No pages yet.' : 'No pages shared.' }));
+  if (S.user) {
+    // My notes is a section (its pages at the top level), then the shared items as on a person link
+    const home = S.tree.find(n => n.path === S.home), rest = S.tree.filter(n => n !== home);
+    out.push(el('h2.side-head', { text: 'My notes' }));
+    if (home && home.children && home.children.length) walk(home.children, 0);
+    else out.push(el('p.tree-empty', { text: 'No pages yet.' }));
+    if (rest.length) { out.push(el('h2.side-head.side-head-2', { text: 'Shared with you' })); walk(rest, 0); }
+  } else walk(S.tree, 0);
+  if (!S.tree.length && !S.user) out.push(el('p.tree-empty', { text: S.person ? 'Nothing is shared with you right now.' : S.canManage ? 'No pages yet.' : 'No pages shared.' }));
   U.tree.replaceChildren(...out);
   markActive();
 }
@@ -660,7 +759,7 @@ function bindTree() {
   if (!S.canManage) return;
   const destFor = e => {
     const row = e.target.closest('.row[data-path]');
-    if (!row) return '';
+    if (!row) return S.home;
     const n = S.nodes.get(row.dataset.path);
     return n && n.dir ? n.path : parentOf(row.dataset.path);
   };
@@ -670,7 +769,7 @@ function bindTree() {
     t.querySelectorAll('.drop').forEach(x => x.classList.remove('drop'));
     t.classList.remove('drop-root');
     if (dest == null) return;
-    if (dest === '') t.classList.add('drop-root'); else { const r = rowFor(dest); if (r) r.classList.add('drop'); }
+    if (dest === S.home) t.classList.add('drop-root'); else { const r = rowFor(dest); if (r) r.classList.add('drop'); }
   };
   t.addEventListener('dragstart', e => {
     const row = e.target.closest('.row[data-path]'); if (!row || S.renaming) return e.preventDefault();
@@ -777,7 +876,7 @@ async function move(from, to) {
 
 async function del(n) {
   const what = label(n.path, n.dir);
-  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + (S.token ? 'The owner can restore it from their trash.' : 'You can restore it from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
+  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + (!owner() ? 'The owner can restore it from their trash.' : 'You can restore it from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
   const affected = cur && inside(cur.path, n.path);
   if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
   try { await api('POST', '/api/delete', { path: n.path }); }
@@ -1067,7 +1166,7 @@ function pageMenu(anchor) {
 }
 function rootItems() {
   const items = [];
-  if (manageIn('')) items.push(['New page', () => createNote('')], ['New folder', () => createFolder('')], ['Upload files…', () => pickUpload('')], null);
+  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['Upload files…', () => pickUpload(S.home)], null);
   if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
   if (S.canShare) items.push(['Share all notes…', () => shareDialog('', true)]);
   return tidyItems(items);
@@ -1184,7 +1283,18 @@ const linkField = s => {
   const copy = el('button.btn.small', { type: 'button', text: 'Copy', onclick: () => copyLink(inp, copy) });
   return { inp, copy };
 };
-const avatar = name => el('span.avatar', { 'aria-hidden': 'true', text: ([...String(name || '?').trim()][0] || '?').toUpperCase() });
+const avatar = name => (String(name || '').trim()
+  ? el('span.avatar', { 'aria-hidden': 'true', text: [...String(name).trim()][0].toUpperCase() })
+  : el('span.avatar.anon', { 'aria-hidden': 'true', html: I.user }));
+// A labelled form field: the label above, an optional hint below (tied to the input for screen readers).
+let fldSeq = 0;
+// `wrap` (optional) holds the input with something beside it (a Generate button, say).
+function field(text, input, hint, wrap) {
+  const id = 'fld' + (++fldSeq);
+  input.id = input.id || id;
+  if (hint) input.setAttribute('aria-describedby', id + '-h');
+  return el('div.fld', {}, el('label.fld-l', { for: input.id, text }), wrap || input, hint && el('span.fld-h', { id: id + '-h', text: hint }));
+}
 
 function revokeBtn(s, refresh) {
   return el('button.btn.small.ghost.danger', {
@@ -2149,7 +2259,7 @@ const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce('/
 // GET /api/trash is {retention_days, items}; older servers answered with the bare list.
 const trashItems = r => (Array.isArray(r) ? r : (r && Array.isArray(r.items) ? r.items : []));
 async function trashCount(list) {
-  if (S.token || !U.trashCount) return;
+  if (!owner() || !U.trashCount) return;
   let n;
   try { n = trashItems(list || await api('GET', '/api/trash')).length; } catch { return; }
   if (!U.trashCount) return;
@@ -2158,7 +2268,7 @@ async function trashCount(list) {
   U.trashBtn.setAttribute('aria-label', n ? `Trash, ${n} item${n === 1 ? '' : 's'}` : 'Trash');
 }
 async function openTrash(route) {
-  if (!S.started || S.token) return;
+  if (!S.started || !owner()) return;
   const seq = ++openSeq;
   await flush();
   if (seq !== openSeq) return;
@@ -2184,6 +2294,7 @@ async function openTrash(route) {
   m.open(TRASH_CTX, U.trash, route);
 }
 function leaveTrash() {
+  leaveSettings();
   if (!S.inTrash) return;
   S.inTrash = false;
   if (U.shareBtn) U.shareBtn.hidden = false;
@@ -2219,12 +2330,145 @@ const TRASH_CTX = {
   open: (path, isDir) => (isDir ? revealFolder(path) : setHash(path)),
 };
 
+// ---------- settings (settings.js + .css, loaded on first open) ----------
+// Routes: #/.settings (Profile), #/.settings/users (the owner), #/.settings/about. A leading dot never
+// starts a note path, so they can't clash.
+const SETTINGS = '.settings';
+function settingsRoute() {
+  const h = location.hash;
+  if (!h.startsWith('#/' + SETTINGS)) return null;
+  const rest = h.slice(2 + SETTINGS.length);
+  if (rest && rest[0] !== '/') return null;
+  return { tab: rest.slice(1).split('/')[0] || 'profile' };
+}
+let setP = null, setM = null;
+const settingsMod = () => (setP ??= Promise.all([import('./settings.js'), cssOnce('/assets/settings.css')]).then(([m]) => (setM = m), e => { setP = null; throw e; }));
+async function openSettings(tab, fromRoute) {
+  if (!S.started || S.token) return;
+  if (S.inSettings && setM) { setM.show(tab || 'profile', !fromRoute); closeSide(); return; }
+  const seq = ++openSeq;
+  await flush();
+  if (seq !== openSeq) return;
+  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
+  let m;
+  try { m = await settingsMod(); }
+  catch (e) { toastErr(e, 'Couldn’t open Settings.'); if (cur) setHash(cur.path, true); return; }
+  if (seq !== openSeq || !S.started) return;
+  clearTimeout(saveTimer);
+  leaveTrash();
+  cur = null;
+  histCall('close'); hideBanner(); setStatus('');
+  U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
+  if (U.shareBtn) U.shareBtn.hidden = true;
+  if (U.histBtn) U.histBtn.hidden = true;
+  if (U.pageBtn) U.pageBtn.hidden = true;
+  setShareBar(null);
+  fill(U.crumbs, el('span.crumb.last', { text: 'Settings' }));
+  document.title = 'Settings · Burrow';
+  S.inSettings = true; U.settings.hidden = false;
+  U.acctBtn.classList.add('active'); U.acctBtn.setAttribute('aria-current', 'page');
+  markActive(); closeSide();
+  U.scroll.scrollTop = 0;
+  m.open(SET_CTX, U.settings, tab || 'profile', !fromRoute);
+}
+function leaveSettings() {
+  if (!S.inSettings) return;
+  S.inSettings = false;
+  if (U.shareBtn) U.shareBtn.hidden = false;
+  if (setM) setM.close();
+  if (U.settings) { U.settings.hidden = true; U.settings.replaceChildren(); }
+  if (U.acctBtn) { U.acctBtn.classList.remove('active'); U.acctBtn.removeAttribute('aria-current'); }
+}
+// The sidebar's account button: avatar, name, and the way to Settings.
+function setAcct() {
+  if (!U.acctBtn) return;
+  const n = displayName(S.me);
+  fill(U.acctBtn, avatar(S.me && (S.me.name || S.me.username)), el('span.acct-name', { text: n }), el('span.acct-ico', { html: I.sliders }));
+  U.acctBtn.setAttribute('aria-label', n + ' · Settings');
+}
+const SET_CTX = {
+  el, I, api, toast, toastErr, askConfirm, modal, dropdown, menu: openMenu, avatar, field, copyText, fmtSize,
+  usernameError, usernameClean, usernameFrom, passwordError, displayName,
+  me: () => S.me, isOwner: owner,
+  // the profile changed: the sidebar follows
+  updated(me) { S.me = { ...S.me, ...me }; setAcct(); },
+  logout,
+  scroller: () => U.scroll,
+  hashFor: tab => '#/' + SETTINGS + (tab && tab !== 'profile' ? '/' + tab : ''),
+  // a user's My notes folder in the owner's tree
+  async openFolder(path) {
+    try { await loadTree(); } catch {}
+    if (!S.nodes.has(path)) return toast('That folder isn’t there anymore. It’s created again when they next save a page.', 'err');
+    revealFolder(path);
+  },
+};
+
+// ---------- sign-up from a person link ----------
+// A visitor on a person link (when the owner allows it) can turn the link into an account with a space of their own.
+function joinFoot() {
+  if (!S.info) return null;
+  if (S.info.account) return el('div.side-foot.join', {},
+    el('p.join-text', { text: 'This link belongs to an account. Log in to see your own notes.' }),
+    el('a.btn.small.join-btn', { href: '/' }, 'Log in to your space'));
+  if (!S.info.signup) return null;
+  return el('div.side-foot.join', {},
+    el('strong.join-title', { text: 'Create your own space' }),
+    el('p.join-text', { text: 'Keep notes of your own here, next to what’s shared with you.' }),
+    el('button.btn.small.primary.join-btn', { type: 'button', text: 'Create account', onclick: signupDialog }));
+}
+function signupDialog() {
+  closeSide();
+  const name = el('input', { type: 'text', maxlength: '60', autocomplete: 'name', spellcheck: 'false' });
+  const un = el('input', { type: 'text', maxlength: '32', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false' });
+  const pw = el('input', { type: 'password', autocomplete: 'new-password' });
+  const pw2 = el('input', { type: 'password', autocomplete: 'new-password' });
+  // the username follows the name until it's typed in
+  let own = false;
+  name.addEventListener('input', () => { if (!own) un.value = usernameFrom(name.value); });
+  un.addEventListener('input', () => { own = !!un.value; const c = usernameClean(un.value); if (c !== un.value) un.value = c; });
+  const err = el('p.err.fld-err', { role: 'alert' });
+  const ok = el('button.btn.primary', { type: 'submit', text: 'Create account' });
+  const bad = (msg, inp) => { err.textContent = msg; inp.focus(); if (inp.select) inp.select(); };
+  const f = el('form.fields', {
+    onsubmit: async e => {
+      e.preventDefault();
+      const u = un.value.trim(), uErr = usernameError(u), pErr = passwordError(pw.value, pw2.value);
+      if (uErr) return bad(uErr, un);
+      if (pErr) return bad(pErr, pw.value.length < 8 ? pw : pw2);
+      ok.disabled = true; err.textContent = '';
+      try {
+        await api('POST', '/api/signup', { username: u, password: pw.value, ...(name.value.trim() ? { name: name.value.trim() } : {}) });
+      } catch (x) {
+        ok.disabled = false;
+        if (x.status === 409 && /taken|exists|in use/i.test(x.message)) return bad('That username is taken. Pick another one.', un);
+        if (x.status === 409) return bad('This link already belongs to an account. Log in instead.', un);
+        if (x.status === 403) return bad('Accounts can’t be created from this link right now.', un);
+        if (x.status === 429) return bad('Too many tries. Wait a minute, then try again.', un);
+        return bad(x.message, un);
+      }
+      try { sessionStorage.setItem('burrow:welcome', '1'); } catch {}
+      toast('Account created. Opening your space…');
+      setTimeout(() => location.assign('/'), 600);
+    },
+  },
+  field('Your name', name, 'Optional. Shown next to your edits.'),
+  field('Username', un, 'You log in with it: lowercase letters, numbers, dots, dashes or underscores.'),
+  field('Password', pw, 'At least 8 characters.'),
+  field('Repeat password', pw2),
+  err,
+  el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), ok));
+  const d = modal('Create your own space',
+    el('p.confirm-text.dlg-lead', { text: 'You get My notes for pages of your own (the owner of this Burrow can see them too). Everything shared with you stays in the sidebar, and this link keeps working.' }), f);
+  d.classList.add('dlg-form');
+  setTimeout(() => name.focus());
+}
+
 // ---------- quick switcher and search (switcher.js / search.js + .css, preloaded on idle) ----------
 let swP = null, swM = null, sxP = null, sxM = null;
 const switcherMod = () => (swP ??= Promise.all([import('./switcher.js'), cssOnce('/assets/switcher.css')]).then(([m]) => (swM = m), e => { swP = null; throw e; }));
 const searchMod = () => (sxP ??= Promise.all([import('./search.js'), cssOnce('/assets/search.css')]).then(([m]) => (sxM = m), e => { sxP = null; throw e; }));
 function addRecent(path) { lsSet('recent', [path, ...lsGet('recent', []).filter(p => p !== path)].slice(0, 20)); }
-const curDir = () => (cur ? parentOf(cur.path) : '');
+const curDir = () => (cur ? parentOf(cur.path) : S.home);
 // Open a note, then (for a search hit) scroll to the matching block and flash it.
 async function openAt(path, at) {
   if (!cur || cur.path !== path) await openPath(path);
@@ -2282,8 +2526,11 @@ window.addEventListener('hashchange', () => {
   const p = parseHash();
   if (!S.started) return;
   const tr = trashRoute();
-  if (tr) { if (!S.token) S.inTrash && trashM ? trashM.show(tr) : openTrash(tr); return; }
+  const sr = settingsRoute();
+  if (sr) { if (!S.token) S.inSettings && setM ? setM.show(sr.tab) : openSettings(sr.tab, true); return; }
+  if (tr) { if (owner()) S.inTrash && trashM ? trashM.show(tr) : openTrash(tr); return; }
   if (p && (!cur || p !== cur.path)) openPath(p, { replace: true });
+  else if (!p && (S.inSettings || S.inTrash)) showEmpty();
 });
 // ---------- offline ----------
 // A quiet pill above the toasts while the network or the server is gone; saves keep retrying

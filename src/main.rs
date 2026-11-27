@@ -15,6 +15,8 @@ mod props;
 mod search;
 mod shares;
 mod trash;
+mod users;
+mod users_api;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -42,7 +44,19 @@ pub struct AppState {
     pub root: PathBuf,
     pub trash: PathBuf,
     pub shares_file: PathBuf,
-    pub pw_digest: [u8; 32],
+    /// SHA-256 of the owner password (changeable from Settings).
+    pub pw_digest: Mutex<[u8; 32]>,
+    /// The owner password comes from `BURROW_PASSWORD` (then it can't be changed here).
+    pub pw_env: bool,
+    /// `.burrow/password`.
+    pub password_file: PathBuf,
+    /// `.burrow/users.json` and its contents.
+    pub users_file: PathBuf,
+    pub users: Mutex<users::Users>,
+    /// Login, sign-up and current-password attempts per client IP.
+    pub limiter: users::Limiter,
+    /// `BURROW_TRUST_PROXY`: take the client IP from X-Forwarded-For / X-Real-IP.
+    pub trust_proxy: bool,
     pub secure: bool,
     pub sessions: Mutex<HashMap<String, Session>>,
     pub shares: Mutex<Vec<Share>>,
@@ -93,15 +107,16 @@ fn fail(msg: impl std::fmt::Display) -> ! {
     process::exit(1)
 }
 
-fn load_password(state_dir: &Path) -> String {
+/// The owner password, and whether it comes from `BURROW_PASSWORD`.
+fn load_password(state_dir: &Path) -> (String, bool) {
     if let Ok(p) = env::var("BURROW_PASSWORD") {
         if !p.is_empty() {
-            return p;
+            return (p, true);
         }
     }
     let file = state_dir.join("password");
     match fs::read_to_string(&file) {
-        Ok(p) if !p.trim().is_empty() => return p.trim().to_string(),
+        Ok(p) if !p.trim().is_empty() => return (p.trim().to_string(), false),
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => fail(format!("reading {}: {e}", file.display())),
@@ -120,7 +135,7 @@ fn load_password(state_dir: &Path) -> String {
     }
     println!("burrow: generated owner password: {pw}");
     println!("burrow: (saved to {}; set BURROW_PASSWORD to override)", file.display());
-    pw
+    (pw, false)
 }
 
 fn build_state() -> AppState {
@@ -130,7 +145,9 @@ fn build_state() -> AppState {
     let state_dir = root.join(".burrow");
     let trash = state_dir.join("trash");
     fs::create_dir_all(&trash).unwrap_or_else(|e| fail(format!("creating {}: {e}", trash.display())));
-    let password = load_password(&state_dir);
+    let (password, pw_env) = load_password(&state_dir);
+    let users_file = state_dir.join("users.json");
+    let users = users::load(&users_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", users_file.display())));
     let shares_file = state_dir.join("shares.json");
     let shares = shares::load(&shares_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", shares_file.display())));
     let secure = env::var("BURROW_SECURE_COOKIES").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes"));
@@ -138,7 +155,13 @@ fn build_state() -> AppState {
         root,
         trash,
         shares_file,
-        pw_digest: auth::digest(&password),
+        pw_digest: Mutex::new(auth::digest(&password)),
+        pw_env,
+        password_file: state_dir.join("password"),
+        users_file,
+        users: Mutex::new(users),
+        limiter: users::Limiter::new(10, 60),
+        trust_proxy: env::var("BURROW_TRUST_PROXY").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes")),
         secure,
         sessions: Mutex::new(HashMap::new()),
         shares: Mutex::new(shares),
@@ -160,7 +183,13 @@ pub fn test_state(root: &Path) -> AppState {
         root: root.to_path_buf(),
         trash,
         shares_file: state_dir.join("shares.json"),
-        pw_digest: auth::digest("pw"),
+        pw_digest: Mutex::new(auth::digest("pw")),
+        pw_env: false,
+        password_file: state_dir.join("password"),
+        users_file: state_dir.join("users.json"),
+        users: Mutex::new(users::Users::default()),
+        limiter: users::Limiter::new(1000, 60),
+        trust_proxy: false,
         secure: false,
         sessions: Mutex::new(HashMap::new()),
         shares: Mutex::new(Vec::new()),
@@ -205,9 +234,14 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/sw.js", get(assets::service_worker))
         .route("/apple-touch-icon.png", get(assets::apple_touch_icon))
         .route("/healthz", get(|| async { "ok" }))
-        .route("/api/login", post(api::login))
-        .route("/api/logout", post(api::logout))
-        .route("/api/me", get(api::me))
+        .route("/api/login", post(users_api::login))
+        .route("/api/logout", post(users_api::logout))
+        .route("/api/me", get(users_api::me).post(users_api::update_me))
+        .route("/api/signup", post(users_api::signup))
+        .route("/api/users", get(users_api::list).post(users_api::create))
+        .route("/api/users/update", post(users_api::update))
+        .route("/api/users/delete", post(users_api::delete))
+        .route("/api/settings", get(users_api::get_settings).post(users_api::set_settings))
         .route("/api/shares", get(api::list_shares).post(api::create_share))
         .route("/api/shares/delete", post(api::delete_share))
         .route("/api/shares/items", post(api::share_items))
@@ -326,7 +360,7 @@ fn main() {
         let addr = addr_from_env();
         let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| fail(format!("binding {addr}: {e}")));
         println!("burrow: serving {} on http://{addr}", state.root.display());
-        if let Err(e) = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal()).await {
+        if let Err(e) = axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown_signal()).await {
             fail(format!("server: {e}"));
         }
     });
@@ -395,3 +429,7 @@ mod tests {
 #[cfg(test)]
 #[path = "people_tests.rs"]
 mod people_tests;
+
+#[cfg(test)]
+#[path = "users_tests.rs"]
+mod users_tests;

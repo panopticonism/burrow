@@ -110,16 +110,22 @@ fn numbered_label(name: &str, is_dir: bool, n: usize) -> String {
 /// Top-level client names of `items` (deduplicated by path, first wins), in
 /// item order: the basename, or " (2)", " (3)"… on a clash.
 pub fn labeled(items: &[Item]) -> Vec<(&Item, String)> {
+    labeled_after(&[], items)
+}
+
+/// Like `labeled`, after the `taken` entries (real path, label), whose paths
+/// and labels the items then can't use.
+pub fn labeled_after<'a>(taken: &[(&str, &str)], items: &'a [Item]) -> Vec<(&'a Item, String)> {
     let mut out: Vec<(&Item, String)> = Vec::new();
     for it in items {
-        if out.iter().any(|(o, _)| o.path == it.path) {
+        if out.iter().any(|(o, _)| o.path == it.path) || taken.iter().any(|(p, _)| *p == it.path) {
             continue;
         }
         let base = path_label(&it.path);
         let mut n = 1;
         let label = loop {
             let cand = if n == 1 { base.to_string() } else { numbered_label(base, it.is_dir, n) };
-            if !out.iter().any(|(_, l)| *l == cand) {
+            if !out.iter().any(|(_, l)| *l == cand) && !taken.iter().any(|(_, l)| *l == cand) {
                 break cand;
             }
             n += 1;
@@ -187,7 +193,7 @@ pub fn save(file: &Path, shares: &[Share]) -> io::Result<()> {
     crate::notes::atomic_write(file, &json)
 }
 
-fn moved(path: &mut String, from: &str, to: &str) -> bool {
+pub(crate) fn moved(path: &mut String, from: &str, to: &str) -> bool {
     if from.is_empty() || !is_at_or_under(path, from) {
         return false;
     }
@@ -244,6 +250,8 @@ pub struct Root {
     pub file: bool,
     /// Effective edit permission (never for plain files).
     pub edit: bool,
+    /// A user's own space ("My notes").
+    pub own: bool,
 }
 
 impl Root {
@@ -278,13 +286,15 @@ pub struct Scope {
     pub person: Option<String>,
     /// Display name for history (`Writer::name`): the person, or a legacy link's item name.
     pub label: String,
-    /// Share token (None for the owner), echoed into generated file URLs.
+    /// Share token (None for the owner and users), echoed into generated file URLs.
     pub token: Option<String>,
+    /// Signed-in user: their id. The scope is then virtual like a person share's.
+    pub user: Option<String>,
 }
 
 impl Scope {
     pub fn owner() -> Self {
-        Self { roots: vec![Root { real: String::new(), label: String::new(), file: false, edit: true }], person: None, label: String::new(), token: None }
+        Self { roots: vec![Root { real: String::new(), label: String::new(), file: false, edit: true, own: false }], person: None, label: String::new(), token: None, user: None }
     }
 
     pub fn for_share(s: &Share) -> Self {
@@ -293,17 +303,36 @@ impl Scope {
             label,
             file: !is_dir,
             edit: item_perm(path, is_dir, perm) == Perm::Edit,
+            own: false,
         };
         let roots = if s.is_person() {
             labeled(&s.items).into_iter().map(|(i, l)| root(&i.path, i.is_dir, i.perm, l)).collect()
         } else {
             vec![root(&s.path, s.is_dir, s.perm, String::new())]
         };
-        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()) }
+        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None }
     }
 
+    /// A signed-in user: "My notes" (their space, edit and manage) first, then
+    /// the items of their linked person shares, in share order, labels
+    /// deduplicated as in a person share ("My notes" is never reused).
+    pub fn for_user(id: &str, name: &str, space: &str, linked: &[Share]) -> Self {
+        let items: Vec<Item> = linked.iter().filter(|s| s.is_person()).flat_map(|s| s.items.iter().cloned()).collect();
+        let mut roots = vec![Root { real: space.to_string(), label: crate::users::MY_NOTES.to_string(), file: false, edit: true, own: true }];
+        for (i, label) in labeled_after(&[(space, crate::users::MY_NOTES)], &items) {
+            roots.push(Root { real: i.path.clone(), label, file: !i.is_dir, edit: item_perm(&i.path, i.is_dir, i.perm) == Perm::Edit, own: false });
+        }
+        Self { roots, person: Some(name.to_string()), label: name.to_string(), token: None, user: Some(id.to_string()) }
+    }
+
+    /// The owner: neither a share nor a user.
     pub fn is_owner(&self) -> bool {
-        self.token.is_none()
+        self.token.is_none() && self.user.is_none()
+    }
+
+    /// A user's own space root.
+    pub fn own_root(&self) -> Option<&Root> {
+        self.roots.iter().find(|r| r.own)
     }
 
     /// Person share: the client root is virtual.
@@ -786,6 +815,33 @@ mod tests {
         assert_eq!(p.label(), "Maja");
         assert_eq!(share("", true, Perm::Read).label(), "Notes");
         assert_eq!(item_perm("a.png", false, Perm::Edit), Perm::Read);
+    }
+
+    #[test]
+    fn user_scope() {
+        let a = person(&[("Work", true, Perm::Edit), ("People/maja", true, Perm::Read), ("Home/My notes", true, Perm::Read)]);
+        let mut b = person(&[("Work", true, Perm::Read), ("Other/Work", true, Perm::Read), ("att/x.png", false, Perm::Edit)]);
+        b.token = "second".into();
+        let sc = Scope::for_user("u_1", "Maja", "People/maja", &[a, b, share("Legacy", true, Perm::Edit)]);
+        let l: Vec<_> = sc.roots.iter().map(|r| (r.label.as_str(), r.edit, r.own)).collect();
+        // The space is never shared twice; "My notes" is never reused; first item wins; legacy links add nothing.
+        assert_eq!(l, [("My notes", true, true), ("Work", true, false), ("My notes (2)", false, false), ("Work (2)", false, false), ("x.png", false, false)]);
+        assert!(sc.is_virtual() && !sc.is_owner() && sc.token.is_none() && sc.legacy().is_none());
+        assert_eq!(sc.to_real("My notes/a.md").unwrap(), "People/maja/a.md");
+        assert_eq!(sc.to_real("My notes").unwrap(), "People/maja");
+        assert_eq!(sc.to_client("People/maja/x/y.md").as_deref(), Some("My notes/x/y.md"));
+        for bad in ["", "People/maja/a.md", "My notes/../x.md", "my notes/a.md", "maja/a.md", "../People/ola/a.md", "My notes/.burrow/x"] {
+            assert!(sc.to_real(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(sc.to_client("People/ola/a.md"), None);
+        assert_eq!(sc.to_client("People/maja2/a.md"), None);
+        assert!(sc.can_manage_at("People/maja/a.md") && sc.can_manage_at("People/maja/sub/b.md") && sc.can_edit_at("People/maja/a.md"));
+        assert!(!sc.can_manage_at("People/maja") && !sc.can_manage_at("People") && !sc.can_manage_at("Work"));
+        assert!(sc.history_at("People/maja/a.md") && !sc.history_at("Other/Work/a.md"));
+        assert!(sc.at_virtual_root("My notes") && sc.at_virtual_root("new.md"));
+        assert_eq!(sc.own_root().unwrap().real, "People/maja");
+        assert!(!sc.same_root("People/maja/a.md", "Work/a.md"));
+        assert!(Scope::owner().own_root().is_none());
     }
 
     #[test]

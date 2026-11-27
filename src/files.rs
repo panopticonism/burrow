@@ -496,7 +496,9 @@ pub async fn upload(State(st): St, headers: HeaderMap, Q(q): Q<UploadQuery>, bod
 
     let st2 = st.clone();
     let dr = dir_real.clone();
+    let sc = scope.clone();
     let dir_abs = blocking(move || {
+        st2.ensure_space(&sc, &dr)?;
         let abs = resolve(&st2.root, &dr)?;
         if !abs.is_dir() {
             return Err(ApiError::not_found("folder not found"));
@@ -608,7 +610,11 @@ pub async fn put_text(State(st): St, headers: HeaderMap, J(b): J<PutText>) -> Ap
         return Err(ApiError::forbidden("read only"));
     }
     let w = crate::history::Writer::from_scope(&scope);
-    let v = blocking(move || write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)).await?;
+    let v = blocking(move || {
+        st.ensure_space(&scope, &real)?;
+        write_versioned(&st, &real, &b.content, b.version.as_deref(), &w)
+    })
+    .await?;
     Ok(Json(json!({ "version": v })))
 }
 

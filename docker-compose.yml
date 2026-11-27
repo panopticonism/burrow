@@ -16,6 +16,7 @@ services:
       BURROW_HISTORY_DAYS: ${BURROW_HISTORY_DAYS:-365}
       BURROW_TRASH_DAYS: ${BURROW_TRASH_DAYS:-0}
       BURROW_MAX_UPLOAD_MB: ${BURROW_MAX_UPLOAD_MB:-25}
+      BURROW_TRUST_PROXY: ${BURROW_TRUST_PROXY:-0}
     volumes:
       # Your notes as plain markdown files. Create the folder first
       # (`mkdir notes`) so it's owned by you, not root.

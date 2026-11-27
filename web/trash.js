@@ -23,6 +23,8 @@ const noMd = n => n.replace(/\.md$/i, '')
 export const display = it => (!it.is_dir && isNote(it.name) ? noMd(it.name) : it.name)
 const itemsText = n => n + (n === 1 ? ' item' : ' items')
 const UNKNOWN = 'Original location unknown'
+// Who deleted it, when not the owner: a user by name ("by Maja", from the server's label), else a shared link.
+export const byText = it => (!it.by || it.by === 'owner' ? null : /^by /.test(it.label || '') ? it.label : 'by a shared link')
 const UNKNOWN_TIP = 'Deleted before Burrow recorded where items came from. It will be restored at the top level.'
 const folderOf = it => (it.legacy ? UNKNOWN : parentOf(it.path) || 'All notes')
 // Whole days left before retention erases an item (null: kept until deleted).
@@ -227,18 +229,18 @@ function icon(it) {
 
 function row(it, el, I) {
   const x = T, name = display(it), when = hm(it.deleted_at), from = folderOf(it)
-  const shared = it.by && it.by !== 'owner'
+  const by = byText(it)
   const size = x.ctx.fmtSize(it.size || 0) + (it.is_dir ? ' · ' + itemsText(it.items || 0) : '')
   const left = leftText(daysLeft(it, x.days))
   const aria = [name, it.is_dir ? 'folder' : isNote(it.name) ? 'page' : 'file', it.legacy ? 'original location unknown' : 'from ' + from,
-    'deleted ' + dayName(it.deleted_at) + ' ' + when, shared && 'by a shared link', size, left].filter(Boolean).join(', ')
+    'deleted ' + dayName(it.deleted_at) + ' ' + when, by, size, left].filter(Boolean).join(', ')
   return el('div.tr-row', { role: 'listitem', tabindex: '-1', 'data-id': it.id, 'aria-label': aria },
     el('span.tr-ico.k-' + kindOf(it), { html: icon(it) }),
     el('span.tr-main', {},
       el('span.tr-name', { text: name, title: name }),
       el('span.tr-meta', {},
         el('span.tr-from' + (it.legacy ? '.unknown' : ''), { text: from, title: it.legacy ? UNKNOWN_TIP : it.path }),
-        shared && el('span', { text: 'by a shared link' }),
+        by && el('span', { text: by }),
         left && el('span.tr-left' + (daysLeft(it, x.days) <= 3 ? '.soon' : ''), { text: left })),
       el('span.tr-mwhen', { text: when + ' · ' + size })),
     el('span.tr-when', {}, el('span.tr-time', { text: when }), el('span.tr-size', { text: size })),
@@ -394,7 +396,7 @@ async function preview(it, inner) {
   }
   const left = leftText(daysLeft(it, x.days))
   const meta = [`Deleted ${dayName(it.deleted_at).replace(/^(Today|Yesterday)$/, s => s.toLowerCase())} at ${hm(it.deleted_at)}`,
-    it.by && it.by !== 'owner' && 'by a shared link', it.legacy ? 'original location unknown' : 'from ' + folderOf(it), left].filter(Boolean).join(' · ')
+    byText(it), it.legacy ? 'original location unknown' : 'from ' + folderOf(it), left].filter(Boolean).join(' · ')
   const head = el('header.tr-phead', {}, backBtn,
     el('span.tr-pico.k-' + (inner ? 'note' : kindOf(it)), { html: inner ? I.page : icon(it) }),
     el('div.tr-ptitles', {}, inner && el('p.tr-pcrumbs', { text: [name, ...parentOf(inner).split('/').filter(Boolean)].join(' / ') }), el('h1.tr-pname', { text: title, title }), el('p.tr-pmeta', { text: meta, title: it.legacy ? UNKNOWN_TIP : null })),

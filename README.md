@@ -8,6 +8,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 ## Features
 
+- **Accounts:** people you share with can have a username and password, with a space of their own (**My notes**) next to what you share with them. Settings has your profile, the users, and the server settings in use.
 - **Editor:** block editor with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, Obsidian's `> [!tip]+ Title`), code blocks, dividers, tables (fit, full width or extra wide; rows, columns, formats and width from a menu above the table or a right-click), [mermaid](https://mermaid.js.org) diagrams and LaTeX math (`$…$`, `$$…$$`, rendered with [KaTeX](https://katex.org)).
 - **Selection and undo:** select text across blocks, copy it as markdown, and undo/redo every change, including block moves and type changes.
 - **Links:** inline **bold**, *italic*, ~~strike~~, `code` and links. Link to pages with `[[` or ⌘K; `[[wikilinks]]` resolve like Obsidian, and renaming or moving a page rewrites every link to it.
@@ -89,6 +90,7 @@ The script needs only Node and Chrome, and writes palette PNGs of a few KB each.
 | `BURROW_MAX_UPLOAD_MB` | `25` | Largest file you can upload. |
 | `BURROW_HISTORY_DAYS` | `365` | How long page history is kept (`0` = forever). Recent versions are kept in full, older ones thinned to hourly, daily, then weekly. |
 | `BURROW_TRASH_DAYS` | `0` | Delete items from the trash for good once they've been there this many days, checked at startup and daily (`0` = keep until you empty it). |
+| `BURROW_TRUST_PROXY` | `0` | Set to `1` only when Burrow sits behind a reverse proxy that sets `X-Forwarded-For` / `X-Real-IP`. Login attempts are then limited per real client; otherwise these headers are ignored (any client could forge them) and the limit is per connecting address. |
 
 Put burrow behind a reverse proxy with HTTPS (Caddy, nginx, Traefik) before sharing links publicly. Share links carry their access token in the URL.
 
@@ -112,6 +114,19 @@ People with such a link see only what you shared:
 - **Page links:** the page opens on its own.
 
 Manage everything under **Shared links** in the sidebar: a card per person (their link, items and access; **⋯** to rename them or change the default access, expiry or password; **Revoke** to end it all at once), then the one-off links. Links follow the items they point to when you rename or move them. A person's link whose items are all deleted stays (and shows an empty page) until you revoke it.
+
+## Accounts and Settings
+
+Click your name at the bottom of the sidebar to open **Settings**:
+- **Profile:** your display name (shown in page history), your username and your password, and **Log out**. Until you pick a username, log in with the password alone (leave the username empty); that keeps working afterwards too. If `BURROW_PASSWORD` is set, change the password there instead.
+- **Users** (the owner): who has an account, a switch for **Let people create an account from their link**, and **New user** (name, username, password, and optionally their person link). Each user's **⋯** resets their password or deletes the account; deleting keeps their folder.
+- **About:** the version and the `BURROW_*` settings in use.
+
+A user logs in with their username and password and gets:
+- **My notes**, their own space, which is the folder `People/<username>` in your notes (you can see and edit it). If you move or rename it, their account follows.
+- **Shared with you**: everything on their person link, with the same rules as on the link.
+
+Anyone with a person link can turn it into an account from **Create your own space** in the sidebar (unless you switch that off). Their link keeps working as before. Users can't share; their deletes go to your trash.
 
 ## Printing and export
 
@@ -169,6 +184,7 @@ notes/
 │   └── Plan.md
 └── .burrow/            # app state (hidden from the app)
     ├── shares.json     # share links (passwords stored as salted hashes)
+    ├── users.json      # accounts and the sign-up switch (passwords as PBKDF2 hashes)
     ├── password        # only if generated
     └── trash/          # deleted items, each with a <name>.json record of where it came from
 ```
@@ -181,6 +197,7 @@ Toggles are saved as `<details><summary>`, so GitHub and most other markdown vie
 cargo test                  # server tests
 node tests/md.test.mjs      # markdown parser/serializer tests
 node tests/print.test.mjs   # print and export helpers
+node tests/users.test.mjs   # account rules and Settings helpers
 ```
 
 - The server (`src/`) is axum on tokio.

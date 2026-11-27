@@ -153,6 +153,7 @@ input::placeholder { color: var(--faint); }
 .sub { color: var(--muted); margin: 0 0 24px; text-wrap: pretty; }
 .stack { display: grid; gap: 10px; text-align: left; }
 .stack input { height: 38px; }
+.login-hint { margin: -4px 0 2px; font-size: 13px; color: var(--muted); }
 
 /* ---------- layout ---------- */
 .shell { display: flex; height: 100%; }
@@ -437,6 +438,38 @@ input::placeholder { color: var(--faint); }
 .row:hover .ro-ico:not(:last-child) { display: none; }
 @media (hover: none) { .row:hover .ro-ico:not(:last-child) { display: grid; } }
 .side-head + .tree { min-height: calc(100% - 28px); }
+/* a user's sidebar: My notes, then Shared with you (both inside the tree) */
+.tree > .side-head { margin: 6px 6px 4px; }
+.tree > .side-head-2 { margin-top: 18px; }
+.tree > .side-head + .tree-empty { padding-block: 4px 6px; }
+
+/* the account button at the foot of the sidebar: avatar, name, the way to Settings */
+.acct-btn { height: 40px; gap: 10px; padding: 0 8px; color: var(--fg); }
+.acct-btn .avatar { width: 24px; height: 24px; font-size: 12px; }
+.acct-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.acct-ico { display: grid; place-items: center; color: var(--faint); transition: color .15s ease-out; }
+.acct-btn:hover .acct-ico, .acct-btn.active .acct-ico { color: var(--fg); }
+.side-btn.active.acct-btn span:first-child { color: var(--accent); }
+.avatar.anon svg { width: 60%; height: 60%; }
+
+/* a visitor on a person link: make the link an account */
+.join { display: grid; gap: 4px; padding: 12px 14px 14px; }
+.join-title { font-size: 14px; font-weight: 600; }
+.join-text { margin: 0 0 6px; font-size: 13px; color: var(--muted); text-wrap: pretty; line-height: 1.45; }
+.join-btn { justify-self: start; text-decoration: none; }
+
+/* labelled form fields (app.js field()) */
+.fields { display: grid; gap: 14px; }
+.fld { display: grid; gap: 5px; min-width: 0; }
+.fld-l { font-size: 13px; font-weight: 600; }
+.fld-h { font-size: 12.5px; color: var(--muted); text-wrap: pretty; line-height: 1.4; }
+.fld input[type=text], .fld input[type=password] { width: 100%; }
+.fld .dd { width: 100%; }
+.fld-err:empty { display: none; }
+.fld-err { margin-top: -4px; }
+.dlg-form { width: min(440px, calc(100vw - 32px - var(--sal) - var(--sar))); }
+.dlg-lead { margin-bottom: 16px; }
+.fields .confirm-actions { margin-top: 4px; }
 
 /* ---------- toasts ---------- */
 .toasts { position: fixed; z-index: 60; bottom: calc(16px + var(--sab)); left: 50%; transform: translateX(-50%); display: grid; justify-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 32px - var(--sal) - var(--sar)); pointer-events: none; }

@@ -21,6 +21,7 @@ use crate::api::blocking;
 use crate::error::{ApiError, ApiResult, J, Q};
 use crate::notes::{self, atomic_write, is_md, resolve, version};
 use crate::shares::{Scope, Share};
+use crate::users::Users;
 
 type St = State<Arc<AppState>>;
 
@@ -57,6 +58,9 @@ impl Writer {
     }
 
     pub fn from_scope(scope: &Scope) -> Self {
+        if let Some(id) = &scope.user {
+            return Self { by: format!("user:{id}"), name: Some(scope.label.clone()), person: true };
+        }
         match &scope.token {
             None => Self::owner(),
             Some(t) => Self {
@@ -318,14 +322,22 @@ pub fn target(scope: &Scope, client: &str) -> ApiResult<String> {
 }
 
 /// Display label of a snapshot author, as seen by `viewer`.
-fn label(w: &Writer, viewer: &Writer, shares: &[Share]) -> (String, String) {
+fn label(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (String, String) {
     if w.by == OWNER {
-        let l = if viewer.by == OWNER { "You" } else { "Owner" };
+        let name = users.owner.name.trim();
+        let l = if viewer.by == OWNER { "You" } else if name.is_empty() { "Owner" } else { name };
         return (w.by.clone(), l.into());
     }
-    if viewer.by != OWNER && viewer.by == w.by {
-        // the visitor's own edits: never the name the owner gave them
+    let same_user = |a: &str, b: &str| users.user_of_writer(a).zip(users.user_of_writer(b)).is_some_and(|(x, y)| x.id == y.id);
+    if viewer.by != OWNER && (viewer.by == w.by || same_user(&viewer.by, &w.by)) {
+        // the visitor's own edits (or a user's, through their linked link): never the name the owner gave them
         return (w.by.clone(), "You".into());
+    }
+    if w.by.starts_with("user:") {
+        // A user's edits show as their name; others never see the id.
+        let name = users.user_of_writer(&w.by).map(|u| u.name.clone()).or_else(|| w.name.clone()).unwrap_or_else(|| "A user".into());
+        let by = if viewer.by == OWNER { w.by.clone() } else { "user".into() };
+        return (by, name);
     }
     if viewer.by != OWNER {
         // Other links' tokens and folder names stay hidden from visitors.
@@ -358,10 +370,11 @@ pub async fn list(State(st): St, headers: HeaderMap, Q(q): Q<ListQuery>) -> ApiR
     let out = blocking(move || {
         let d = history_dir(&st, &real)?;
         let shares = st.shares.lock().unwrap().clone();
+        let users = st.users.lock().unwrap().clone();
         let mut out = Vec::new();
         for id in ids(&d).into_iter().rev() {
             let Ok(meta) = fs::metadata(d.join(format!("{id}.md"))) else { continue };
-            let (by, label) = label(&read_writer(&d.join(format!("{id}.json"))), &viewer, &shares);
+            let (by, label) = label(&read_writer(&d.join(format!("{id}.json"))), &viewer, &shares, &users);
             out.push(json!({ "id": id.to_string(), "ts": id, "size": meta.len(), "by": by, "label": label }));
         }
         Ok(out)
@@ -385,7 +398,8 @@ pub async fn get_version(State(st): St, headers: HeaderMap, Q(q): Q<VersionQuery
         let d = history_dir(&st, &real)?;
         let bytes = fs::read(d.join(format!("{id}.md"))).map_err(|_| ApiError::not_found("version not found"))?;
         let shares = st.shares.lock().unwrap().clone();
-        let (by, label) = label(&read_writer(&d.join(format!("{id}.json"))), &viewer, &shares);
+        let users = st.users.lock().unwrap().clone();
+        let (by, label) = label(&read_writer(&d.join(format!("{id}.json"))), &viewer, &shares, &users);
         Ok((bytes, by, label))
     })
     .await?;
@@ -668,13 +682,13 @@ mod tests {
         let shares = st.shares.lock().unwrap().clone();
         let s = Writer::from_scope(&ed);
         let o = Writer::owner();
-        assert_eq!(label(&o, &o, &shares), ("owner".into(), "You".into()));
-        assert_eq!(label(&s, &o, &shares), ("share:editdir0".into(), "Shared link (Can edit) · A".into()));
-        assert_eq!(label(&o, &s, &shares).1, "Owner");
-        assert_eq!(label(&s, &s, &shares).1, "You"); // a visitor's own edits never show the owner's name for them
+        assert_eq!(label(&o, &o, &shares, &Users::default()), ("owner".into(), "You".into()));
+        assert_eq!(label(&s, &o, &shares, &Users::default()), ("share:editdir0".into(), "Shared link (Can edit) · A".into()));
+        assert_eq!(label(&o, &s, &shares, &Users::default()).1, "Owner");
+        assert_eq!(label(&s, &s, &shares, &Users::default()).1, "You"); // a visitor's own edits never show the owner's name for them
         let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false };
-        assert_eq!(label(&other, &s, &shares), ("share".into(), "Shared link (Can edit)".into()));
-        assert_eq!(label(&other, &o, &shares).1, "Shared link (Can edit) · Secret"); // deleted link
+        assert_eq!(label(&other, &s, &shares, &Users::default()), ("share".into(), "Shared link (Can edit)".into()));
+        assert_eq!(label(&other, &o, &shares, &Users::default()).1, "Shared link (Can edit) · Secret"); // deleted link
         let _ = fs::remove_dir_all(&d);
     }
 

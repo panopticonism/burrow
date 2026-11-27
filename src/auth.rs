@@ -101,6 +101,8 @@ pub fn make_cookie(name: &str, value: &str, secure: bool, max_age: u64) -> Strin
 pub enum SessionKind {
     Owner,
     Share(String),
+    /// A signed-in user, by id.
+    User(String),
 }
 
 #[derive(Clone, Debug)]
@@ -132,12 +134,61 @@ impl AppState {
         self.sessions.lock().unwrap().remove(token);
     }
 
-    pub fn is_owner(&self, h: &HeaderMap) -> bool {
-        cookie_get(h, SESSION_COOKIE).and_then(|t| self.session(t)) == Some(SessionKind::Owner)
+    /// End every session of `kind` except the one with token `keep`.
+    pub fn end_sessions_of(&self, kind: &SessionKind, keep: Option<&str>) {
+        self.sessions.lock().unwrap().retain(|t, s| &s.kind != kind || Some(t.as_str()) == keep);
     }
 
+    /// The kind of the request's `burrow_session` cookie, if live.
+    pub fn session_kind(&self, h: &HeaderMap) -> Option<SessionKind> {
+        cookie_get(h, SESSION_COOKIE).and_then(|t| self.session(t))
+    }
+
+    pub fn is_owner(&self, h: &HeaderMap) -> bool {
+        self.session_kind(h) == Some(SessionKind::Owner)
+    }
+
+    /// Owner only: a signed-in user gets 403, anyone else 401 (as before).
     pub fn require_owner(&self, h: &HeaderMap) -> ApiResult<()> {
-        if self.is_owner(h) { Ok(()) } else { Err(ApiError::unauthorized("login")) }
+        match self.session_kind(h) {
+            Some(SessionKind::Owner) => Ok(()),
+            Some(SessionKind::User(_)) => Err(ApiError::forbidden("only the owner can do this")),
+            _ => Err(ApiError::unauthorized("login")),
+        }
+    }
+
+    /// The signed-in user of the request (a deleted account has none).
+    pub fn session_user(&self, h: &HeaderMap) -> Option<crate::users::User> {
+        match self.session_kind(h)? {
+            SessionKind::User(id) => self.users.lock().unwrap().find(&id).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Scope of user `u`: their space, then their live linked person shares.
+    pub fn user_scope(&self, u: &crate::users::User) -> ApiResult<Scope> {
+        // The space is written only by the server; refuse anything that could widen it.
+        if crate::notes::clean(&u.space).map_or(true, |s| s.is_empty() || s != u.space) {
+            return Err(ApiError::internal());
+        }
+        let t = now();
+        let shares = self.shares.lock().unwrap();
+        let linked: Vec<Share> = u.shares.iter().filter_map(|tok| shares.iter().find(|s| &s.token == tok && s.is_person() && !s.expired(t)).cloned()).collect();
+        Ok(Scope::for_user(&u.id, &u.name, &u.space, &linked))
+    }
+
+    /// Before a user writes inside "My notes": recreate the space if the owner deleted it.
+    pub fn ensure_space(&self, scope: &Scope, real: &str) -> ApiResult<()> {
+        let Some(r) = scope.own_root() else { return Ok(()) };
+        if !crate::notes::is_at_or_under(real, &r.real) {
+            return Ok(());
+        }
+        let _w = self.write_lock.lock().unwrap();
+        let abs = crate::notes::resolve(&self.root, &r.real)?;
+        if !abs.is_dir() {
+            std::fs::create_dir_all(&abs)?;
+        }
+        Ok(())
     }
 
     pub fn find_share(&self, token: &str) -> Option<Share> {
@@ -166,7 +217,14 @@ impl AppState {
             }
             return Ok(Scope::for_share(&share));
         }
-        if self.is_owner(h) { Ok(Scope::owner()) } else { Err(ApiError::unauthorized("login")) }
+        match self.session_kind(h) {
+            Some(SessionKind::Owner) => Ok(Scope::owner()),
+            Some(SessionKind::User(id)) => {
+                let u = self.users.lock().unwrap().find(&id).cloned().ok_or_else(|| ApiError::unauthorized("login"))?;
+                self.user_scope(&u)
+            }
+            _ => Err(ApiError::unauthorized("login")),
+        }
     }
 
     /// Like `scope`, but also accepts a share token from the query string
