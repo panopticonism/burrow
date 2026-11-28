@@ -1,16 +1,16 @@
 // Spreadsheet formulas in page tables. Pure: no DOM.
 //
 // A cell whose markdown starts with "=" is a formula; the file keeps the formula text as written
-// (a literal leading "=" is written "\=" or put in a code span). References are Excel A1 style:
+// (a literal leading "=" is written "\=" or put in a code span). References are A1 style:
 // columns A, B, …, row 1 is the header row, data starts at row 2. B2, B2:B9, C:C (the whole
 // column below the header, minus the formula's own cell), $B$2 (the $ only matters for
 // fill-down), and other tables by the nearest heading above them: Expenses!C2:C9,
 // 'Monthly budget'!B3. Names match case-insensitively; two different headings with the same
 // name are ambiguous (#REF!), and several tables under one heading go by the first.
 //
-// Numbers in cells are read the way people write them here: "12.000 kr", "12.345,50", "9,2 %",
-// "1 234,5", "1234.5", "-5", "−5", "$3", "€4", "10 NOK". A percent reads as a fraction (9,2 % is
-// 0.092). Blank cells are 0 in arithmetic and skipped by AVERAGE and COUNT. Dates written as text
+// Numbers in cells are read the way people write them here: "12.345 kr", "1.234,56", "9,5 %",
+// "1 234,5", "1234.5", "-5", "−5", "$5", "€5", "10 NOK". A percent reads as a fraction (9,5 % is
+// 0.095). Blank cells are 0 in arithmetic and skipped by AVERAGE and COUNT. Dates written as text
 // (2025-06, 2025-06-15) count as dates in arithmetic, in criteria ("<="&TODAY()) and in lookups
 // (XLOOKUP, MATCH, LOOKUP, MAXIFS, MINIFS); MAXIFS and MINIFS return the winning cell as written.
 //
@@ -136,7 +136,7 @@ export function formatNumber(n, f, page = PLAIN) {
 }
 
 // Column formats (<!-- burrow:format … --> above a table, see md.js) change what a column's cells
-// show, like a number format in Excel: every number in the column, a literal or a formula result,
+// show, like a spreadsheet's number format: every number in the column, a literal or a formula result,
 // is shown in the format, with the page's separators (pageStyle) and the format's decimals. A
 // literal written with its own unit shows in the column's (a "$5" cell in a kr column shows 5 kr;
 // "34 %" is 0.34, and 0.34 in a % column shows 34 %). Text, dates, errors and the header row are
@@ -161,7 +161,7 @@ export function formatAs(n, spec, page = PLAIN) {
     dp = spec.kind === 'cur' && nat ? 2 : nat
   }
   let [int, frac] = fixed(x, dp).split('.')
-  // a percentage has no thousands separators (as in Excel's 0.0 %)
+  // a percentage has no thousands separators (as spreadsheets show 0.0 %)
   if (int.length > 3 && spec.kind !== 'pct') int = int.replace(/\B(?=(\d{3})+$)/g, thou)
   const body = int + (frac ? dec + frac : '')
   const sgn = x < 0 && /[1-9]/.test(body) ? '-' : '' // never -0
@@ -300,7 +300,7 @@ function parseTokens(all) {
       const t = peek()
       if (!t || t.t !== 'op' || !(t.v in PREC) || PREC[t.v] < min) return a
       next()
-      // ^ is left-associative in Excel too
+      // ^ is left-associative, as in spreadsheets
       a = { t: 'bin', op: t.v, a, b: expr(PREC[t.v] + 1) }
     }
   }

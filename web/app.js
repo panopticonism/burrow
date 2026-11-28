@@ -127,8 +127,8 @@ function fileKind(name, mime) {
   return 'file';
 }
 const KIND_ICON = { image: 'image', pdf: 'pdf', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text', file: 'file' };
-const KIND_LABEL = { image: 'image', pdf: 'document', epub: 'book', base: 'Obsidian base', audio: 'audio', video: 'video', text: 'text file', file: 'file' };
-const typeLabel = name => { const k = fileKind(name), e = extOf(name).toUpperCase(); return k === 'base' ? 'Obsidian base' : e ? e + ' ' + KIND_LABEL[k] : 'File'; };
+const KIND_LABEL = { image: 'image', pdf: 'document', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text file', file: 'file' };
+const typeLabel = name => { const k = fileKind(name), e = extOf(name).toUpperCase(); return k === 'base' ? 'Base' : e ? e + ' ' + KIND_LABEL[k] : 'File'; };
 const nodeIcon = n => n.dir ? I.folder : isNotePath(n.path) ? I.page : I[KIND_ICON[fileKind(n.path, n.mime)]];
 function fmtSize(b) {
   if (b == null || !isFinite(b)) return '';

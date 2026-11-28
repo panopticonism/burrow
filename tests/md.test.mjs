@@ -707,15 +707,15 @@ test('front matter is kept verbatim, as a document field', () => {
 })
 
 test('front matter properties: types, and an edit touches only its key', () => {
-  const fm = '---\nnotion-id: 1-2\nbase: "[[Projects.base]]"\nTags:\n  - one\n  - "[[Two]]"\nCreated: 2024-03-18T09:30:00\nDate: 2024-03-18\nDone: false\nVersion: 3\ncover:\nFiles: []\nSummary: \'it\'\'s\'\n---\n'
+  const fm = '---\nsource-id: 1-2\nbase: "[[Projects.base]]"\nTags:\n  - one\n  - "[[Two]]"\nCreated: 2024-03-18T09:30:00\nDate: 2024-03-18\nDone: false\nVersion: 3\ncover:\nFiles: []\nSummary: \'it\'\'s\'\n---\n'
   const P = fmParse(fm)
   assert.equal(P.ok, true)
   assert.deepEqual(P.props.map(p => [p.key, p.type, p.value]), [
-    ['notion-id', 'text', '1-2'], ['base', 'link', '[[Projects.base]]'], ['Tags', 'list', ['one', '[[Two]]']],
+    ['source-id', 'text', '1-2'], ['base', 'link', '[[Projects.base]]'], ['Tags', 'list', ['one', '[[Two]]']],
     ['Created', 'datetime', '2024-03-18T09:30:00'], ['Date', 'date', '2024-03-18'], ['Done', 'bool', false],
     ['Version', 'number', '3'], ['cover', 'empty', ''], ['Files', 'list', []], ['Summary', 'text', "it's"]])
   const only = (a, b) => { const x = a.split('\n'), y = b.split('\n'); return x.filter(l => !y.includes(l)) }
-  assert.equal(fmSet(fm, 'notion-id', 'abc'), fm.replace('notion-id: 1-2', 'notion-id: abc'))
+  assert.equal(fmSet(fm, 'source-id', 'abc'), fm.replace('source-id: 1-2', 'source-id: abc'))
   assert.equal(fmSet(fm, 'Summary', 'new'), fm.replace("Summary: 'it''s'", "Summary: 'new'"))
   assert.equal(fmSet(fm, 'Done', true), fm.replace('Done: false', 'Done: true'))
   assert.equal(fmSet(fm, 'cover', 'x: y'), fm.replace('cover:', 'cover: "x: y"'))

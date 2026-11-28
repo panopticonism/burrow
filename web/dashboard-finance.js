@@ -1,18 +1,16 @@
 // Finance dashboard calculator for the ```dashboard finance``` live block.
 //
-// A port of the an earlier app plugin `the original calculator` (itself a port of an Obsidian
-// script script). It reads the note's own Data tables (Balances, Salary, Personfradrag,
-// ASK deposits, Expenses, Accounts, Pay, Deposits) and produces exactly the markdown the
-// plugin inserted, byte for byte. Function names and structure follow the Python file so the
-// two can be read side by side.
+// It reads the note's own Data tables (Balances, Salary, Personfradrag, ASK deposits,
+// Expenses, Accounts, Pay, Deposits) and produces the dashboard as markdown. Its output format
+// is fixed, and the tests pin it byte for byte.
 //
-// Where the Python differs from plain JavaScript, the Python wins, because its output is the
-// reference: Python's Unicode `\s`, `\d` and `strip()`, code-point string ordering, `sum()`
-// with Neumaier compensation (Python 3.12+), `max()` keeping its first argument, exact integer
-// printing and Decimal-style toFixed beyond 1e21. Where Python raises (division by zero,
+// The arithmetic and text handling follow Python semantics rather than plain JavaScript:
+// Unicode `\s`, `\d` and `strip()`, code-point string ordering, `sum()` with Neumaier
+// compensation (as in Python 3.12+), `max()` keeping its first argument, exact integer
+// printing and Decimal-style toFixed beyond 1e21. Where Python would raise (division by zero,
 // infinite or NaN to integer, Decimal overflow), this throws an Error whose `name` and
 // `message` are Python's exception type and text, so a caller can show
-// `**Dashboard error:** ${e.name}: ${e.message}` exactly as the plugin did.
+// `**Dashboard error:** ${e.name}: ${e.message}`.
 //
 // Pure: no DOM, no dependencies, no clock access except the `today` default.
 
@@ -616,7 +614,7 @@ export function compute(text, today = new Date(), opts = {}) {
 
         rows.push([bold(s.from), fmt(s.gross),
           prev ? delta(s.gross - prev.gross) : '–',
-          prev && prev.gross !== 0 ? delta(s.gross - prev.gross, pct(div(s.gross - prev.gross, prev.gross))) : '–', // burrow: '–' instead of the plugin's ZeroDivisionError
+          prev && prev.gross !== 0 ? delta(s.gross - prev.gross, pct(div(s.gross - prev.gross, prev.gross))) : '–', // '–' rather than raising ZeroDivisionError
           pc(s.emp, prev ? prev.emp : null), pc(s.own, prev ? prev.own : null),
           fmt(s.gross * s.pct)])
       })
@@ -658,7 +656,7 @@ export function compute(text, today = new Date(), opts = {}) {
 
     out.push(['t', ['Expense', 'Amount', 'Frequency', 'Per month', '% of net'], [
       ...B.spend.map(row),
-      [bold('Total expenses'), '', '', fmt(B.spendTotal), B.net !== 0 ? pct(div(B.spendTotal, B.net)) : '–'], // burrow: '–' instead of ZeroDivisionError
+      [bold('Total expenses'), '', '', fmt(B.spendTotal), B.net !== 0 ? pct(div(B.spendTotal, B.net)) : '–'], // '–' rather than raising ZeroDivisionError
       ...B.save.map(row)]])
     const into_ops = accounts.find(a => /budget/iu.test(a.depRaw)) ?? null
     out.push(['t', ['Per month', 'Amount'], [
@@ -737,7 +735,7 @@ export function _cell(c) { // keeps '1.234 kr', '9,2 %' and '▲ x' on one line;
   return s ? s : ' '
 }
 
-// The markdown the plugin inserted between its start and end markers (without the markers).
+// The dashboard as markdown.
 export function render(blocks) {
   const parts = []
   for (const b of blocks) {
