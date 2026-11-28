@@ -50,16 +50,20 @@ pub struct Writer {
     /// `name` is a person (a person share), shown as is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+    /// A link's sharer (a user id); absent for the owner's links. Only the
+    /// sharer ever sees the name they gave a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
 
 impl Writer {
     pub fn owner() -> Self {
-        Self { by: OWNER.into(), name: None, person: false }
+        Self { by: OWNER.into(), name: None, person: false, of: None }
     }
 
     pub fn from_scope(scope: &Scope) -> Self {
         if let Some(id) = &scope.user {
-            return Self { by: format!("user:{id}"), name: Some(scope.label.clone()), person: true };
+            return Self { by: format!("user:{id}"), name: Some(scope.label.clone()), person: true, of: None };
         }
         match &scope.token {
             None => Self::owner(),
@@ -67,6 +71,7 @@ impl Writer {
                 by: format!("share:{}", t.get(..8).unwrap_or(t)),
                 name: Some(scope.label.clone()),
                 person: scope.is_virtual(),
+                of: scope.link_by.clone(),
             },
         }
     }
@@ -341,12 +346,22 @@ fn label(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (Strin
         let by = if viewer.by == OWNER { w.by.clone() } else { "user".into() };
         return (by, name);
     }
-    if viewer.by != OWNER {
-        // Other links' tokens and folder names stay hidden from visitors.
+    let prefix = w.by.strip_prefix("share:").unwrap_or("");
+    let live_share = shares.iter().find(|s| !prefix.is_empty() && s.token.starts_with(prefix));
+    // Whose link it is: the live link's sharer, else the one recorded (None = the owner).
+    let sharer = match live_share {
+        Some(s) => s.by.clone(),
+        None => w.of.clone(),
+    };
+    let is_sharer = match &sharer {
+        None => viewer.by == OWNER,
+        Some(id) => viewer.by == format!("user:{id}"),
+    };
+    if !is_sharer {
+        // Other links' tokens and names stay hidden from everyone but the link's sharer.
         return ("share".into(), "Shared link (Can edit)".into());
     }
-    let prefix = w.by.strip_prefix("share:").unwrap_or("");
-    let live = shares.iter().find(|s| !prefix.is_empty() && s.token.starts_with(prefix)).map(|s| (s.label().to_string(), s.is_person()));
+    let live = live_share.map(|s| (s.label().to_string(), s.is_person()));
     let label = match live.or_else(|| w.name.clone().map(|n| (n, w.person))) {
         // A person's edits show as their name.
         Some((n, true)) => n,
@@ -472,7 +487,7 @@ mod tests {
     }
 
     fn share(token: &str, path: &str, is_dir: bool, perm: Perm) -> Share {
-        Share { token: token.into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() }
+        Share { token: token.into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None }
     }
 
     fn snaps(root: &Path, real: &str) -> Vec<(u64, String, String)> {
@@ -511,7 +526,7 @@ mod tests {
     fn snapshots_on_save() {
         let (d, _st) = vault("save");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None };
         let t = 1_700_000_000_000;
         let f = |cur: &str, new: &str, w: &Writer, now| before_write(&d, "A/note.md", cur.as_bytes(), new.as_bytes(), w, now, 365).unwrap();
         assert_eq!(f("v0", "v1", &o, t), Some(t)); // (c)
@@ -675,7 +690,7 @@ mod tests {
         assert_eq!(target(&ed, "note.md").unwrap(), "A/note.md"); // in scope
         assert_eq!(target(&ed, "sub/deep.md").unwrap(), "A/sub/deep.md");
         assert_eq!(target(&ed, "../B/x.md").unwrap_err().status, 400); // out of scope
-        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()), person: false });
+        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()), person: false, of: None });
         for t in ["readdir0000000000", "editpage000000000", "readpage000000000"] {
             assert_eq!(access(&st, &headers(&st, Some(t))).unwrap_err().status, 403, "{t}");
         }
@@ -688,7 +703,7 @@ mod tests {
         assert_eq!(label(&s, &o, &shares, &Users::default()), ("share:editdir0".into(), "Shared link (Can edit) · A".into()));
         assert_eq!(label(&o, &s, &shares, &Users::default()).1, "Owner");
         assert_eq!(label(&s, &s, &shares, &Users::default()).1, "You"); // a visitor's own edits never show the owner's name for them
-        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false };
+        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false, of: None };
         assert_eq!(label(&other, &s, &shares, &Users::default()), ("share".into(), "Shared link (Can edit)".into()));
         assert_eq!(label(&other, &o, &shares, &Users::default()).1, "Shared link (Can edit) · Secret"); // deleted link
         let _ = fs::remove_dir_all(&d);
@@ -716,7 +731,7 @@ mod tests {
     fn restore_with_conflict() {
         let (d, st) = vault("rs");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None };
         let v1 = write_versioned(&st, "A/note.md", "v1", None, &o).unwrap();
         let id = ids(&dir(&d, "A/note.md"))[0];
         // Stale version → 409, nothing changes.

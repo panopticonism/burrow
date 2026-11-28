@@ -86,4 +86,6 @@ test('person links free to tie to a new account', () => {
   assert.deepEqual(freePeople(shares, users).map(s => s.name), ['Ana', 'Sam'], 'persons only, not linked, by name')
   assert.deepEqual(freePeople(shares, []).map(s => s.token), ['t4', 't2', 't1'])
   assert.deepEqual(freePeople(null, null), [])
+  const acct = { kind: 'account', token: 'acct_1', name: 'Bea', to: { username: 'bea', name: 'Bea' } }
+  assert.deepEqual(freePeople([...shares, acct], []).map(s => s.token), ['t4', 't2', 't1'], 'an account share is no person link')
 })

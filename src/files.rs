@@ -223,7 +223,7 @@ pub(crate) fn page_ref_real(st: &AppState, page: &Root, wiki: bool, raw: &str) -
     }
     let bytes = read_note(st, &page.real)?;
     let text = String::from_utf8_lossy(&bytes);
-    let files = links::vault_files(&st.root)?;
+    let files = links::page_files(&st.root, page)?;
     let hit = links::refs(&text, &page.real, &files).into_iter().find(|r| r.wiki == wiki && r.raw == raw);
     Ok(match hit.map(|r| r.target) {
         Some(Target::File(p)) if page.page_can_fetch(&p) => Some(p),
@@ -389,7 +389,7 @@ pub async fn get_refs(State(st): St, headers: HeaderMap, Q(q): Q<RefsQuery>) -> 
         let bytes = read_note(&st, &real)?;
         let text = String::from_utf8_lossy(&bytes);
         // The vault, plus the caller's own private space (never anyone else's).
-        let files = links::scope_files(&st.root, &scope)?;
+        let files = links::note_files(&st.root, &scope, &real)?;
         let refs = links::refs(&text, &real, &files);
         Ok(refs.iter().map(|r| ref_json(&st, &scope, &real, r)).collect::<Vec<_>>())
     })
@@ -570,7 +570,7 @@ pub async fn get_text(State(st): St, headers: HeaderMap, Q(q): Q<TextQuery>) -> 
     if !is_text_file(&real) {
         return Err(ApiError::bad("not a text file"));
     }
-    let path = clean(&q.path)?;
+    let path = scope.client_clean(&q.path)?;
     let bytes = blocking(move || {
         let abs = resolve(&st.root, &real)?;
         let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
@@ -738,6 +738,7 @@ mod tests {
             created_at: 0,
             name: None,
             items: Vec::new(),
+            by: None,
         })
     }
 

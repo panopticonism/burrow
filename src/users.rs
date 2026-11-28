@@ -177,13 +177,16 @@ pub struct Users {
     /// Person-link visitors may turn their link into an account.
     #[serde(default = "yes")]
     pub signup: bool,
+    /// Visitors of users' person links may turn them into accounts too.
+    #[serde(default)]
+    pub signup_user_links: bool,
     #[serde(default)]
     pub users: Vec<User>,
 }
 
 impl Default for Users {
     fn default() -> Self {
-        Self { owner: OwnerInfo::default(), signup: true, users: Vec::new() }
+        Self { owner: OwnerInfo::default(), signup: true, signup_user_links: false, users: Vec::new() }
     }
 }
 
@@ -194,6 +197,39 @@ impl Users {
 
     pub fn find_mut(&mut self, id: &str) -> Option<&mut User> {
         self.users.iter_mut().find(|u| u.id == id)
+    }
+
+    /// Display name of an account as others see it: the owner's name (or
+    /// "Owner"), or the user's.
+    pub fn display_name(&self, by: Option<&str>) -> String {
+        match by {
+            None => {
+                let n = self.owner.name.trim();
+                if n.is_empty() { "Owner".into() } else { n.into() }
+            }
+            Some(id) => self.find(id).map_or_else(|| "A user".into(), |u| u.name.clone()),
+        }
+    }
+
+    /// The account a typed username names: `"owner"` (also the owner's
+    /// username, if set) or a user id.
+    pub fn account(&self, username: &str) -> Option<String> {
+        let u = username.trim().to_ascii_lowercase();
+        if u.is_empty() {
+            return None;
+        }
+        if u == crate::shares::TO_OWNER || self.owner.username.as_deref() == Some(u.as_str()) {
+            return Some(crate::shares::TO_OWNER.into());
+        }
+        self.by_username(&u).map(|x| x.id.clone())
+    }
+
+    /// The username others type for account `to` (the owner: their username, or "owner").
+    pub fn username_of(&self, to: &str) -> Option<String> {
+        if to == crate::shares::TO_OWNER {
+            return Some(self.owner.username.clone().unwrap_or_else(|| crate::shares::TO_OWNER.into()));
+        }
+        self.find(to).map(|u| u.username.clone())
     }
 
     pub fn by_username(&self, username: &str) -> Option<&User> {
@@ -235,7 +271,8 @@ impl Users {
         let linked: Vec<Value> = u
             .shares
             .iter()
-            .filter_map(|t| shares.iter().find(|s| &s.token == t && s.is_person() && !s.expired(now)))
+            // only the owner's own links: what users share stays theirs
+            .filter_map(|t| shares.iter().find(|s| &s.token == t && s.is_person() && s.by.is_none() && !s.expired(now)))
             .map(|s| json!({ "token": s.token, "name": s.label() }))
             .collect();
         json!({ "id": u.id, "username": u.username, "name": u.name, "private": true, "shares": linked, "created_at": u.created_at })

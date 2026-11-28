@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::shares::{Scope, Share, SharePw};
+use crate::shares::{Grant, Scope, Share, SharePw, Source, TO_OWNER};
 
 pub const SESSION_COOKIE: &str = "burrow_session";
 pub const SESSION_SECS: u64 = 30 * 24 * 3600;
@@ -172,9 +172,40 @@ impl AppState {
             return Err(ApiError::internal());
         }
         let t = now();
-        let shares = self.shares.lock().unwrap();
-        let linked: Vec<Share> = u.shares.iter().filter_map(|tok| shares.iter().find(|s| &s.token == tok && s.is_person() && !s.expired(t)).cloned()).collect();
-        Ok(Scope::for_user(&u.id, &u.name, &u.space, &linked))
+        let users = self.users.lock().unwrap().clone();
+        let linked: Vec<Share> = {
+            let shares = self.shares.lock().unwrap();
+            u.shares.iter().filter_map(|tok| shares.iter().find(|s| &s.token == tok && s.is_person() && !s.expired(t)).cloned()).collect()
+        };
+        let grants = self.grants_to(&u.id);
+        let names: Vec<String> = linked.iter().map(|s| s.by.as_deref()).chain(grants.iter().map(|g| g.by.as_deref())).map(|b| users.display_name(b)).collect();
+        let mut sources: Vec<Source> = Vec::new();
+        for (i, s) in linked.iter().enumerate() {
+            // a link of a deleted account (left behind by hand) shares nothing
+            if s.by.as_deref().is_none_or(|b| users.find(b).is_some()) {
+                sources.push(Source { by: s.by.as_deref(), from: &names[i], items: &s.items });
+            }
+        }
+        for (j, g) in grants.iter().enumerate() {
+            if g.by.as_deref().is_none_or(|b| users.find(b).is_some()) {
+                sources.push(Source { by: g.by.as_deref(), from: &names[linked.len() + j], items: &g.items });
+            }
+        }
+        Ok(Scope::for_user_with(&u.id, &u.name, &u.space, &sources))
+    }
+
+    /// Account shares to `to` (`"owner"` or a user id), in share order.
+    pub fn grants_to(&self, to: &str) -> Vec<Grant> {
+        self.grants.lock().unwrap().iter().filter(|g| g.to == to).cloned().collect()
+    }
+
+    /// The owner's scope: the vault, plus what users shared with the owner.
+    pub fn owner_scope(&self) -> Scope {
+        let users = self.users.lock().unwrap().clone();
+        let grants: Vec<Grant> = self.grants_to(TO_OWNER).into_iter().filter(|g| g.by.as_deref().is_some_and(|b| users.find(b).is_some())).collect();
+        let names: Vec<String> = grants.iter().map(|g| users.display_name(g.by.as_deref())).collect();
+        let sources: Vec<Source> = grants.iter().zip(&names).map(|(g, n)| Source { by: g.by.as_deref(), from: n, items: &g.items }).collect();
+        Scope::owner_with(&sources)
     }
 
     /// Before a user writes inside "My notes": create the space if it is missing.
@@ -218,7 +249,7 @@ impl AppState {
             return Ok(Scope::for_share(&share));
         }
         match self.session_kind(h) {
-            Some(SessionKind::Owner) => Ok(Scope::owner()),
+            Some(SessionKind::Owner) => Ok(self.owner_scope()),
             Some(SessionKind::User(id)) => {
                 let u = self.users.lock().unwrap().find(&id).cloned().ok_or_else(|| ApiError::unauthorized("login"))?;
                 self.user_scope(&u)

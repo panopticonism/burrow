@@ -23,7 +23,7 @@ export const loginText = (origin, username, password) => `${origin}\nUsername: $
 // Person links a new account can be tied to: person shares not linked to anyone yet.
 export function freePeople(shares, users) {
   const used = new Set((users || []).flatMap(u => (u.shares || []).map(s => s.token)))
-  return (shares || []).filter(s => s && s.name && !used.has(s.token)).sort((a, b) => a.name.localeCompare(b.name))
+  return (shares || []).filter(s => s && s.name && (s.kind || 'person') === 'person' && !used.has(s.token)).sort((a, b) => a.name.localeCompare(b.name))
 }
 // ---------- end pure ----------
 
@@ -206,20 +206,32 @@ function pwField(ctx, label, hint) {
 // ---------- Users (the owner) ----------
 function users(ctx, panel) {
   const { el, api } = ctx
-  const sw = el('button.set-switch', { type: 'button', role: 'switch', 'aria-checked': 'false', 'aria-labelledby': 'set-signup-l', 'aria-describedby': 'set-signup-d', disabled: true })
-  const signup = el('div.set-card.set-row', {},
-    el('div.set-row-t', {},
-      el('strong', { id: 'set-signup-l', text: 'Let people create an account from their link' }),
-      el('span', { id: 'set-signup-d', text: 'Anyone you gave a personal link can turn it into an account, with private notes only they can see. Links for anyone don’t offer this.' })),
-    sw)
-  const setSw = on => { sw.setAttribute('aria-checked', String(!!on)); sw.disabled = false }
-  sw.addEventListener('click', async () => {
-    const on = sw.getAttribute('aria-checked') !== 'true'
-    setSw(on); sw.disabled = true
-    try { await api('POST', '/api/settings', { signup: on }); if (T && T.settings) T.settings.signup = on; ctx.toast(on ? 'People can create an account from their link' : 'Sign-up from links is off') }
-    catch (e) { setSw(!on); ctx.toastErr(e) }
-    sw.disabled = false
-  })
+  // A switch row: POST /api/settings {[key]: on}.
+  const switchRow = (key, title, desc, onText, offText) => {
+    const sw = el('button.set-switch', { type: 'button', role: 'switch', 'aria-checked': 'false', 'aria-labelledby': 'set-' + key + '-l', 'aria-describedby': 'set-' + key + '-d', disabled: true })
+    const row = el('div.set-row', {},
+      el('div.set-row-t', {}, el('strong', { id: 'set-' + key + '-l', text: title }), el('span', { id: 'set-' + key + '-d', text: desc })),
+      sw)
+    const set = on => { sw.setAttribute('aria-checked', String(!!on)); sw.disabled = false }
+    sw.addEventListener('click', async () => {
+      const on = sw.getAttribute('aria-checked') !== 'true'
+      set(on); sw.disabled = true
+      try { await api('POST', '/api/settings', { [key]: on }); if (T && T.settings) T.settings[key] = on; ctx.toast(on ? onText : offText) }
+      catch (e) { set(!on); ctx.toastErr(e) }
+      sw.disabled = false
+    })
+    return { row, set }
+  }
+  const own = switchRow('signup', 'Let people create an account from their link',
+    'Anyone you gave a personal link can turn it into an account, with private notes only they can see. Links for anyone don’t offer this.',
+    'People can create an account from their link', 'Sign-up from links is off')
+  const theirs = switchRow('signup_user_links', 'Let people create an account from users’ links',
+    'People can share their own notes with a personal link too. With this on, whoever gets one of those links can also turn it into an account here.',
+    'People can create an account from users’ links', 'Sign-up from users’ links is off')
+  const setSw = on => own.set(on)
+  const signup = el('div.set-card.set-rows', {}, own.row, theirs.row)
+  // the second switch lives in GET /api/settings (off unless it says so)
+  settings(ctx).then(st => { if (live(panel)) theirs.set(!!(st && st.signup_user_links)) }, () => {})
 
   const list = el('div.set-users', {}, el('p.muted', { text: 'Loading…' }))
   const formHost = el('div.add-host')

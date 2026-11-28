@@ -428,13 +428,27 @@ async fn throttled_behind_trusted_proxy() {
 async fn owner_only_endpoints() {
     let t = setup("owneronly").await;
     let (tok, u) = maja(&t).await;
-    let cases: [(&str, &str, Value); 14] = [
-        ("GET", "/api/shares", Value::Null),
-        ("POST", "/api/shares", json!({ "name": "x", "perm": "edit", "items": [{ "path": "Private" }] })),
-        ("POST", "/api/shares/items", json!({ "token": tok, "add": [{ "path": "Private" }] })),
-        ("POST", "/api/shares/update", json!({ "token": tok, "name": "x" })),
-        ("POST", "/api/shares/delete", json!({ "token": tok })),
-        ("GET", "/api/shares/for?path=Recipes", Value::Null),
+    // Share management is open to users for their OWN shares (multi-user
+    // sharing): the owner's shares are out of reach (404), paths outside
+    // "My notes" are refused (403), and link visitors still get 401.
+    let share_cases: [(&str, &str, Value, u16); 6] = [
+        ("GET", "/api/shares", Value::Null, 200),
+        ("POST", "/api/shares", json!({ "name": "x", "perm": "edit", "items": [{ "path": "Private" }] }), 403),
+        ("POST", "/api/shares/items", json!({ "token": tok, "add": [{ "path": "My notes" }] }), 404),
+        ("POST", "/api/shares/update", json!({ "token": tok, "name": "x" }), 404),
+        ("POST", "/api/shares/delete", json!({ "token": tok }), 404),
+        ("GET", "/api/shares/for?path=Recipes", Value::Null, 403),
+    ];
+    for (m, p, b, user_want) in &share_cases {
+        for (who, want) in [(ck(&u), *user_want), (sh(&tok), 401), (anon(), 401)] {
+            let r = if *m == "GET" { t.get(p, &who).await } else { t.post(p, &who, b.clone()).await };
+            assert_eq!(r.s, want, "{m} {p} as {who:?}");
+            assert!(!r.body.contains(&tok) && !r.body.contains("Private"), "{}", r.body);
+        }
+    }
+    assert_eq!(t.get("/api/shares", &ck(&u)).await.v, json!([]));
+    assert_eq!(t.get("/api/shares", &t.own()).await.v.as_array().unwrap().len(), 1);
+    let cases: [(&str, &str, Value); 8] = [
         ("GET", "/api/users", Value::Null),
         ("POST", "/api/users", json!({ "username": "evil", "password": "evil-pass-1" })),
         ("POST", "/api/users/update", json!({ "id": "x", "password": "evil-pass-1" })),

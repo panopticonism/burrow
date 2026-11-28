@@ -53,6 +53,104 @@ pub struct Share {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
+    /// Who made the link: absent for the owner (every link before accounts
+    /// could share is the owner's), else the user id. Never sent to clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Client namespace of the items shared WITH the owner (they live in users'
+/// private spaces). A dot segment: `notes::clean` refuses it and the vault
+/// walk skips it, so it can never be the name of a real file or folder in the
+/// vault, and the owner's vault paths are unchanged.
+pub const SHARED_ROOT: &str = ".shared";
+/// `Grant::to` for the owner.
+pub const TO_OWNER: &str = "owner";
+/// Prefix of account-share handles (link tokens are 48 hex digits).
+pub const GRANT_PREFIX: &str = "acct_";
+
+/// An account share ("share with Maja"): items of the sharer's own notes,
+/// granted to another account. Kept apart from links (`.burrow/grants.json`)
+/// and without a token, so it can never be opened as a link.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Grant {
+    /// Handle for the sharer's management calls (`acct_<hex>`); not a secret
+    /// and never accepted as a link token.
+    pub id: String,
+    /// The sharer: absent for the owner, else a user id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The recipient: `"owner"` or a user id.
+    pub to: String,
+    /// The recipient's display name when shared (the live name wins).
+    #[serde(default)]
+    pub name: String,
+    /// Default permission of new items.
+    pub perm: Perm,
+    #[serde(default)]
+    pub items: Vec<Item>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+impl Grant {
+    pub fn covers(&self, real: &str) -> bool {
+        self.items.iter().any(|i| is_at_or_under(real, &i.path))
+    }
+}
+
+pub fn load_grants(file: &Path) -> io::Result<Vec<Grant>> {
+    match fs::read(file) {
+        Ok(b) => serde_json::from_slice(&b).map_err(io::Error::other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn save_grants(file: &Path, grants: &[Grant]) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(grants).map_err(io::Error::other)?;
+    crate::notes::atomic_write(file, &json)
+}
+
+/// `rewrite_moved` for account shares.
+pub fn rewrite_moved_grants(grants: &mut [Grant], from: &str, to: &str) -> bool {
+    let mut changed = false;
+    for g in grants.iter_mut() {
+        for i in g.items.iter_mut() {
+            changed |= moved(&mut i.path, from, to);
+        }
+    }
+    changed
+}
+
+/// `drop_under` for account shares (the share itself stays, even empty).
+pub fn drop_under_grants(grants: &mut [Grant], path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for g in grants.iter_mut() {
+        let n = g.items.len();
+        g.items.retain(|i| !is_at_or_under(&i.path, path));
+        changed |= g.items.len() != n;
+    }
+    changed
+}
+
+/// Whether real path `real` lies in the namespace of account `by` (None =
+/// the owner's vault, which never includes dot folders; Some = that user's space).
+pub fn in_namespace(by: Option<&str>, real: &str) -> bool {
+    match by {
+        None => !real.starts_with('.'),
+        Some(id) => crate::users::valid_id(id) && is_at_or_under(real, &crate::users::space_of(id)),
+    }
+}
+
+/// One source of shared items in a scope: who shares them and their display name.
+pub struct Source<'a> {
+    pub by: Option<&'a str>,
+    pub from: &'a str,
+    pub items: &'a [Item],
 }
 
 #[derive(Serialize, Debug)]
@@ -75,6 +173,8 @@ pub struct ShareOut {
     pub created_at: u64,
     pub name: Option<String>,
     pub items: Vec<ItemOut>,
+    /// "link" (one-off link) or "person" (person link).
+    pub kind: &'static str,
 }
 
 /// Longest person name, in chars.
@@ -116,9 +216,14 @@ pub fn labeled(items: &[Item]) -> Vec<(&Item, String)> {
 /// Like `labeled`, after the `taken` entries (real path, label), whose paths
 /// and labels the items then can't use.
 pub fn labeled_after<'a>(taken: &[(&str, &str)], items: &'a [Item]) -> Vec<(&'a Item, String)> {
-    let mut out: Vec<(&Item, String)> = Vec::new();
-    for it in items {
-        if out.iter().any(|(o, _)| o.path == it.path) || taken.iter().any(|(p, _)| *p == it.path) {
+    label_indices(taken, items).into_iter().map(|(i, l)| (&items[i], l)).collect()
+}
+
+/// `labeled_after` by index into `items`.
+fn label_indices(taken: &[(&str, &str)], items: &[Item]) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for (idx, it) in items.iter().enumerate() {
+        if out.iter().any(|(o, _)| items[*o].path == it.path) || taken.iter().any(|(p, _)| *p == it.path) {
             continue;
         }
         let base = path_label(&it.path);
@@ -130,7 +235,7 @@ pub fn labeled_after<'a>(taken: &[(&str, &str)], items: &'a [Item]) -> Vec<(&'a 
             }
             n += 1;
         };
-        out.push((it, label));
+        out.push((idx, label));
     }
     out
 }
@@ -143,17 +248,22 @@ impl Share {
         self.name.is_some()
     }
     pub fn out(&self) -> ShareOut {
+        self.out_with(|p| p.to_string())
+    }
+    /// `out` with real paths shown as `client` maps them (a user's "My notes/…").
+    pub fn out_with(&self, client: impl Fn(&str) -> String) -> ShareOut {
         let items = if self.is_person() {
             labeled(&self.items)
                 .into_iter()
-                .map(|(i, label)| ItemOut { path: i.path.clone(), is_dir: i.is_dir, perm: i.perm, label })
+                .map(|(i, label)| ItemOut { path: client(&i.path), is_dir: i.is_dir, perm: i.perm, label })
                 .collect()
         } else {
-            vec![ItemOut { path: self.path.clone(), is_dir: self.is_dir, perm: self.perm, label: self.label().to_string() }]
+            vec![ItemOut { path: client(&self.path), is_dir: self.is_dir, perm: self.perm, label: self.label().to_string() }]
         };
         ShareOut {
+            kind: if self.is_person() { "person" } else { "link" },
             token: self.token.clone(),
-            path: (!self.is_person()).then(|| self.path.clone()),
+            path: (!self.is_person()).then(|| client(&self.path)),
             is_dir: self.is_dir,
             perm: self.perm,
             expires_at: self.expires_at,
@@ -252,9 +362,27 @@ pub struct Root {
     pub edit: bool,
     /// A user's own space ("My notes").
     pub own: bool,
+    /// The owner's whole vault (the owner scope's first root).
+    pub vault: bool,
+    /// Owner scope: an item shared with the owner, under `SHARED_ROOT`.
+    pub incoming: bool,
+    /// Whose notes these are: None = the owner's vault, Some = a user id.
+    pub by: Option<String>,
+    /// Display name of who shares it ("you" for your own), for the UI.
+    pub from: String,
 }
 
 impl Root {
+    fn new(real: &str, label: String, file: bool, edit: bool, by: Option<&str>) -> Self {
+        Root { real: real.to_string(), label, file, edit, own: false, vault: false, incoming: false, by: by.map(str::to_string), from: String::new() }
+    }
+
+    /// The private space this root's notes live in (a user's), if any: what
+    /// it references must stay inside it.
+    pub fn space(&self) -> Option<String> {
+        self.by.as_deref().map(crate::users::space_of)
+    }
+
     /// A shared note ("page"), as opposed to a folder or a plain file.
     pub fn is_page(&self) -> bool {
         self.file && is_md(&self.real)
@@ -264,12 +392,20 @@ impl Root {
     /// Read-only pages may fetch anything their note references. Edit pages
     /// could add references at will, so they are also confined to the note's
     /// folder and its subfolders.
+    /// A page from a user's space never fetches anything outside that space.
     pub fn page_can_fetch(&self, real: &str) -> bool {
-        self.is_page() && (!self.edit || is_at_or_under(real, parent(&self.real)))
+        self.is_page() && in_namespace(self.by.as_deref(), real) && (!self.edit || is_at_or_under(real, parent(&self.real)))
     }
 
+    /// The vault root (`""`) holds no dot folders (`.burrow`, the spaces).
     fn contains(&self, real: &str) -> bool {
-        if self.file { real == self.real } else { is_at_or_under(real, &self.real) }
+        if self.file {
+            real == self.real
+        } else if self.real.is_empty() {
+            !real.starts_with('.')
+        } else {
+            is_at_or_under(real, &self.real)
+        }
     }
 }
 
@@ -290,39 +426,82 @@ pub struct Scope {
     pub token: Option<String>,
     /// Signed-in user: their id. The scope is then virtual like a person share's.
     pub user: Option<String>,
+    /// A link's sharer (None for the owner's links and for accounts).
+    pub link_by: Option<String>,
+}
+
+/// Roots of `sources`' items in order, labels deduplicated after `taken`;
+/// an item outside its sharer's namespace is left out.
+fn source_roots(taken: &[(&str, &str)], sources: &[Source]) -> Vec<Root> {
+    let mut items: Vec<Item> = Vec::new();
+    let mut whose: Vec<usize> = Vec::new();
+    for (si, s) in sources.iter().enumerate() {
+        for it in s.items.iter().filter(|i| in_namespace(s.by, &i.path)) {
+            items.push(it.clone());
+            whose.push(si);
+        }
+    }
+    label_indices(taken, &items)
+        .into_iter()
+        .map(|(i, label)| {
+            let it = &items[i];
+            let s = &sources[whose[i]];
+            let mut r = Root::new(&it.path, label, !it.is_dir, item_perm(&it.path, it.is_dir, it.perm) == Perm::Edit, s.by);
+            r.from = s.from.to_string();
+            r
+        })
+        .collect()
 }
 
 impl Scope {
+    /// The owner's vault alone.
     pub fn owner() -> Self {
-        Self { roots: vec![Root { real: String::new(), label: String::new(), file: false, edit: true, own: false }], person: None, label: String::new(), token: None, user: None }
+        Self::owner_with(&[])
+    }
+
+    /// The owner: the vault, mapped at the client root exactly as always,
+    /// plus the items users shared with the owner, under `SHARED_ROOT`.
+    pub fn owner_with(sources: &[Source]) -> Self {
+        let mut vault = Root::new("", String::new(), false, true, None);
+        vault.vault = true;
+        vault.from = "you".into();
+        let mut roots = vec![vault];
+        roots.extend(source_roots(&[], sources).into_iter().map(|mut r| {
+            r.incoming = true;
+            r
+        }));
+        Self { roots, person: None, label: String::new(), token: None, user: None, link_by: None }
     }
 
     pub fn for_share(s: &Share) -> Self {
-        let root = |path: &str, is_dir: bool, perm: Perm, label: String| Root {
-            real: path.to_string(),
-            label,
-            file: !is_dir,
-            edit: item_perm(path, is_dir, perm) == Perm::Edit,
-            own: false,
-        };
+        let by = s.by.as_deref();
+        let root = |path: &str, is_dir: bool, perm: Perm, label: String| Root::new(path, label, !is_dir, item_perm(path, is_dir, perm) == Perm::Edit, by);
         let roots = if s.is_person() {
-            labeled(&s.items).into_iter().map(|(i, l)| root(&i.path, i.is_dir, i.perm, l)).collect()
+            labeled(&s.items).into_iter().filter(|(i, _)| in_namespace(by, &i.path)).map(|(i, l)| root(&i.path, i.is_dir, i.perm, l)).collect()
         } else {
             vec![root(&s.path, s.is_dir, s.perm, String::new())]
         };
-        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None }
+        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None, link_by: s.by.clone() }
     }
 
     /// A signed-in user: "My notes" (their space, edit and manage) first, then
     /// the items of their linked person shares, in share order, labels
     /// deduplicated as in a person share ("My notes" is never reused).
     pub fn for_user(id: &str, name: &str, space: &str, linked: &[Share]) -> Self {
-        let items: Vec<Item> = linked.iter().filter(|s| s.is_person()).flat_map(|s| s.items.iter().cloned()).collect();
-        let mut roots = vec![Root { real: space.to_string(), label: crate::users::MY_NOTES.to_string(), file: false, edit: true, own: true }];
-        for (i, label) in labeled_after(&[(space, crate::users::MY_NOTES)], &items) {
-            roots.push(Root { real: i.path.clone(), label, file: !i.is_dir, edit: item_perm(&i.path, i.is_dir, i.perm) == Perm::Edit, own: false });
-        }
-        Self { roots, person: Some(name.to_string()), label: name.to_string(), token: None, user: Some(id.to_string()) }
+        let sources: Vec<Source> = linked.iter().filter(|s| s.is_person()).map(|s| Source { by: s.by.as_deref(), from: "", items: &s.items }).collect();
+        Self::for_user_with(id, name, space, &sources)
+    }
+
+    /// `for_user` from item sources: linked person links, then account shares.
+    pub fn for_user_with(id: &str, name: &str, space: &str, sources: &[Source]) -> Self {
+        let mut mine = Root::new(space, crate::users::MY_NOTES.to_string(), false, true, Some(id));
+        mine.own = true;
+        mine.from = "you".into();
+        let mut roots = vec![mine];
+        // Nothing of the user's own space comes back as someone else's item.
+        let theirs: Vec<Source> = sources.iter().filter(|s| s.by != Some(id)).map(|s| Source { by: s.by, from: s.from, items: s.items }).collect();
+        roots.extend(source_roots(&[(space, crate::users::MY_NOTES)], &theirs));
+        Self { roots, person: Some(name.to_string()), label: name.to_string(), token: None, user: Some(id.to_string()), link_by: None }
     }
 
     /// The owner: neither a share nor a user.
@@ -370,20 +549,38 @@ impl Scope {
         self.root_idx(real).map(|i| &self.roots[i])
     }
 
+    /// The owner's path below `SHARED_ROOT` (uncleaned), if `client` is there.
+    fn shared_rest<'a>(&self, client: &'a str) -> Option<&'a str> {
+        if !self.is_owner() {
+            return None;
+        }
+        let c = client.trim_matches('/');
+        if c == SHARED_ROOT { Some("") } else { c.strip_prefix(SHARED_ROOT)?.strip_prefix('/') }
+    }
+
+    /// `notes::clean`, but also accepting the owner's `SHARED_ROOT` paths.
+    pub fn client_clean(&self, client: &str) -> ApiResult<String> {
+        match self.shared_rest(client) {
+            Some(rest) => Ok(join(SHARED_ROOT, &clean(rest)?)),
+            None => clean(client),
+        }
+    }
+
     /// Client path → real path.
     pub fn to_real(&self, client: &str) -> ApiResult<String> {
-        let c = clean(client)?;
-        let (root, rest) = match self.legacy() {
-            Some(r) => (r, c.as_str()),
-            None => {
+        let shared = self.shared_rest(client);
+        let c = clean(shared.unwrap_or(client))?;
+        let (root, rest, virt) = match self.legacy() {
+            Some(r) if shared.is_none() => (r, c.as_str(), false),
+            _ => {
                 let (first, rest) = c.split_once('/').unwrap_or((c.as_str(), ""));
-                let r = self.roots.iter().find(|r| !first.is_empty() && r.label == first).ok_or_else(|| ApiError::not_found("not found"))?;
-                (r, rest)
+                let r = self.roots.iter().find(|r| !first.is_empty() && r.label == first && r.incoming == shared.is_some()).ok_or_else(|| ApiError::not_found("not found"))?;
+                (r, rest, true)
             }
         };
         if root.file {
             // A legacy link also accepts "" and the file's own name; an item only its label.
-            let ok = rest.is_empty() || (self.legacy().is_some() && rest == basename(&root.real));
+            let ok = rest.is_empty() || (!virt && rest == basename(&root.real));
             if ok { Ok(root.real.clone()) } else { Err(ApiError::not_found("not found")) }
         } else {
             Ok(join(&root.real, rest))
@@ -394,7 +591,7 @@ impl Scope {
     pub fn to_client(&self, real: &str) -> Option<String> {
         let r = self.root_of(real)?;
         let rest = if r.file {
-            if self.is_virtual() { "" } else { basename(&r.real) }
+            if self.is_virtual() || r.incoming { "" } else { basename(&r.real) }
         } else if r.real.is_empty() {
             real
         } else if real == r.real {
@@ -402,13 +599,39 @@ impl Scope {
         } else {
             real.strip_prefix(&r.real)?.strip_prefix('/')?
         };
-        Some(join(&r.label, rest))
+        let path = join(&r.label, rest);
+        Some(if r.incoming { join(SHARED_ROOT, &path) } else { path })
     }
 
     /// Whether `client` names something at the top level of a person share's
-    /// virtual root (an item itself, or a new entry beside the items).
+    /// virtual root (an item itself, or a new entry beside the items), or the
+    /// owner's `SHARED_ROOT` or an entry right below it.
     pub fn at_virtual_root(&self, client: &str) -> bool {
+        if let Some(rest) = self.shared_rest(client) {
+            return clean(rest).is_ok_and(|c| !c.contains('/'));
+        }
         self.is_virtual() && clean(client).is_ok_and(|c| !c.contains('/'))
+    }
+
+    /// Whether `real` is the caller's own (the owner's vault, a user's "My
+    /// notes"): the only paths they may share.
+    pub fn owns(&self, real: &str) -> bool {
+        self.root_of(real).is_some_and(|r| r.vault || r.own)
+    }
+
+    /// Client path of `real` in the caller's own namespace.
+    pub fn own_client(&self, real: &str) -> Option<String> {
+        let r = self.roots.iter().find(|r| (r.vault || r.own) && r.contains(real))?;
+        if r.vault {
+            return Some(real.to_string());
+        }
+        let rest = if real == r.real { "" } else { real.strip_prefix(&r.real)?.strip_prefix('/')? };
+        Some(join(&r.label, rest))
+    }
+
+    /// The owner's items from users (under `SHARED_ROOT`).
+    pub fn incoming(&self) -> impl Iterator<Item = &Root> {
+        self.roots.iter().filter(|r| r.incoming)
     }
 
     /// May the visitor write the file at `real`?
@@ -437,9 +660,9 @@ impl Scope {
         self.roots.iter().any(|r| r.edit && !r.file)
     }
 
-    /// History of `real` is visible: owner, or inside an edit folder root.
+    /// History of `real` is visible: the owner's vault, or inside an edit folder root.
     pub fn history_at(&self, real: &str) -> bool {
-        self.is_owner() || self.root_of(real).is_some_and(|r| r.edit && !r.file)
+        self.root_of(real).is_some_and(|r| r.vault || (r.edit && !r.file))
     }
 
     /// The page root whose note is `real`, if `real` is a shared page itself.
@@ -453,7 +676,9 @@ impl Scope {
     /// page item if there is exactly one.
     pub fn page(&self, page: Option<&str>) -> ApiResult<&Root> {
         let not_page = || ApiError::bad("not a shared page");
-        if let Some(r) = self.legacy() {
+        if let Some(r) = self.legacy()
+            && !page.is_some_and(|p| self.shared_rest(p).is_some())
+        {
             return if r.is_page() { Ok(r) } else { Err(not_page()) };
         }
         match page.map(str::trim).filter(|p| !p.is_empty()) {
@@ -478,7 +703,7 @@ impl Scope {
         if r.file {
             return Vec::new();
         }
-        self.roots.iter().enumerate().filter(|(j, o)| *j != i && o.real != r.real && is_at_or_under(&o.real, &r.real)).map(|(_, o)| o.real.as_str()).collect()
+        self.roots.iter().enumerate().filter(|(j, o)| *j != i && o.real != r.real && r.contains(&o.real)).map(|(_, o)| o.real.as_str()).collect()
     }
 }
 
@@ -523,6 +748,7 @@ mod tests {
             created_at: 0,
             name: None,
             items: Vec::new(),
+            by: None,
         }
     }
 
@@ -688,6 +914,7 @@ mod tests {
             created_at: 0,
             name: Some("Maja".into()),
             items: items.iter().map(|&(p, d, perm)| Item { path: p.into(), is_dir: d, perm }).collect(),
+            by: None,
         }
     }
 

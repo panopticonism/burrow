@@ -357,7 +357,9 @@ async function boot() {
 function meOf(r) {
   const kind = r && (r.kind || (r.owner ? 'owner' : null));
   if (kind !== 'owner' && kind !== 'user') return null;
-  return { kind, name: r.name || '', username: r.username || '', space: r.space || null, items: Array.isArray(r.items) ? r.items : null };
+  return { kind, name: r.name || '', username: r.username || '', space: r.space || null, items: Array.isArray(r.items) ? r.items : null,
+    // the owner: what users shared with them, under a reserved top-level segment (".shared")
+    shared_root: kind === 'owner' && typeof r.shared_root === 'string' && r.shared_root ? r.shared_root : null };
 }
 // After signing up from a link the page reloads into the new account: say hello once.
 function welcome() {
@@ -396,6 +398,9 @@ function setPerms() {
     Object.assign(S, { user: true, person: true, canShare: false, fileShare: false, rootFile: false, items, canEdit: true, canManage: true,
       home: (items.find(i => i.own) || items[0]).label });
   } else Object.assign(S, { canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false, person: false, items: [], user: false, home: '' });
+  // the owner's "Shared with you": items (by label) under S.inRoot, with a user's per-item rules
+  S.inRoot = !S.token && S.me && S.me.kind === 'owner' ? S.me.shared_root || '.shared' : null;
+  S.inItems = S.inRoot && S.me.items ? S.me.items.filter(i => i && i.label && !i.own) : [];
 }
 // A user's roots. Without `items` from /api/me, "My notes" is theirs and anything else in the tree is
 // treated as view-only (loadTree adds those) until the server says otherwise.
@@ -432,6 +437,62 @@ function grantFor(s, path) {
   for (const it of sharesItems(s)) if ((it.path === path || (it.is_dir && underPath(path, it.path))) && (!best || it.path.length > best.path.length)) best = it;
   return best;
 }
+// Three kinds of share: "account" (to another account, by username; never a link), "person" (one
+// link per person) and "link" (a one-off link). Servers from before accounts send no `kind`.
+const shareKind = s => (!s ? null : s.kind || (s.to ? 'account' : s.name ? 'person' : 'link'));
+const isAccount = s => shareKind(s) === 'account';
+const isPerson = s => shareKind(s) === 'person';
+// who an account share is to: { username, name } (the name falls back to the username)
+const acctOf = s => {
+  const to = (s && s.to) || {};
+  const username = to.username || '';
+  return { username, name: (s && s.name) || to.name || username };
+};
+// path -> { people: [{ name, perm }], links: [perm] }: who reaches each item you share
+function sharedMap(all) {
+  const m = new Map();
+  for (const s of all || []) for (const it of sharesItems(s)) {
+    if (it.path == null) continue;
+    const e = m.get(it.path) || { people: [], links: [] };
+    m.set(it.path, e);
+    if (isAccount(s)) e.people.push({ name: acctOf(s).name, perm: it.perm, account: true });
+    else if (isPerson(s)) e.people.push({ name: s.name, perm: it.perm });
+    else e.links.push(it.perm);
+  }
+  return m;
+}
+// Shared-with-you items grouped by who shared them ("From Maja"), in first-seen order of `nodes`.
+// `fromOf(node)` gives the sharer's name (or '' when unknown).
+function bySharer(nodes, fromOf) {
+  const groups = [];
+  for (const n of nodes) {
+    const f = fromOf(n) || '';
+    let g = groups.find(x => x.from === f);
+    if (!g) groups.push(g = { from: f, nodes: [] });
+    g.nodes.push(n);
+  }
+  // named sharers alphabetically, an unknown sharer last
+  return groups.sort((a, b) => (!a.from) - (!b.from) || a.from.localeCompare(b.from));
+}
+// Username suggestions: people shared with before, matching what's typed (start of username or
+// name), minus those in `skip` (usernames that already have access) and yourself.
+function suggestPeople(recent, q, skip = [], self = '') {
+  q = String(q || '').trim().toLowerCase().replace(/^@/, '');
+  const out = [];
+  for (const p of recent || []) {
+    if (!p || !p.username || p.username === self || skip.includes(p.username) || out.some(o => o.username === p.username)) continue;
+    const name = String(p.name || '').toLowerCase();
+    if (!q || p.username.startsWith(q) || name.startsWith(q) || name.split(/\s+/).some(w => w.startsWith(q))) out.push(p);
+  }
+  return out.slice(0, 6);
+}
+// Can the signed-in account share `p`? Only what it owns: the owner's vault (never what others
+// shared into `inRoot`), a user's My notes (`home`; its pages and folders, not the space itself).
+function ownsPath(p, { user, home, inRoot }) {
+  if (p == null) return false;
+  if (user) return !!home && p.startsWith(home + '/');
+  return !(inRoot && (p === inRoot || p.startsWith(inRoot + '/')));
+}
 // ---------- end share items ----------
 // ---------- accounts (pure; tested in isolation by tests/users.test.mjs) ----------
 // Usernames: 2–32 of a–z, 0–9, dot, dash and underscore, lowercase; a few are reserved.
@@ -459,33 +520,45 @@ function passwordError(pw, again) {
 // What the account button and avatar call someone.
 const displayName = me => (me && (me.name || (me.username ? '@' + me.username : ''))) || 'Your account';
 // ---------- end accounts ----------
-const itemOf = p => (S.person ? itemIn(S.items, p) : null);
+// The owner's incoming items: `p` relative to S.inRoot ('' for the section itself), else null.
+const inRel = p => (S.inRoot && p != null && (p === S.inRoot || String(p).startsWith(S.inRoot + '/')) ? String(p).slice(S.inRoot.length + 1) : null);
+// per-item rules: a person link or user (S.items), the owner's incoming items (S.inItems), else all
+const ruled = (p, f, all) => { if (S.person) return f(S.items, p); const r = inRel(p); return r != null ? f(S.inItems, r) : all; };
+const itemOf = p => ruled(p, itemIn, null);
 const itemEdit = itemEditable;
 // edit the text of the note (or .base) at p
-const editAt = p => (S.person ? itemEditable(itemOf(p)) : S.canEdit);
-const manageIn = dir => (S.person ? itemManage(S.items, dir) : S.canManage);
-const alterAt = p => (S.person ? itemAlter(S.items, p) : S.canManage);
+const editAt = p => ruled(p, (its, q) => itemEditable(itemIn(its, q)), S.canEdit);
+const manageIn = dir => ruled(dir, itemManage, S.canManage);
+const alterAt = p => ruled(p, itemAlter, S.canManage);
 // version history for p: the owner and edit folder items (like edit folder shares)
-const histAt = p => (S.person ? itemManage(S.items, p) : S.canManage);
-const pageItem = p => S.person && itemPage(S.items, p);
+const histAt = p => ruled(p, itemManage, S.canManage);
+const pageItem = p => ruled(p, itemPage, false);
+// a move: inside one edit folder item when per-item rules apply; never into or out of "Shared with you"
+function moveOk(from, dest) {
+  if (S.person) return itemMove(S.items, from, dest);
+  const a = inRel(from), b = inRel(dest);
+  if (a != null || b != null) return a != null && b != null && itemMove(S.inItems, a, b);
+  return manageIn(dest);
+}
+// someone else's item, shared with you (a user's or the owner's "Shared with you")
+const othersAt = p => (S.user ? !inside(p, S.home) : inRel(p) != null);
+// share `p`: only what you own (the owner's vault, a user's My notes); never on a share link
+const canShareAt = p => !S.token && ownsPath(p, { user: S.user, home: S.home, inRoot: S.inRoot });
+// who shared the item at `p` with you ('' when unknown)
+const fromAt = p => { const it = itemOf(p); return it && it.from && it.from !== 'you' ? it.from : ''; };
 // the owner's own app (not a share link, not a user account)
 const owner = () => !S.token && !S.user;
 
-// ---------- what you share (owner): a marker on shared rows in the tree and on the Share button ----------
+// ---------- what you share (owner and users): a marker on shared rows in the tree and on the Share button ----------
 S.shared = new Map(); // path -> { people: [{ name, perm }], links: [perm] }
+// signed in (the owner or a user), not on a share link
+const account = () => !S.token;
 function setShared(all) {
-  if (!owner()) return;
-  const m = new Map();
-  for (const s of all || []) for (const it of sharesItems(s)) {
-    if (it.path == null) continue;
-    const e = m.get(it.path) || { people: [], links: [] };
-    m.set(it.path, e);
-    if (isPerson(s)) e.people.push({ name: s.name, perm: it.perm }); else e.links.push(it.perm);
-  }
-  S.shared = m;
+  if (!account()) return;
+  S.shared = sharedMap(all);
   renderTree(); updateShareBtn();
 }
-async function refreshShared() { if (owner()) try { setShared(await api('GET', '/api/shares')); } catch {} }
+async function refreshShared() { if (account()) try { setShared(await api('GET', '/api/shares')); } catch {} }
 function sharedText(e) {
   const who = e.people.map(x => x.name + (x.perm === 'edit' ? ' (can edit)' : ' (can view)'));
   if (e.links.length) who.push(e.links.length === 1 ? 'a link' : e.links.length + ' links');
@@ -505,12 +578,24 @@ function sharedAt(path) {
 function updateShareBtn() {
   const b = U.shareBtn;
   if (!b) return;
+  // someone else's page: only its owner can share it (the button stays, says why, does nothing)
+  const theirs = !!cur && !canShareAt(cur.path);
+  b.classList.toggle('is-locked', theirs);
+  b.setAttribute('aria-disabled', String(theirs));
+  if (theirs) {
+    b.classList.remove('is-shared');
+    b.replaceChildren('Share');
+    b.title = NOT_YOURS;
+    return;
+  }
   const all = cur ? sharedAt(cur.path) : [];
   b.classList.toggle('is-shared', all.length > 0);
   b.replaceChildren(...(all.length ? [el('span.sh-btn-ico', { html: all.some(x => x.e.people.length) ? I.people : I.link }), 'Shared'] : ['Share']));
   b.title = all.map(x => sharedText(x.e) + (x.path === cur.path ? '' : ' (through “' + label(x.path, true) + '”)')).join('\n');
 }
 const shareTitle = () => (S.info && S.info.kind === 'person' ? 'Shared with you' : S.info.name);
+const NOT_YOURS = 'Only the owner can share this';
+
 
 // ---------- shell ----------
 function iconBtn(icon, title, onclick, extra = '') {
@@ -537,7 +622,8 @@ function buildShell() {
   // Version history: the owner and edit folder shares (read and page shares get 403).
   U.histBtn = S.canManage ? iconBtn('clock', 'Version history', toggleHistory, '.hist-btn') : null;
   if (U.histBtn) { U.histBtn.hidden = true; U.histBtn.setAttribute('aria-expanded', 'false'); }
-  U.shareBtn = !owner() ? null : el('button.btn.small', { type: 'button', text: 'Share', disabled: true, onclick: () => cur && shareDialog(cur.path, false) });
+  U.shareBtn = !account() ? null : el('button.btn.small.share-btn', { type: 'button', text: 'Share', disabled: true,
+    onclick: () => { if (!cur) return; if (!canShareAt(cur.path)) return toast(NOT_YOURS + '.'); shareDialog(cur.path, false); } });
   // Print and export (and Download for an attachment), for share visitors too
   U.pageBtn = iconBtn('more', 'Page options', e => pageMenu(e.currentTarget), '.page-btn');
   U.pageBtn.hidden = true;
@@ -555,7 +641,7 @@ function buildShell() {
       el('button.side-btn', { type: 'button', title: 'Upload files (or drop them on a folder)', onclick: () => pickUpload(S.home) }, el('span', { html: I.upload }), 'Upload')),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
-      !S.user && el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.link }), 'Shared links'),
+      el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.people }), 'Sharing'),
       !S.user && (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
         U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' }))),
       U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
@@ -568,7 +654,7 @@ function buildShell() {
     !S.fileShare && iconBtn('menu', 'Toggle sidebar', () => U.shell.classList.toggle('side-open'), '.menu-btn'),
     U.crumbs, el('span.grow'), U.status, U.histBtn, U.shareBtn, U.pageBtn, U.helpBtn);
 
-  U.shareBar = (share || S.user) && el('div.sharebar');
+  U.shareBar = el('div.sharebar');
   setShareBar(null);
 
   U.main = el('main.main', {}, top, U.shareBar, U.banner, el('div.scroll', {}, U.page, U.viewer, U.trash, U.settings, U.empty));
@@ -586,18 +672,22 @@ function buildShell() {
 // "Shared · Can edit": a person share says it for the open page's item. Never the name the owner gave them.
 function setShareBar(path) {
   if (!U.shareBar) return;
-  // a user's own notes aren't shared with them: no bar there (nor on Settings or with nothing open)
-  if (S.user) { U.shareBar.hidden = !path || inside(path, S.home); if (U.shareBar.hidden) return; }
-  const ed = S.person ? (path ? editAt(path) : null) : S.canEdit;
-  fill(U.shareBar, el('span', { html: ed ? I.link : I.lock }), el('span', { text: 'Shared' }),
+  // an account's own notes aren't shared with it: the bar shows only on what others shared with you
+  // (nor on Settings or with nothing open)
+  if (account()) { U.shareBar.hidden = !path || !othersAt(path); if (U.shareBar.hidden) return; }
+  const ed = S.person || inRel(path) != null ? (path ? editAt(path) : null) : S.canEdit;
+  // between accounts the sharer is named ("Shared by Maja"); a link never names anyone
+  const from = account() ? fromAt(path) : '';
+  fill(U.shareBar, el('span', { html: ed ? I.link : I.lock }), el('span', { text: from ? 'Shared by ' : 'Shared' }), from && el('strong.sb-from', { text: from }),
     ed != null && el('span', { text: ' · ' }), ed != null && el('strong', { text: ed ? 'Can edit' : 'View only' }));
 }
 // A person share's items can change while it's open (the owner adds, removes or retunes them).
 async function refreshInfo() {
-  if (!S.person) return;
-  if (S.user) {
+  if (!S.person && !owner()) return;
+  if (S.user || owner()) {
+    // a user's items, or what users shared with the owner
     let m; try { m = meOf(await api('GET', '/api/me')); } catch { return; }
-    if (!S.started || !m || m.kind !== 'user' || JSON.stringify(m) === JSON.stringify(S.me)) return;
+    if (!S.started || !m || m.kind !== S.me.kind || JSON.stringify(m) === JSON.stringify(S.me)) return;
     S.me = m; setPerms(); renderTree(); setAcct();
     if (cur) applyPerms(cur.path);
     return;
@@ -693,6 +783,16 @@ async function loadTree() {
   walk(S.tree);
   S.paths = null;
   if (S.user) for (const n of S.tree) if (!S.items.some(i => i.label === n.path)) S.items.push({ label: n.path, is_dir: !!n.dir, perm: 'read' });
+  // the owner: what users shared with you comes as one node (S.inRoot), shown as its own section
+  S.inTree = [];
+  if (S.inRoot) {
+    const i = S.tree.findIndex(n => n.path === S.inRoot);
+    if (i >= 0) {
+      S.inTree = S.tree[i].children || [];
+      S.tree = S.tree.filter((_, j) => j !== i);
+      for (const n of S.inTree) { const l = base(n.path); if (!S.inItems.some(x => x.label === l)) S.inItems.push({ label: l, is_dir: !!n.dir, perm: 'read' }); }
+    }
+  }
   renderTree();
   refreshShared(); // shares follow moves and deletes on the server
 }
@@ -714,9 +814,10 @@ function renderTree() {
     el('span.ico', { html: nodeIcon(n) }),
     el('span.name', { text: label(n.path, n.dir) }),
     // mixed access: the read items say so
-    S.person && S.canEdit && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.lock }),
-    owner() && S.shared && S.shared.get(n.path) && el('span.sh-ico', { title: sharedText(S.shared.get(n.path)), 'aria-label': sharedText(S.shared.get(n.path)), html: S.shared.get(n.path).people.length ? I.people : I.link }),
-    (alterAt(n.path) || (n.dir && manageIn(n.path)) || S.canShare || (n.dir && canZip()) || isFile(n)) && el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
+    ((S.person && S.canEdit) || inRel(n.path) != null) && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.lock }),
+    account() && S.shared && S.shared.get(n.path) && el('span.sh-ico', { title: sharedText(S.shared.get(n.path)), 'aria-label': sharedText(S.shared.get(n.path)), html: S.shared.get(n.path).people.length ? I.people : I.link }),
+    (alterAt(n.path) || (n.dir && manageIn(n.path)) || canShareAt(n.path) || (n.dir && canZip()) || isFile(n)) && el('button.more'
+, { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
     row.style.setProperty('--depth', depth);
     out.push(row);
     if (isOpen) {
@@ -724,15 +825,28 @@ function renderTree() {
       else { const e = el('div.row.hint', { text: 'Empty folder' }); e.style.setProperty('--depth', depth + 1); out.push(e); }
     }
   });
+  // "Shared with you", grouped by who shared it: "From Maja", "From Robin"
+  const sharedSection = nodes => {
+    if (!nodes.length) return;
+    out.push(el('h2.side-head.side-head-2', { text: 'Shared with you' }));
+    for (const g of bySharer(nodes, n => fromAt(n.path))) {
+      if (g.from) out.push(el('h3.side-sub', { text: 'From ' + g.from }));
+      walk(g.nodes, 0);
+    }
+  };
   if (S.user) {
     // My notes is a section (its pages at the top level), then the shared items as on a person link
     const home = S.tree.find(n => n.path === S.home), rest = S.tree.filter(n => n !== home);
     out.push(el('h2.side-head', { text: 'My notes' }));
     if (home && home.children && home.children.length) walk(home.children, 0);
     else out.push(el('p.tree-empty', { text: 'No pages yet.' }));
-    if (rest.length) { out.push(el('h2.side-head.side-head-2', { text: 'Shared with you' })); walk(rest, 0); }
-  } else walk(S.tree, 0);
-  if (!S.tree.length && !S.user) out.push(el('p.tree-empty', { text: S.person ? 'Nothing is shared with you right now.' : S.canManage ? 'No pages yet.' : 'No pages shared.' }));
+    sharedSection(rest);
+  } else {
+    walk(S.tree, 0);
+    if (!S.tree.length) out.push(el('p.tree-empty', { text: S.person ? 'Nothing is shared with you right now.' : S.canManage ? 'No pages yet.' : 'No pages shared.' }));
+    if (S.inTree && S.inTree.length) sharedSection(S.inTree);
+  }
+
   U.tree.replaceChildren(...out);
   markActive();
 }
@@ -807,7 +921,8 @@ function bindTree() {
     return n && n.dir ? n.path : parentOf(row.dataset.path);
   };
   // a person share: only within the same edit folder item
-  const canDrop = (from, dest) => from && !inside(dest, from) && parentOf(from) !== dest && (S.person ? itemMove(S.items, from, dest) : manageIn(dest));
+  const canDrop = (from, dest) => from && !inside(dest, from) && parentOf(from) !== dest && moveOk(from, dest);
+
   const mark = dest => {
     t.querySelectorAll('.drop').forEach(x => x.classList.remove('drop'));
     t.classList.remove('drop-root');
@@ -917,9 +1032,16 @@ async function move(from, to) {
   return true;
 }
 
+// Where a deleted item goes: your own trash, or the trash of whoever shared its folder with you.
+function trashText(p) {
+  if (owner() && inRel(p) == null) return 'You can restore it from Trash in the sidebar.';
+  if (S.user && S.home && inside(p, S.home)) return 'It goes to a trash of your own, which the owner can’t see. It can’t be restored from Burrow yet.';
+  const from = fromAt(p);
+  return from ? `It goes to ${from}’s trash.` : 'The owner can restore it from their trash.';
+}
 async function del(n) {
   const what = label(n.path, n.dir);
-  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + (owner() ? 'You can restore it from Trash in the sidebar.' : S.user && S.home && inside(n.path, S.home) ? 'It goes to a trash of your own, which the owner can’t see. It can’t be restored from Burrow yet.' : 'The owner can restore it from their trash.'), ok: 'Move to trash', danger: true })) return;
+  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + trashText(n.path), ok: 'Move to trash', danger: true })) return;
   const affected = cur && inside(cur.path, n.path);
   if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
   try { await api('POST', '/api/delete', { path: n.path }); }
@@ -1221,7 +1343,7 @@ function itemMenu(n, anchor, at) {
   if (isFile(n)) items.push(['Download', () => download(n.path)]);
   if (n.dir && canZip()) items.push(['Export folder (.zip)', () => exportZip(n.path)], null);
   if (alterAt(n.path)) items.push(['Rename', () => renameInline(n)]);
-  if (S.canShare) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
+  if (canShareAt(n.path)) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
   if (alterAt(n.path)) items.push(null, ['Move to trash', () => del(n), 'danger']);
   openMenu(items, anchor, at);
 }
@@ -1287,14 +1409,15 @@ function askConfirm({ title, body, ok, danger = false }) {
 //    files), each with its own permission. The link never changes; revoking it ends everything.
 //  - "anyone with the link": a one-off link to a single item (the original kind; `name` is null).
 const shareUrl = s => location.origin + '/s/' + s.token;
-const isPerson = s => !!(s && s.name);
 const permText = p => (p === 'edit' ? 'Can edit' : 'Can view');
 const PERMS = [['read', 'Can view'], ['edit', 'Can edit']];
 const EXPIRY = [['0', 'Never expires'], ['1', 'Expires in 1 day'], ['7', 'Expires in 7 days'], ['30', 'Expires in 30 days']];
 const expiresIn = days => (+days ? Math.floor(Date.now() / 1000) + +days * 86400 : null);
 // what an item of `path` may be given: attachments are view-only (there's nothing to edit in one)
 const kindOf = (path, isDir) => (isDir ? 'folder' : isNotePath(path) ? 'page' : 'file');
-const itemName = (path, isDir) => (path === '' ? 'All notes' : isDir ? path : isNotePath(path) ? stem(path) : path);
+// a user's paths start with "My notes/": what they share is always theirs, so names leave it out
+const ownPath = p => (S.user && S.home && String(p).startsWith(S.home + '/') ? String(p).slice(S.home.length + 1) : p);
+const itemName = (path, isDir) => (path === '' ? 'All notes' : isDir ? ownPath(path) : isNotePath(path) ? stem(ownPath(path)) : ownPath(path));
 
 function expiryText(s) {
   if (!s.expires_at) return 'No expiry';
@@ -1423,49 +1546,167 @@ function personCreated(s, onDone) {
   return box;
 }
 
+// People with an account here, picked by their exact username (never from a list of accounts):
+// type it, press Enter or Add, confirm the name it belongs to, pick the access, Share.
+// People you've shared with before are suggested as you type. done(share) after sharing.
+let recentP = null;
+const recentPeople = () => (recentP ??= api('GET', '/api/people/recent').then(r => (Array.isArray(r) ? r : []), () => { recentP = null; return []; }));
+let sugSeq = 0;
+function addPeople({ path, isDir, has, onDone }) {
+  const file = kindOf(path, isDir) === 'file';
+  const lid = 'sug' + (++sugSeq);
+  const inp = el('input.ap-input', {
+    type: 'text', placeholder: 'Add people by username', maxlength: '40', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
+    role: 'combobox', 'aria-label': 'Username', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': lid,
+  });
+  const addBtn = el('button.btn', { type: 'submit', text: 'Add' });
+  const sug = el('div.menu.ap-sug', { id: lid, role: 'listbox', 'aria-label': 'People you’ve shared with', hidden: true });
+  const err = el('p.err.ap-err', { role: 'alert' });
+  const confirmHost = el('div.add-host');
+  let recent = [], active = -1, busy = false;
+  recentPeople().then(r => { recent = r; });
+  const self = (S.me && S.me.username) || '';
+  const opts = () => [...sug.querySelectorAll('.ap-opt')];
+  function setActive(i) {
+    const o = opts();
+    active = o.length ? (i + o.length) % o.length : -1;
+    o.forEach((b, j) => b.setAttribute('aria-selected', String(j === active)));
+    if (active >= 0) { inp.setAttribute('aria-activedescendant', o[active].id); o[active].scrollIntoView({ block: 'nearest' }); }
+    else inp.removeAttribute('aria-activedescendant');
+  }
+  function hideSug() { sug.hidden = true; inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant'); active = -1; }
+  function showSug() {
+    const list = suggestPeople(recent, inp.value, has(), self);
+    if (!list.length || confirmHost.firstChild) return hideSug();
+    fill(sug, el('div.ap-sug-h', { text: 'People you’ve shared with', 'aria-hidden': 'true' }),
+      list.map((p, i) => el('button.menu-item.ap-opt', {
+        type: 'button', role: 'option', id: lid + '-' + i, tabindex: '-1', 'aria-selected': 'false',
+        onmousedown: e => e.preventDefault(), onclick: () => { hideSug(); confirm(p); },
+      }, avatar(p.name || p.username), el('span.ap-opt-m', {}, el('span.ap-opt-n', { text: p.name || p.username }), el('span.ap-opt-u', { text: '@' + p.username })))));
+    sug.hidden = false; inp.setAttribute('aria-expanded', 'true'); active = -1;
+  }
+  inp.addEventListener('input', () => {
+    const c = usernameClean(inp.value);
+    if (c !== inp.value) inp.value = c;
+    err.textContent = '';
+    showSug();
+  });
+  // suggestions on a click or tap (not when the dialog focuses the field for you)
+  inp.addEventListener('click', () => sug.hidden && showSug());
+  inp.addEventListener('blur', () => setTimeout(hideSug, 120));
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (sug.hidden) showSug();
+      if (!sug.hidden) { e.preventDefault(); setActive(active + (e.key === 'ArrowDown' ? 1 : -1)); }
+    } else if (e.key === 'Escape' && !sug.hidden) { e.preventDefault(); e.stopPropagation(); hideSug(); }
+    else if (e.key === 'Enter' && !sug.hidden && active >= 0) { e.preventDefault(); opts()[active].click(); }
+  });
+  // Enter or Add: look the username up, then confirm who it is
+  async function lookup() {
+    const u = usernameClean(inp.value);
+    hideSug();
+    if (!u) { err.textContent = 'Type their username.'; return inp.focus(); }
+    if (u === self) { err.textContent = 'That’s you. Type someone else’s username.'; return inp.focus(); }
+    const known = (recent || []).find(p => p.username === u);
+    if (known) return confirm(known);
+    busy = true; addBtn.disabled = true; err.textContent = '';
+    try {
+      const r = await api('POST', '/api/users/lookup', { username: u });
+      if (!r || !r.exists) { err.textContent = 'No account with that username. Check the spelling with them.'; inp.focus(); inp.select(); return; }
+      if (r.username && r.username === self) { err.textContent = 'That’s you. Type someone else’s username.'; return inp.focus(); }
+      confirm({ username: r.username || u, name: r.name || r.username || u });
+    } catch (x) {
+      err.textContent = x.status === 429 ? 'Too many lookups. Wait a minute, then try again.' : x.message;
+    } finally { busy = false; addBtn.disabled = false; }
+  }
+  // Who it is, the access to give, Share.
+  function confirm(p) {
+    err.textContent = '';
+    if (has().includes(p.username)) { err.textContent = `${p.name || '@' + p.username} can already open this. Change their access above.`; return inp.focus(); }
+    const perm = dropdown(file ? [['read', 'Can view']] : PERMS, { label: 'Access for ' + (p.name || p.username), disabled: file, cls: 'dd-sm' });
+    if (file) perm.title = 'Files are view-only';
+    const ok = el('button.btn.primary.small', { type: 'button', text: 'Share' });
+    const cancel = iconBtn('close', 'Cancel', () => reset(true), '.person-x');
+    ok.addEventListener('click', async () => {
+      ok.disabled = true;
+      try {
+        const s = await api('POST', '/api/shares', { to_username: p.username, perm: perm.value, items: [{ path, perm: perm.value }] });
+        recentP = null;
+        reset(false);
+        toast(`Shared with ${p.name || '@' + p.username}`);
+        onDone && onDone(s);
+      } catch (x) {
+        ok.disabled = false;
+        err.textContent = x.status === 404 ? 'No account with that username. Check the spelling with them.' : x.message;
+      }
+    });
+    fill(confirmHost, el('div.person.ap-confirm', { role: 'group', 'aria-label': 'Share with ' + (p.name || p.username) },
+      avatar(p.name || p.username),
+      el('div.person-main', {}, el('span.person-name', { text: p.name || p.username }), el('span.person-sub', { text: '@' + p.username })),
+      perm, ok, cancel));
+    form.hidden = true;
+    setTimeout(() => ok.focus());
+  }
+  function reset(focus) {
+    fill(confirmHost); form.hidden = false; inp.value = ''; err.textContent = '';
+    if (focus) inp.focus();
+  }
+  const form = el('form.ap-form', { onsubmit: e => { e.preventDefault(); if (!busy) lookup(); } },
+    el('div.ap-field', {}, el('span.ap-at', { html: I.user }), inp, sug), addBtn);
+  return el('div.ap', {}, form, confirmHost, err);
+}
+
 function shareDialog(path, isDir) {
+  if (!canShareAt(path)) return toast(NOT_YOURS + '.');
   const what = kindOf(path, isDir), file = what === 'file';
   const people = el('div.people', {}, el('p.muted', { text: 'Loading…' }));
   const addHost = el('div.add-host');
   const list = el('div.links');
-  let all = [];
+  let all = [], rows = [];
   const refresh = async () => {
     try {
-      // GET /api/shares/for: the shares that include this item or a folder above it
-      let rows;
-      try { rows = await api('GET', '/api/shares/for?path=' + encodeURIComponent(path)); }
-      catch (e) { if (e.status !== 404 && e.status !== 405) throw e; rows = null; }
+      // GET /api/shares/for: the caller's shares that include this item or a folder above it
+      let found;
+      try { found = await api('GET', '/api/shares/for?path=' + encodeURIComponent(path)); }
+      catch (e) { if (e.status !== 404 && e.status !== 405) throw e; found = null; }
       all = await api('GET', '/api/shares');
       setShared(all);
-      rows = (rows || all).filter(s => isPerson(s) && grantFor(s, path));
-      rows.sort((a, b) => a.name.localeCompare(b.name));
+      rows = (found || all).filter(s => (isPerson(s) || isAccount(s)) && grantFor(s, path));
+      // accounts first, then person links; by name
+      rows.sort((a, b) => isPerson(a) - isPerson(b) || (isAccount(a) ? acctOf(a).name : a.name).localeCompare(isAccount(b) ? acctOf(b).name : b.name));
       fill(people, rows.length ? rows.map(s => personRow(s)) : el('p.muted.people-empty', { text: 'Only you can see this ' + what + '.' }));
-      renderAdd(rows);
-      const links = all.filter(s => !isPerson(s) && (sharesItems(s)[0] || {}).path === path).sort((a, b) => b.created_at - a.created_at);
+      renderAdd();
+      const links = all.filter(s => shareKind(s) === 'link' && (sharesItems(s)[0] || {}).path === path).sort((a, b) => b.created_at - a.created_at);
       fill(list, links.length ? links.map(s => linkRow(s, refresh)) : el('p.muted', { text: 'Anyone with a link can open this ' + what + ' without an account.' }));
       return links;
     } catch (e) { fill(people, el('p.err', { text: e.message })); return []; }
   };
   function personRow(s) {
-    const it = grantFor(s, path), direct = it.path === path;
-    const copy = iconBtn('link', 'Copy ' + s.name + '’s link', async () => { toast(await copyText(shareUrl(s)) ? `Copied ${s.name}’s link` : 'Couldn’t copy the link', null); });
+    const it = grantFor(s, path), direct = it.path === path, acct = isAccount(s);
+    const name = acct ? acctOf(s).name : s.name;
+    const copy = acct ? el('span.person-gap', { 'aria-hidden': 'true' })
+      : iconBtn('link', 'Copy ' + s.name + '’s link', async () => { toast(await copyText(shareUrl(s)) ? `Copied ${s.name}’s link` : 'Couldn’t copy the link', null); });
     const n = sharesItems(s).length;
-    const sub = direct ? [n + ' item' + (n === 1 ? '' : 's') + ' on their link', s.has_password && 'Password', s.expires_at && expiryText(s)].filter(Boolean).join(' · ')
-      : 'Through “' + itemName(it.path, true) + '”';
+    const sub = !direct ? 'Through “' + itemName(it.path, true) + '”'
+      : acct ? '@' + acctOf(s).username
+      : [n + ' item' + (n === 1 ? '' : 's') + ' on their link', s.has_password && 'Password', s.expires_at && expiryText(s)].filter(Boolean).join(' · ');
     return el('div.person' + (s.expires_at && s.expires_at * 1000 < Date.now() ? '.expired' : ''), {},
-      avatar(s.name),
-      el('div.person-main', {}, el('span.person-name', { text: s.name }), el('span.person-sub', { text: sub })),
+      avatar(name),
+      el('div.person-main', {}, el('span.person-name', {}, el('span', { text: name }), !acct && el('span.person-kind', { text: 'Link' })), el('span.person-sub', { text: sub })),
       copy,
       direct ? itemPerm(s, it, refresh) : el('span.person-perm', { text: permText(it.perm), title: 'Change it on “' + itemName(it.path, true) + '”' }),
-      direct ? iconBtn('close', 'Stop sharing with ' + s.name, () => removeItem(s, it, refresh), '.person-x') : el('span.person-x'));
+      direct ? iconBtn('close', 'Stop sharing with ' + name, () => removeItem(s, it, refresh), '.person-x') : el('span.person-x'));
   }
-  function renderAdd(rows) {
+  // usernames with access to this item itself (a folder above can still be shared on top)
+  const direct = () => rows.filter(s => isAccount(s) && grantFor(s, path).path === path).map(s => acctOf(s).username);
+  const ap = addPeople({ path, isDir, has: direct, onDone: () => refresh() });
+  function renderAdd() {
     if (addHost.querySelector('.np')) return; // the new-person form is open
-    const has = new Set(rows.filter(s => grantFor(s, path).path === path).map(s => s.token));
+    const has = new Set(rows.filter(s => isPerson(s) && grantFor(s, path).path === path).map(s => s.token));
     const others = all.filter(s => isPerson(s) && !has.has(s.token)).sort((a, b) => a.name.localeCompare(b.name));
     const n = s => sharesItems(s).length;
-    const add = dropdown([...others.map(s => [s.token, s.name, n(s) ? n(s) + ' item' + (n(s) === 1 ? '' : 's') : 'Nothing yet']), ...(others.length ? [null] : []), ['new', 'New person…']],
-      { placeholder: others.length ? 'Add to someone’s link…' : 'Share with a person…', label: 'Add to a person’s link', cls: 'dd-add' });
+    const add = dropdown([...others.map(s => [s.token, s.name, n(s) ? n(s) + ' item' + (n(s) === 1 ? '' : 's') : 'Nothing yet']), ...(others.length ? [null] : []), ['new', 'New person link…']],
+      { placeholder: others.length ? 'Add to someone’s link…' : 'Share with a personal link…', label: 'Add to a person’s link', cls: 'dd-add' });
     add.addEventListener('change', async () => {
       const v = add.value; add.value = null;
       if (v === 'new') return openNew();
@@ -1476,7 +1717,7 @@ function shareDialog(path, isDir) {
         toast(`Shared with ${s.name}`, null, { label: 'Copy link', run: async () => toast(await copyText(shareUrl(s)) ? `Copied ${s.name}’s link` : 'Couldn’t copy the link') });
       } catch (e) { toastErr(e); }
     });
-    fill(addHost, add);
+    fill(addHost, el('div.pl-add', {}, el('span.pl-or', { text: 'No account? Send a personal link' }), add));
   }
   function openNew() {
     fill(addHost, newPersonForm({ path, isDir, onCancel: () => { fill(addHost); refresh(); }, onDone: () => { fill(addHost); refresh(); } }));
@@ -1502,37 +1743,75 @@ function shareDialog(path, isDir) {
   }, perm, exp, pw, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => { form.hidden = true; more.hidden = false; } }), btn);
   const more = el('button.btn.small.new-link', { type: 'button', onclick: () => { form.hidden = false; more.hidden = true; perm.focus(); } }, el('span', { html: I.plus }), 'New link');
   const d = modal('Share “' + label(path, isDir) + '”',
-    el('h3.first', { text: 'People with access' }), people, addHost,
+    el('h3.first', { text: 'People with access' }), people, ap, addHost,
     el('h3', {}, el('span', { text: 'Anyone with the link' }), more), list, form);
   d.classList.add('dlg-share');
   refresh();
+  setTimeout(() => { const i = d.querySelector('.ap-input'); if (i && !coarse()) i.focus(); });
 }
 
+// The Sharing page: everything you share, nothing anyone else does. People with an account first,
+// then personal links, then one-off links.
 function sharedLinks() {
-  const people = el('div.pcards', {}, el('p.muted', { text: 'Loading…' }));
+  const accts = el('div.pcards', {}, el('p.muted', { text: 'Loading…' }));
+  const people = el('div.pcards');
   const list = el('div.links');
   const newHost = el('div.add-host');
-  const linksHead = el('h3', { text: 'Links' });
   const refresh = async () => {
     try {
       const all = await api('GET', '/api/shares');
       setShared(all);
+      const as = all.filter(isAccount).sort((a, b) => acctOf(a).name.localeCompare(acctOf(b).name));
       const ps = all.filter(isPerson).sort((a, b) => a.name.localeCompare(b.name));
-      const ls = all.filter(s => !isPerson(s)).sort((a, b) => b.created_at - a.created_at);
-      fill(people, ps.length ? ps.map(s => personCard(s, refresh, d)) : el('p.muted', { text: 'Give someone their own link, then add pages and folders to it from Share.' }));
+      const ls = all.filter(s => shareKind(s) === 'link').sort((a, b) => b.created_at - a.created_at);
+      fill(accts, as.length ? as.map(s => accountCard(s, refresh, d)) : el('p.muted', { text: 'Share a page or folder with someone who has an account here: open Share and type their username.' }));
+      fill(people, ps.length ? ps.map(s => personCard(s, refresh, d)) : el('p.muted', { text: 'For someone without an account: give them their own link, then add pages and folders to it from Share.' }));
       fill(list, ls.length ? ls.map(s => linkRow(s, refresh, true)) : el('p.muted', { text: 'No links. Use Share on a page or folder to create one anyone can open.' }));
-    } catch (e) { fill(people, el('p.err', { text: e.message })); }
+    } catch (e) { fill(accts, el('p.err', { text: e.message })); }
   };
   const newBtn = el('button.btn.small.new-link', {
     type: 'button',
     onclick: () => { newBtn.hidden = true; fill(newHost, newPersonForm({ onCancel: () => { fill(newHost); newBtn.hidden = false; }, onDone: () => { fill(newHost); newBtn.hidden = false; refresh(); } })); },
   }, el('span', { html: I.plus }), 'New person');
-  const d = modal('Shared links',
-    el('h3.first', {}, el('span', { text: 'People' }), newBtn), newHost, people,
-    linksHead, list,
-    el('div.dlg-foot', {}, el('button.btn.small', { type: 'button', text: 'Share all notes…', onclick: () => { d.close(); shareDialog('', true); } })));
+  const d = modal('Sharing',
+    el('h3.first', { text: 'People' }), accts,
+    el('h3', {}, el('span', { text: 'Personal links' }), newBtn), newHost, people,
+    el('h3', { text: 'Links' }), list,
+    S.canShare && el('div.dlg-foot', {}, el('button.btn.small', { type: 'button', text: 'Share all notes…', onclick: () => { d.close(); shareDialog('', true); } })));
   d.classList.add('dlg-share', 'dlg-wide');
   refresh();
+}
+
+// The items of one share on the Sharing page, each with its access and ×.
+function shareItems(s, refresh, dlg, name) {
+  const items = sharesItems(s);
+  const open = it => { dlg.close(); it.is_dir ? (it.path ? revealFolder(it.path) : null) : setHash(it.path); };
+  return items.length
+    ? el('div.pc-items', { role: 'list' }, items.map(it => el('div.pc-item', { role: 'listitem' },
+      el('span.ico', { html: nodeIcon({ path: it.path, dir: it.is_dir }) }),
+      el('button.pc-path', { type: 'button', title: 'Open ' + itemName(it.path, it.is_dir), onclick: () => open(it) },
+        // the folder it's in shrinks first, so the name stays readable
+        parentOf(ownPath(it.path)) && el('span.pc-dir', { text: parentOf(ownPath(it.path)) + '/' }), el('span.pc-name', { text: it.path === '' ? 'All notes' : label(it.path, it.is_dir) })),
+      itemPerm(s, it, refresh),
+      iconBtn('close', 'Stop sharing “' + itemName(it.path, it.is_dir) + '” with ' + name, () => removeItem(s, it, refresh), '.person-x'))))
+    : el('p.muted.pc-empty', { text: `Nothing shared with ${name} right now.` });
+}
+// One account you share with: who, their items, and Remove (stop sharing everything with them).
+function accountCard(s, refresh, dlg) {
+  const { name, username } = acctOf(s);
+  const n = sharesItems(s).length;
+  const remove = el('button.btn.small.ghost.danger', {
+    type: 'button', text: 'Remove', onclick: async () => {
+      if (!await askConfirm({ title: `Stop sharing with ${name}?`, body: `${name} loses access to all ${n === 1 ? 'of it' : n + ' items'} straight away. To share with them again, use Share and type @${username}.`, ok: 'Stop sharing', danger: true })) return;
+      try { await api('POST', '/api/shares/delete', { token: s.token }); toast(`Stopped sharing with ${name}`); refresh(); } catch (e) { toastErr(e); }
+    },
+  });
+  return el('section.pcard', { 'aria-label': name },
+    el('div.pc-head', {}, avatar(name),
+      el('div.person-main', {}, el('span.person-name', { text: name }),
+        el('span.person-sub', { text: '@' + username + ' · ' + n + ' item' + (n === 1 ? '' : 's') })),
+      remove),
+    shareItems(s, refresh, dlg, name));
 }
 
 // One person on the Shared links page: their link, settings (⋯) and items.
@@ -1557,8 +1836,6 @@ function personCard(s, refresh, dlg) {
     [s.has_password ? 'Change password…' : 'Set password…', () => askPassword(s, update)],
     s.has_password && ['Remove password', () => update({ password: '' })],
   ].filter(Boolean), menuBtn);
-  const items = sharesItems(s);
-  const open = it => { dlg.close(); it.is_dir ? (it.path ? revealFolder(it.path) : null) : setHash(it.path); };
   return el('section.pcard' + (expired ? '.expired' : ''), { 'aria-label': s.name },
     el('div.pc-head', {}, avatar(s.name),
       el('div.person-main', {}, nameEl,
@@ -1566,15 +1843,7 @@ function personCard(s, refresh, dlg) {
           s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'))),
       menuBtn),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
-    items.length
-      ? el('div.pc-items', { role: 'list' }, items.map(it => el('div.pc-item', { role: 'listitem' },
-        el('span.ico', { html: nodeIcon({ path: it.path, dir: it.is_dir }) }),
-        el('button.pc-path', { type: 'button', title: 'Open ' + itemName(it.path, it.is_dir), onclick: () => open(it) },
-          // the folder it's in shrinks first, so the name stays readable
-          parentOf(it.path) && el('span.pc-dir', { text: parentOf(it.path) + '/' }), el('span.pc-name', { text: it.path === '' ? 'All notes' : label(it.path, it.is_dir) })),
-        itemPerm(s, it, refresh),
-        iconBtn('close', 'Stop sharing “' + itemName(it.path, it.is_dir) + '” with ' + s.name, () => removeItem(s, it, refresh), '.person-x'))))
-      : el('p.muted.pc-empty', { text: `Nothing shared with ${s.name} yet. Use Share on a page or folder to add it.` }));
+    shareItems(s, refresh, dlg, s.name));
 }
 function askPassword(s, update) {
   const pw = el('input', { type: 'password', placeholder: 'New password', autocomplete: 'new-password', required: true, 'aria-label': 'New password' });
@@ -1667,7 +1936,7 @@ async function openNote(path, opt = {}) {
   cur = { path, version: r.version, dirty: false, seq: 0, conflict: false, force: false, saved: '' };
   leaveTrash();
   U.page.hidden = false; U.empty.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren();
-  if (S.person) applyPerms(path); // before load: the editor draws once, in the right mode
+  if (S.person || S.inRoot) applyPerms(path); // before load: the editor draws once, in the right mode
   loading = true;
   try { editor.load(r.content); cur.saved = editor.markdown(); } finally { loading = false; }
   updateHeader(); hideBanner(); setStatus('');
@@ -1692,7 +1961,7 @@ function updateHeader() {
   if (S.token && !S.fileShare && !S.person) crumbs.push(S.info.name);
   // A page share reaches its files only through the page: lead back to it.
   if (S.fileShare && cur.file && !S.rootFile && S.tree[0]) crumbs.push({ text: stem(base(S.tree[0].path)), go: S.tree[0].path });
-  else parts.slice(0, -1).forEach(p => crumbs.push(p));
+  else parts.slice(0, -1).forEach((p, i) => crumbs.push(!i && p === S.inRoot && !S.token ? 'Shared with you' : p));
   crumbs.push(t);
   U.crumbs.replaceChildren(...crumbs.flatMap((c, i) => [...(i ? [el('span.sep', { text: '/' })] : []),
     typeof c === 'object' ? el('a.crumb.back', { href: '#/' + encPath(c.go), text: c.text })
@@ -1935,7 +2204,7 @@ async function openFile(path, opt = {}) {
   clearTimeout(saveTimer);
   cur = { path, file: true, dirty: false, conflict: false };
   leaveTrash();
-  if (S.person) applyPerms(path);
+  if (S.person || S.inRoot) applyPerms(path);
   U.page.hidden = true; U.empty.hidden = true; U.viewer.hidden = false;
   hideBanner(); setStatus('');
   renderViewer();
@@ -2096,7 +2365,7 @@ function baseData(path) {
 // only the keys the view shows and no paths. The first answer also carries the .base text.
 const pageShare = () => (S.fileShare && !S.rootFile) || (!!cur && !cur.file && pageItem(cur.path));
 // a person share can hold several pages: say which one embeds the base
-const pageQ = () => (S.person && cur && !cur.file ? '&page=' + encodeURIComponent(cur.path) : '');
+const pageQ = () => ((S.person || inRel(cur && cur.path) != null) && cur && !cur.file ? '&page=' + encodeURIComponent(cur.path) : '');
 function shareBaseData(ref, first) {
   const cache = new Map([[first.key, Promise.resolve(first.r)]]);
   const get = view => {

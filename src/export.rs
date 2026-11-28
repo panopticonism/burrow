@@ -602,7 +602,7 @@ mod tests {
     }
 
     fn share(path: &str, is_dir: bool, perm: Perm) -> Scope {
-        Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() })
+        Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None })
     }
 
     #[test]

@@ -795,6 +795,36 @@ pub fn scope_files(root: &Path, scope: &crate::shares::Scope) -> std::io::Result
     Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
 }
 
+/// Index of one private space alone (its items under their real paths).
+pub fn space_files(root: &Path, space: &str) -> std::io::Result<Files> {
+    let abs = notes::resolve(root, space).map_err(|e| std::io::Error::other(e.msg))?;
+    let mut items = Vec::new();
+    if abs.is_dir() {
+        items.push((space.to_string(), true));
+        flatten(&notes::tree(&abs, space, true)?, &mut items);
+    }
+    Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
+}
+
+/// Index for resolving what a shared page references: the vault for the
+/// owner's pages, only the sharer's own space for a user's.
+pub fn page_files(root: &Path, page: &crate::shares::Root) -> std::io::Result<Files> {
+    match page.space() {
+        Some(sp) => space_files(root, &sp),
+        None => vault_files(root),
+    }
+}
+
+/// Index for resolving the links of the note at real path `note`, as `scope`
+/// sees it: a note in someone else's private space resolves inside that
+/// space only (nothing of the vault, or of anyone else, shows through it).
+pub fn note_files(root: &Path, scope: &crate::shares::Scope, note: &str) -> std::io::Result<Files> {
+    match crate::users::space_owner(note).map(crate::users::space_of) {
+        Some(sp) if scope.private_space() != Some(sp.as_str()) => space_files(root, &sp),
+        _ => scope_files(root, scope),
+    }
+}
+
 /// Rewrite links after `from` → `to` was renamed on disk. Must be called with
 /// the write lock held. Inside a private space only that space's notes are
 /// rewritten (nothing else can link into it). Elsewhere the vault's notes

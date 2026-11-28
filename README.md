@@ -4,7 +4,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 - **Small:** one ~4 MB binary with the web app built in; the Docker image is ~4.5 MB. It uses about 3 MB of memory at rest, and under 10 MB with a vault of a hundred-odd notes searched and exported. No database, no runtime, no external requests.
 - **Your files stay files:** every page is a `.md` file and every folder is a directory. Back them up, sync them, put them in git or edit them in any other editor.
-- **Sharing:** give each person their own link and add pages, folders and files to it, each set to *view* or *edit*, or make a one-off link. Links can expire and have a password, and you can revoke them at any time.
+- **Sharing:** share pages, folders and files with an account by its username, give each person their own link and add items to it, or make a one-off link. Each item is set to *view* or *edit*; links can expire and have a password, and you can revoke anything at any time.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -26,7 +26,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Sidebar:** folder tree with drag & drop, rename, new page/folder and upload. What you share is marked, with who has access in its tooltip.
 - **Saving:** autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
 - **Print and export:** print a page, or export it as Markdown, a self-contained HTML file or a PDF; download a folder as a .zip.
-- **Accounts:** people you share with can have a username and password, with a private space of their own next to what you share with them.
+- **Accounts:** people you share with can have a username and password, with a private space of their own next to what you share with them. They can share their own pages with each other, and with you, by username.
 - **Look and app:** light and dark themes, a phone layout with a keyboard toolbar, and an installable app with offline start (see **Install as an app**).
 
 ### Editor shortcuts
@@ -142,30 +142,44 @@ node scripts/icons.mjs      # CHROME=/path/to/chrome if it isn't in the usual pl
 
 ## Sharing
 
-Click **Share** on a page, or **⋯ → Share** on a folder or file. There are two ways to share.
+Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner and every user can share what they own: the owner their notes, a user the pages and folders in their **My notes**. There are three ways to share.
 
-**With people.** Each person gets one link of their own; you add pages, folders and files to it over time.
-- In the Share dialog, **People with access** lists who can see the item (directly, or through a folder above it). Pick someone from **Add to someone's link…**, or **New person…** to create a link with a name, default access, optional password and expiry.
-- Each item has its own access, **Can view** or **Can edit** (files are always view-only). Change it with the dropdown, or remove it with **×** (with **Undo**).
-- The person's link never changes, so they open it once and see everything you share with them later, in a sidebar under **Shared with you**. They see only the items' own names, never where they sit in your notes, and never the name you gave them. In an edit folder they can add, rename and delete pages; the items themselves stay fixed.
-- You see their edits in version history under the name you gave them; they see their own as "You".
+**With someone who has an account.** Under **People with access**, type their exact username and press Enter (or **Add**). Burrow shows the name that goes with it so you can check it's the right person, then you pick **Can view** or **Can edit** and **Share**. There's no list of accounts to browse: people you've shared with before are suggested as you type, and an unknown username says "No account with that username". What you share shows up in their sidebar under **Shared with you**, grouped by who shared it ("From Maja"). Sharing more with the same person adds to what they already have.
+
+**With a personal link.** For someone without an account: each person gets one link of their own, and you add pages, folders and files to it over time.
+- Pick someone from **Add to someone's link…**, or **New person link…** to create one with a name, default access, optional password and expiry.
+- The link never changes, so they open it once and see everything you share with them later. They see only the items' own names, never where they sit in your notes, and never the name you gave them.
 
 **Anyone with the link.** A one-off link to a single page or folder: **Can view** or **Can edit**, an expiry (never, 1 day, 7 days or 30 days) and an optional password. A folder link shows just that folder; a page link opens the page on its own.
 
-Manage everything under **Shared links** in the sidebar: a card per person (their link, items and access; **⋯** to rename them or change the default access, expiry or password; **Revoke** to end it all at once), then the one-off links. Links follow the items they point to when you rename or move them. In your sidebar, shared items carry a small marker, and **Share** reads **Shared** on any page someone can see.
+The same rules hold for every kind:
+- Each item has its own access, **Can view** or **Can edit** (files are always view-only). Change it with the dropdown, or remove it with **×** (with **Undo**).
+- In an edit folder, people can add, rename and delete pages; the items themselves stay fixed. Pages someone deletes from your folder go to your trash.
+- Only the owner of an item can share it. Edit access to someone's folder doesn't let you share it, or anything in it: **Share** says "Only the owner can share this".
+- Version history shows each person's display name, and "You" for your own edits. A link visitor shows as "Shared link".
+- What users share with each other stays between them. The owner sees only what's shared with the owner.
+
+**Sharing** in the sidebar lists everything you share, and nothing anyone else does: the people with an account (their items, access, and **Remove**), then personal links (a card per person: their link, items and access; **⋯** to rename them or change the default access, expiry or password; **Revoke** to end it all at once), then one-off links. Shares follow the items when you rename or move them, and lose them when you delete them. In your sidebar, items you share carry a small marker (its tooltip says who), and **Share** reads **Shared** on any page someone can see.
 
 ## Accounts and Settings
 
 Click your name at the bottom of the sidebar to open **Settings**:
-- **Profile:** your display name (shown to others next to your edits; empty shows "Owner"), username and password, and **Log out**. Leaving the username empty at login also logs you in as the owner.
-- **Users** (the owner): who has an account, **Let people create an account from their link**, and **New user** (name, username, password, and optionally their person link). Each user's **⋯** resets their password or deletes the account; deleting keeps their private notes on disk, where no one can open them.
+- **Profile:** your display name (shown to others next to your edits and above what you share with them; empty shows "Owner"), username and password, and **Log out**. Leaving the username empty at login also logs you in as the owner.
+- **Users** (the owner): who has an account, **New user** (name, username, password, and optionally their person link), and two switches:
+  - **Let people create an account from their link** (on): personal links you make offer **Create your own space**.
+  - **Let people create an account from users' links** (off): personal links users make offer it too.
+
+  Each user's **⋯** resets their password or deletes the account. Deleting keeps their private notes on disk, where no one can open them, and ends everything they shared and everything shared with them.
 - **About:** the version and the `BURROW_*` settings in use.
 
 A user logs in with their username and password and gets:
-- **My notes**, a private space of their own. Only they can see it: it isn't in your notes, search, exports or trash, and it can't be shared. What they delete there goes to a trash of their own.
-- **Shared with you**: everything on their person link, with the same rules as on the link.
+- **My notes**, a private space of their own. Only they, and the people they share with, can see it: it isn't in your notes, search, exports or trash. What they delete there goes to a trash of their own.
+- **Shared with you**: what others shared with their account, and everything on their person link, grouped by who shared it.
+- **Sharing**, the same as yours, for what they share from My notes.
 
-Anyone with a person link can turn it into an account from **Create your own space** in the sidebar, unless you switch that off. Their link keeps working. Users can't share. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute.
+Anyone with a personal link can turn it into an account from **Create your own space** in the sidebar, as the switches allow. Their link keeps working. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
+
+When a user shares with you, the owner, it shows up in your sidebar under **Shared with you**, below your notes. These pages live in that user's space, not in your notes folder.
 
 ## Printing and export
 
@@ -236,7 +250,7 @@ notes/
     ├── trash/                 # deleted items, each with a .json record of where it came from
     ├── spaces/<user id>/      # each user's private My notes
     ├── spaces-trash/<user id>/# what a user deleted from their own notes
-    ├── shares.json            # person links and links (passwords as salted hashes)
+    ├── shares.json            # account shares, person links and links (passwords as salted hashes)
     ├── users.json             # accounts, your profile and the sign-up switch
     ├── password               # only if generated
     └── migrations/            # originals saved by `migrate --apply`

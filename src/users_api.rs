@@ -126,7 +126,7 @@ pub async fn logout(State(st): St, headers: HeaderMap) -> Response {
 fn user_json(st: &AppState, u: &User) -> Value {
     let items: Vec<Value> = st
         .user_scope(u)
-        .map(|s| s.roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read }, "own": r.own })).collect())
+        .map(|s| s.roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read }, "own": r.own, "from": r.from })).collect())
         .unwrap_or_default();
     json!({ "kind": "user", "owner": false, "name": u.name, "username": u.username, "space": MY_NOTES, "items": items })
 }
@@ -138,7 +138,15 @@ fn me_json(st: &AppState, h: &HeaderMap) -> Value {
         return json!({ "kind": "share", "owner": st.is_owner(h), "name": null, "username": null });
     }
     match st.session_kind(h) {
-        Some(SessionKind::Owner) => json!({ "kind": "owner", "owner": true, "name": owner.name, "username": owner.username }),
+        Some(SessionKind::Owner) => {
+            // What users shared with the owner, under `SHARED_ROOT`.
+            let scope = st.owner_scope();
+            let items: Vec<Value> = scope
+                .incoming()
+                .map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read }, "own": false, "from": r.from, "path": scope.to_client(&r.real) }))
+                .collect();
+            json!({ "kind": "owner", "owner": true, "name": owner.name, "username": owner.username, "shared_root": shares::SHARED_ROOT, "items": items })
+        }
         Some(SessionKind::User(id)) => {
             let u = st.users.lock().unwrap().find(&id).cloned();
             match u {
@@ -286,11 +294,12 @@ pub async fn update_me(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<
 
 /// Create a user, their private space `.burrow/spaces/<id>` and, optionally,
 /// link a person share to them.
-fn create_user(st: &AppState, username: String, name: String, password: &str, share: Option<String>) -> ApiResult<User> {
+fn create_user(st: &AppState, username: String, name: String, password: &str, share: Option<String>, any_link: bool) -> ApiResult<User> {
     let pw = PwHash::new(password);
     if let Some(t) = &share {
         let s = st.find_share(t).ok_or_else(|| ApiError::not_found("share not found"))?;
-        if !s.is_person() {
+        // the owner links only their own person links; sign-up checked its link already
+        if !s.is_person() || (s.by.is_some() && !any_link) {
             return Err(ApiError::bad("only a person link can belong to an account"));
         }
     }
@@ -360,7 +369,9 @@ pub async fn signup(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<Sig
     }
     {
         let u = st.users.lock().unwrap();
-        if !u.signup {
+        // Owner's links: `signup`. Users' links: `signup_user_links`.
+        let on = if share.by.is_none() { u.signup } else { u.signup_user_links && share.by.as_deref().is_some_and(|b| u.find(b).is_some()) };
+        if !on {
             return Err(ApiError::forbidden("creating accounts is switched off"));
         }
         if u.linked(&share.token).is_some() {
@@ -376,7 +387,7 @@ pub async fn signup(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<Sig
     };
     let st2 = st.clone();
     let token = share.token.clone();
-    let user = blocking(move || create_user(&st2, username, name, &b.password, Some(token))).await?;
+    let user = blocking(move || create_user(&st2, username, name, &b.password, Some(token), true)).await?;
     let cookie = session_cookie(&st, SessionKind::User(user.id.clone()));
     Ok(([(SET_COOKIE, cookie)], Json(user_json(&st, &user))).into_response())
 }
@@ -418,7 +429,7 @@ pub async fn create(State(st): St, headers: HeaderMap, J(b): J<NewUser>) -> ApiR
     users::check_password(&b.password)?;
     let share = b.share.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let st2 = st.clone();
-    let user = blocking(move || create_user(&st2, username, name, &b.password, share)).await?;
+    let user = blocking(move || create_user(&st2, username, name, &b.password, share, false)).await?;
     Ok(Json(user_out(&st, &user)))
 }
 
@@ -489,6 +500,19 @@ pub async fn delete(State(st): St, headers: HeaderMap, J(b): J<IdBody>) -> ApiRe
             if u.users.len() == n { Err(ApiError::not_found("user not found")) } else { Ok(()) }
         })?;
         st2.end_sessions_of(&SessionKind::User(b.id.clone()), None);
+        // Everything they shared, and every account share to them, goes too.
+        let mut gone: Vec<String> = Vec::new();
+        crate::api::update_shares(&st2, |v| {
+            gone = v.iter().filter(|s| s.by.as_deref() == Some(b.id.as_str())).map(|s| s.token.clone()).collect();
+            v.retain(|s| s.by.as_deref() != Some(b.id.as_str()));
+            !gone.is_empty()
+        })?;
+        crate::api::update_users(&st2, |u| gone.iter().fold(false, |c, t| u.unlink(t) | c))?;
+        crate::api::update_grants(&st2, |v| {
+            let n = v.len();
+            v.retain(|g| g.by.as_deref() != Some(b.id.as_str()) && g.to != b.id);
+            v.len() != n
+        })?;
         Ok(())
     })
     .await?;
@@ -511,14 +535,23 @@ fn env_in_use(st: &AppState) -> Vec<Value> {
 
 pub async fn get_settings(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
     st.require_owner(&headers)?;
-    let signup = st.users.lock().unwrap().signup;
-    Ok(Json(json!({ "signup": signup, "version": env!("CARGO_PKG_VERSION"), "env": env_in_use(&st), "password_from_env": st.pw_env })))
+    Ok(Json(settings_json(&st)))
+}
+
+fn settings_json(st: &AppState) -> Value {
+    let (signup, user_links) = {
+        let u = st.users.lock().unwrap();
+        (u.signup, u.signup_user_links)
+    };
+    json!({ "signup": signup, "signup_user_links": user_links, "version": env!("CARGO_PKG_VERSION"), "env": env_in_use(st), "password_from_env": st.pw_env })
 }
 
 #[derive(Deserialize)]
 pub struct SettingsBody {
     #[serde(default)]
     signup: Option<bool>,
+    #[serde(default)]
+    signup_user_links: Option<bool>,
 }
 
 pub async fn set_settings(State(st): St, headers: HeaderMap, J(b): J<SettingsBody>) -> ApiResult<Json<Value>> {
@@ -529,10 +562,12 @@ pub async fn set_settings(State(st): St, headers: HeaderMap, J(b): J<SettingsBod
             if let Some(s) = b.signup {
                 u.signup = s;
             }
+            if let Some(s) = b.signup_user_links {
+                u.signup_user_links = s;
+            }
             Ok(())
         })
     })
     .await?;
-    let signup = st.users.lock().unwrap().signup;
-    Ok(Json(json!({ "signup": signup, "version": env!("CARGO_PKG_VERSION"), "env": env_in_use(&st), "password_from_env": st.pw_env })))
+    Ok(Json(settings_json(&st)))
 }

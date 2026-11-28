@@ -2453,7 +2453,7 @@ pub fn base_rows(st: &AppState, page: &Root, raw: &str, view: Option<&str>) -> A
     if !page.is_page() {
         return Err(ApiError::bad("use /api/props"));
     }
-    let files = links::vault_files(&st.root)?;
+    let files = links::page_files(&st.root, page)?;
     let Some(base_real) = embedded_base(st, page, raw, &files)? else {
         return Err(ApiError::not_found("not found"));
     };
@@ -2466,14 +2466,15 @@ pub fn base_rows(st: &AppState, page: &Root, raw: &str, view: Option<&str>) -> A
         return Ok(Outcome::Unsupported("the .base file is too large".into()));
     }
     let text = String::from_utf8_lossy(&std::fs::read(&abs)?).into_owned();
-    match evaluate(st, &text, &base_real, &page.real, view)? {
+    match evaluate(st, &text, &base_real, &page.real, page.space().as_deref(), view)? {
         Ok(v) => Ok(Outcome::Rows(v)),
         Err(d) => Ok(Outcome::Unsupported(d)),
     }
 }
 
 /// Evaluate the view over every note. Inner Err: outside the supported subset.
-fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, view: Option<&str>) -> ApiResult<Unsup<Value>> {
+/// `space`: a user's page, whose base sees only the notes of their own space.
+fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: Option<&str>, view: Option<&str>) -> ApiResult<Unsup<Value>> {
     let doc = yaml(text);
     let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
     let views = view_list(&config);
@@ -2483,9 +2484,20 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, view: O
         Ok(x) => x,
         Err(d) => return Ok(Err(d)),
     };
-    let files = links::vault_files(&st.root)?;
     let mut list = Vec::new();
-    notes::md_files(&st.root, "", &mut list);
+    let files = match space {
+        Some(sp) => {
+            let abs = resolve(&st.root, sp)?;
+            if abs.is_dir() {
+                notes::md_files(&abs, sp, &mut list);
+            }
+            links::space_files(&st.root, sp)?
+        }
+        None => {
+            notes::md_files(&st.root, "", &mut list);
+            links::vault_files(&st.root)?
+        }
+    };
     let notes: Vec<Note> = crate::props::rows(list).into_iter().map(to_note).collect();
     let fallback;
     let this = match notes.iter().find(|n| n.path == this_real) {

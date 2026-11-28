@@ -392,6 +392,33 @@ input::placeholder { color: var(--faint); }
 .person-perm { flex: none; width: 100px; padding-left: 11px; font-size: 13px; color: var(--muted); }
 .dd.dd-sm { height: 28px; min-width: 100px; font-size: 13px; padding-right: 28px; background-position: right 8px center; flex: none; }
 .dd.dd-add { width: 100%; margin-top: 8px; color: var(--muted); }
+/* Add people by username (app.js addPeople): field + Add, suggestions under it, then a confirm row */
+.ap { margin-top: 8px; }
+.ap-form { display: flex; gap: 6px; }
+.ap-field { position: relative; flex: 1; min-width: 0; }
+.ap-at { position: absolute; left: 10px; top: 0; bottom: 0; display: grid; place-items: center; color: var(--faint); pointer-events: none; }
+.ap-at svg { width: 14px; height: 14px; }
+.ap-field input.ap-input { width: 100%; padding-left: 31px; }
+.menu.ap-sug { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 260px; overflow-y: auto; z-index: 5; }
+.ap-sug-h { padding: 6px 10px 4px; font-size: 12px; color: var(--faint); }
+.menu-item.ap-opt { display: flex; align-items: center; gap: 10px; height: auto; min-height: 40px; padding-block: 4px; }
+.menu-item.ap-opt[aria-selected=true] { background: var(--hover); }
+.ap-opt .avatar { width: 24px; height: 24px; font-size: 12px; }
+.ap-opt-m { display: grid; min-width: 0; line-height: 1.25; }
+.ap-opt-n { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-opt-u { font-size: 12px; color: var(--muted); }
+.ap-confirm { margin: 0 -8px; background: var(--accent-tint); }
+.ap-confirm:hover { background: var(--accent-tint); }
+.ap-confirm .btn.primary { flex: none; }
+.ap-err { margin: 6px 0 0; font-size: 13px; }
+.ap-err:empty { display: none; }
+.pl-add { display: grid; gap: 4px; margin-top: 14px; }
+.pl-or { font-size: 12px; color: var(--muted); }
+.pl-add .dd.dd-add { margin-top: 0; }
+.person-gap { flex: none; width: 28px; }
+.person > .person-main > .person-name { display: flex; align-items: baseline; gap: 6px; }
+.person-name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.person-kind { flex: none; font-size: 11px; font-weight: 500; color: var(--muted); padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; line-height: 16px; }
 .dd.dd-ph { color: var(--faint); }
 .dd-menu { max-height: min(320px, calc(100vh - 32px)); overflow-y: auto; }
 .dd-l { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
@@ -451,6 +478,12 @@ input::placeholder { color: var(--faint); }
 .tree > .side-head { margin: 6px 6px 4px; }
 .tree > .side-head-2 { margin-top: 18px; }
 .tree > .side-head + .tree-empty { padding-block: 4px 6px; }
+.side-sub { margin: 10px 6px 2px; font-size: 11.5px; font-weight: 500; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-head-2 + .side-sub { margin-top: 2px; }
+/* someone else's page: Share stays in place, muted, and says who can share it */
+.btn.share-btn.is-locked { color: var(--faint); border-style: dashed; cursor: default; }
+.btn.share-btn.is-locked:hover { background: transparent; }
+.sharebar .sb-from { font-weight: 600; }
 
 /* the account button at the foot of the sidebar: avatar, name, the way to Settings */
 .acct-btn { height: 40px; gap: 10px; padding: 0 8px; color: var(--fg); }
@@ -583,6 +616,10 @@ input::placeholder { color: var(--faint); }
   .person { min-height: 52px; }
   .person .icon-btn { opacity: 1; }
   .pc-item { min-height: 44px; }
+  .person-gap { width: 40px; }
+  .menu-item.ap-opt { min-height: 48px; }
+  .ap-form .btn { height: 40px; }
+  .ap-field input.ap-input { height: 40px; font-size: 16px; }
   .np-row { grid-template-columns: 1fr; }
   /* tap feedback (iOS shows :active once a touchstart listener exists; app.js adds one) */
   .icon-btn:active, .side-btn:active, .row:active, .menu-item:active, .more:active, .btn:not(:disabled):active { background-color: var(--hover); }

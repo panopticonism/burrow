@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::blocking;
 use crate::error::{ApiError, ApiResult, Q};
-use crate::notes::{self, clean, resolve};
+use crate::notes::{self, resolve};
 use crate::shares::Scope;
 
 /// Most bytes read from the head of a note while looking for the closing `---`.
@@ -157,7 +157,7 @@ pub fn collect(root: &Path, scope: &Scope, under: Option<&str>) -> ApiResult<Vec
         // Page and file links: rows would expose notes outside the share.
         return Err(ApiError::forbidden("not available in shares of a single note or file"));
     }
-    let prefix = clean(under.unwrap_or(""))?;
+    let prefix = scope.client_clean(under.unwrap_or(""))?;
     if scope.is_virtual() && prefix.is_empty() {
         // A person's whole share: the notes of every item.
         return Ok(rows(crate::search::scope_files(root, scope)?));
@@ -165,7 +165,7 @@ pub fn collect(root: &Path, scope: &Scope, under: Option<&str>) -> ApiResult<Vec
     let real = scope.to_real(&prefix)?;
     let abs = resolve(root, &real)?;
     let i = scope.root_idx(&real).filter(|_| abs.is_dir()).ok_or_else(|| ApiError::not_found("folder not found"))?;
-    if scope.legacy().is_some() {
+    if scope.legacy().is_some() && !scope.roots[i].incoming {
         let mut files = Vec::new();
         notes::md_files(&abs, &prefix, &mut files);
         return Ok(rows(files));
@@ -266,7 +266,7 @@ mod tests {
     }
 
     fn share(path: &str, is_dir: bool) -> Share {
-        Share { token: "t".into(), path: path.into(), is_dir, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new() }
+        Share { token: "t".into(), path: path.into(), is_dir, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None }
     }
 
     #[test]

@@ -35,6 +35,9 @@
 /* a row: text on the left, a control on the right */
 .set-row { display: flex; align-items: center; gap: 16px; }
 .set-row-t { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.set-rows { display: grid; padding-block: 4px; }
+.set-rows > .set-row { padding-block: 12px; }
+.set-rows > .set-row + .set-row { border-top: 1px solid var(--border); }
 .set-row-t strong { font-size: 14px; font-weight: 600; }
 .set-row-t span { font-size: 13px; color: var(--muted); text-wrap: pretty; }
 

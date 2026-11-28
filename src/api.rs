@@ -17,7 +17,7 @@ use crate::auth::{self, SESSION_SECS, SessionKind};
 use crate::error::{ApiError, ApiResult, J, Q};
 use crate::history::{self, Writer};
 use crate::notes::{self, basename, clean, parent, resolve, version};
-use crate::shares::{self, Perm, Scope, Share};
+use crate::shares::{self, Grant, Perm, Scope, Share};
 
 type St = State<Arc<AppState>>;
 
@@ -34,7 +34,7 @@ pub(crate) fn client_path(scope: &Scope, real: &str) -> String {
 }
 
 /// Apply a change to the share list and persist it; memory is updated only on success.
-fn update_shares(st: &AppState, f: impl FnOnce(&mut Vec<Share>) -> bool) -> ApiResult<bool> {
+pub(crate) fn update_shares(st: &AppState, f: impl FnOnce(&mut Vec<Share>) -> bool) -> ApiResult<bool> {
     let mut guard = st.shares.lock().unwrap();
     let mut next = guard.clone();
     if !f(&mut next) {
@@ -62,12 +62,122 @@ pub struct PasswordBody {
     password: String,
 }
 
-// ---------- share management (owner) ----------
+// ---------- share management (the owner and users, each their own) ----------
 
+/// Who manages shares: the owner, or a signed-in user (only their own shares).
+pub(crate) enum Caller {
+    Owner,
+    User(Box<crate::users::User>),
+}
+
+impl Caller {
+    /// `Share::by` / `Grant::by` of the caller's shares.
+    fn by(&self) -> Option<&str> {
+        match self {
+            Caller::Owner => None,
+            Caller::User(u) => Some(&u.id),
+        }
+    }
+
+    /// The caller as a `Grant::to` value (and throttle key).
+    fn key(&self) -> &str {
+        self.by().unwrap_or(shares::TO_OWNER)
+    }
+}
+
+/// The caller of a share-management request: the owner, or a user (never
+/// through a share header). Link visitors get 401 as before.
+pub(crate) fn caller(st: &AppState, h: &HeaderMap) -> ApiResult<Caller> {
+    match st.session_kind(h) {
+        Some(SessionKind::Owner) => Ok(Caller::Owner),
+        Some(SessionKind::User(_)) => {
+            if h.contains_key(auth::SHARE_HEADER) {
+                return Err(ApiError::forbidden("not allowed"));
+            }
+            st.session_user(h).map(|u| Caller::User(Box::new(u))).ok_or_else(|| ApiError::unauthorized("login"))
+        }
+        _ => Err(ApiError::unauthorized("login")),
+    }
+}
+
+fn caller_scope(st: &AppState, c: &Caller) -> ApiResult<Scope> {
+    match c {
+        Caller::Owner => Ok(st.owner_scope()),
+        Caller::User(u) => st.user_scope(u),
+    }
+}
+
+fn not_yours() -> ApiError {
+    ApiError::forbidden("Only the owner can share this")
+}
+
+/// Real path of `client` if it is in the caller's OWN namespace (the owner's
+/// vault, a user's "My notes"): nothing shared with them can be shared on.
+fn own_real(scope: &Scope, client: &str) -> ApiResult<String> {
+    let real = scope.to_real(client).map_err(|e| if e.status == 404 { not_yours() } else { e })?;
+    if scope.owns(&real) { Ok(real) } else { Err(not_yours()) }
+}
+
+fn link_json(scope: &Scope, s: &Share) -> Value {
+    json!(s.out_with(|p| scope.own_client(p).unwrap_or_default()))
+}
+
+/// The recipient's live display name (the stored one if the account is gone).
+fn grant_name(users: &crate::users::Users, g: &Grant) -> String {
+    if g.to == shares::TO_OWNER {
+        users.display_name(None)
+    } else {
+        users.find(&g.to).map_or_else(|| g.name.clone(), |u| u.name.clone())
+    }
+}
+
+fn grant_json(users: &crate::users::Users, scope: &Scope, g: &Grant) -> Value {
+    let items: Vec<Value> = shares::labeled(&g.items)
+        .into_iter()
+        .map(|(i, label)| json!({ "path": scope.own_client(&i.path).unwrap_or_default(), "is_dir": i.is_dir, "perm": i.perm, "label": label }))
+        .collect();
+    let name = grant_name(users, g);
+    json!({
+        "kind": "account",
+        "token": g.id,
+        "id": g.id,
+        "to": { "username": users.username_of(&g.to), "name": name },
+        "name": name,
+        "perm": g.perm,
+        "items": items,
+        "path": null,
+        "is_dir": false,
+        "expires_at": null,
+        "has_password": false,
+        "created_at": g.created_at,
+    })
+}
+
+/// Apply a change to the account shares and persist it; memory is updated only on success.
+pub(crate) fn update_grants(st: &AppState, f: impl FnOnce(&mut Vec<Grant>) -> bool) -> ApiResult<bool> {
+    let mut guard = st.grants.lock().unwrap();
+    let mut next = guard.clone();
+    if !f(&mut next) {
+        return Ok(false);
+    }
+    shares::save_grants(&st.grants_file, &next)?;
+    *guard = next;
+    Ok(true)
+}
+
+fn is_grant(token: &str) -> bool {
+    token.starts_with(shares::GRANT_PREFIX)
+}
+
+/// `GET /api/shares`: the caller's own shares only (people first, then links).
+/// The owner never sees what users share.
 pub async fn list_shares(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    st.require_owner(&headers)?;
+    let c = caller(&st, &headers)?;
+    let scope = caller_scope(&st, &c)?;
     let t = auth::now();
-    let out: Vec<_> = st.shares.lock().unwrap().iter().filter(|s| !s.expired(t)).map(Share::out).collect();
+    let users = st.users.lock().unwrap().clone();
+    let mut out: Vec<Value> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by()).map(|g| grant_json(&users, &scope, g)).collect();
+    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by()).map(|s| link_json(&scope, s)));
     Ok(Json(json!(out)))
 }
 
@@ -86,6 +196,9 @@ pub struct NewShare {
     /// Person share: the person's name.
     #[serde(default)]
     name: Option<String>,
+    /// Account share: the recipient's exact username.
+    #[serde(default)]
+    to_username: Option<String>,
     perm: Perm,
     #[serde(default)]
     expires_at: Option<u64>,
@@ -116,26 +229,36 @@ fn add_item(items: &mut Vec<shares::Item>, item: shares::Item) {
     }
 }
 
+/// Count a username check by the caller (lookups and shares by username).
+fn throttle_lookup(st: &AppState, c: &Caller) -> ApiResult<()> {
+    if st.lookup_limiter.allow(&format!("lookup|{}", c.key()), auth::now()) { Ok(()) } else { Err(crate::users::too_many()) }
+}
+
 pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) -> ApiResult<Json<Value>> {
-    st.require_owner(&headers)?;
+    let c = caller(&st, &headers)?;
+    let scope = caller_scope(&st, &c)?;
+    if let Some(un) = b.to_username.clone() {
+        return create_grant(st, c, scope, &un, b).await;
+    }
     let name = b.name.as_deref().map(shares::clean_name).transpose()?;
     let path = match (&name, &b.path) {
-        (None, Some(p)) => Some(clean(p)?),
+        (None, Some(p)) => Some(own_real(&scope, p)?),
         (None, None) => return Err(ApiError::bad("give path or name")),
         (Some(_), _) => None,
     };
-    let items = b.items.iter().map(|i| Ok((clean(&i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
+    let items = b.items.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
     let created_at = auth::now();
     if b.expires_at.is_some_and(|e| e <= created_at) {
         return Err(ApiError::bad("expiry is in the past"));
     }
+    let by = c.by().map(str::to_string);
     let st2 = st.clone();
     let share = blocking(move || {
         let password = b.password.filter(|p| !p.is_empty()).map(|p| auth::new_share_password(&p));
         let share = match path {
             Some(path) => {
                 let it = new_item(&st2, path, b.perm)?;
-                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new() }
+                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new(), by }
             }
             None => {
                 let mut list = Vec::new();
@@ -143,7 +266,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
                     add_item(&mut list, new_item(&st2, p, perm)?);
                 }
                 // The top-level fields point at nothing for older binaries (see `Share`).
-                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list }
+                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by }
             }
         };
         let s = share.clone();
@@ -155,7 +278,54 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         Ok(share)
     })
     .await?;
-    Ok(Json(json!(share.out())))
+    Ok(Json(link_json(&scope, &share)))
+}
+
+/// `POST /api/shares {to_username, items, perm}`: share with an account, or
+/// add items to the caller's existing share with them.
+async fn create_grant(st: Arc<AppState>, c: Caller, scope: Scope, username: &str, b: NewShare) -> ApiResult<Json<Value>> {
+    throttle_lookup(&st, &c)?;
+    let (to, name) = {
+        let u = st.users.lock().unwrap();
+        let to = u.account(username).ok_or_else(|| ApiError::not_found("No account with that username"))?;
+        let name = u.display_name((to != shares::TO_OWNER).then_some(to.as_str()));
+        (to, name)
+    };
+    if to == c.key() {
+        return Err(ApiError::bad("You can't share with yourself"));
+    }
+    if b.expires_at.is_some() || b.password.as_deref().is_some_and(|p| !p.is_empty()) {
+        return Err(ApiError::bad("sharing with an account has no expiry or password"));
+    }
+    let items = b.items.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
+    let by = c.by().map(str::to_string);
+    let st2 = st.clone();
+    let g = blocking(move || {
+        let mut new_items = Vec::new();
+        for (p, perm) in items {
+            new_items.push(new_item(&st2, p, perm)?);
+        }
+        let mut out = None;
+        update_grants(&st2, |v| {
+            let g = match v.iter_mut().position(|g| g.by == by && g.to == to) {
+                Some(i) => &mut v[i],
+                None => {
+                    let id = format!("{}{}", shares::GRANT_PREFIX, auth::random_hex(16));
+                    v.push(Grant { id, by, to, name, perm: b.perm, items: Vec::new(), created_at: auth::now() });
+                    v.last_mut().unwrap()
+                }
+            };
+            for it in new_items {
+                add_item(&mut g.items, it);
+            }
+            out = Some(g.clone());
+            true
+        })?;
+        out.ok_or_else(ApiError::internal)
+    })
+    .await?;
+    let users = st.users.lock().unwrap().clone();
+    Ok(Json(grant_json(&users, &scope, &g)))
 }
 
 #[derive(Deserialize)]
@@ -169,38 +339,62 @@ pub struct ItemsBody {
     set: Vec<ItemIn>,
 }
 
-/// `POST /api/shares/items`: add, remove or re-permission a person's items.
+/// `POST /api/shares/items`: add, remove or re-permission the items of one
+/// of the caller's person links or account shares.
 pub async fn share_items(State(st): St, headers: HeaderMap, J(b): J<ItemsBody>) -> ApiResult<Json<Value>> {
-    st.require_owner(&headers)?;
-    let add = b.add.iter().map(|i| Ok((clean(&i.path)?, i.perm))).collect::<ApiResult<Vec<_>>>()?;
-    let remove = b.remove.iter().map(|p| clean(p)).collect::<ApiResult<Vec<_>>>()?;
-    let set = b.set.iter().map(|i| Ok((clean(&i.path)?, i.perm.ok_or_else(|| ApiError::bad("set needs perm"))?))).collect::<ApiResult<Vec<_>>>()?;
+    let c = caller(&st, &headers)?;
+    let scope = caller_scope(&st, &c)?;
+    let add = b.add.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm))).collect::<ApiResult<Vec<_>>>()?;
+    let remove = b.remove.iter().map(|p| scope.to_real(p)).collect::<ApiResult<Vec<_>>>()?;
+    let set = b.set.iter().map(|i| Ok((scope.to_real(&i.path)?, i.perm.ok_or_else(|| ApiError::bad("set needs perm"))?))).collect::<ApiResult<Vec<_>>>()?;
+    let by = c.by().map(str::to_string);
     let st2 = st.clone();
+    let sc = scope.clone();
     let out = blocking(move || {
-        let cur = st2.find_share(&b.token).filter(Share::is_person).ok_or_else(|| ApiError::not_found("share not found"))?;
+        let apply = |items: &mut Vec<shares::Item>, new_items: Vec<shares::Item>| {
+            for it in new_items {
+                add_item(items, it);
+            }
+            items.retain(|i| !remove.contains(&i.path));
+            for (p, perm) in &set {
+                if let Some(i) = items.iter_mut().find(|i| &i.path == p) {
+                    i.perm = shares::item_perm(&i.path, i.is_dir, *perm);
+                }
+            }
+        };
+        if is_grant(&b.token) {
+            let cur = st2.grants.lock().unwrap().iter().find(|g| g.id == b.token && g.by == by).cloned().ok_or_else(|| ApiError::not_found("share not found"))?;
+            let mut new_items = Vec::new();
+            for (p, perm) in add {
+                new_items.push(new_item(&st2, p, perm.unwrap_or(cur.perm))?);
+            }
+            let mut out = None;
+            update_grants(&st2, |v| {
+                let Some(g) = v.iter_mut().find(|g| g.id == b.token && g.by == by) else { return false };
+                apply(&mut g.items, new_items);
+                out = Some(g.clone());
+                true
+            })?;
+            let g = out.ok_or_else(|| ApiError::not_found("share not found"))?;
+            let users = st2.users.lock().unwrap().clone();
+            return Ok(grant_json(&users, &sc, &g));
+        }
+        let cur = st2.find_share(&b.token).filter(|s| s.is_person() && s.by == by).ok_or_else(|| ApiError::not_found("share not found"))?;
         let mut new_items = Vec::new();
         for (p, perm) in add {
             new_items.push(new_item(&st2, p, perm.unwrap_or(cur.perm))?);
         }
         let mut out = None;
         update_shares(&st2, |v| {
-            let Some(s) = v.iter_mut().find(|s| s.token == b.token && s.is_person()) else { return false };
-            for it in new_items {
-                add_item(&mut s.items, it);
-            }
-            s.items.retain(|i| !remove.contains(&i.path));
-            for (p, perm) in &set {
-                if let Some(i) = s.items.iter_mut().find(|i| &i.path == p) {
-                    i.perm = shares::item_perm(&i.path, i.is_dir, *perm);
-                }
-            }
-            out = Some(s.out());
+            let Some(s) = v.iter_mut().find(|s| s.token == b.token && s.is_person() && s.by == by) else { return false };
+            apply(&mut s.items, new_items);
+            out = Some(s.clone());
             true
         })?;
-        out.ok_or_else(|| ApiError::not_found("share not found"))
+        out.map(|s| link_json(&sc, &s)).ok_or_else(|| ApiError::not_found("share not found"))
     })
     .await?;
-    Ok(Json(json!(out)))
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -224,23 +418,45 @@ fn some<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<O
 
 /// `POST /api/shares/update`: name (person shares only), default perm, expiry, password.
 pub async fn update_share(State(st): St, headers: HeaderMap, J(b): J<UpdateShare>) -> ApiResult<Json<Value>> {
-    st.require_owner(&headers)?;
+    let c = caller(&st, &headers)?;
+    let scope = caller_scope(&st, &c)?;
     let name = b.name.as_deref().map(shares::clean_name).transpose()?;
     if let Some(Some(e)) = b.expires_at
         && e <= auth::now()
     {
         return Err(ApiError::bad("expiry is in the past"));
     }
+    let by = c.by().map(str::to_string);
     let st2 = st.clone();
     let out = blocking(move || {
-        let cur = st2.find_share(&b.token).ok_or_else(|| ApiError::not_found("share not found"))?;
+        if is_grant(&b.token) {
+            if name.is_some() {
+                return Err(ApiError::bad("only a person share has a name"));
+            }
+            if b.expires_at.is_some_and(|e| e.is_some()) || b.password.as_deref().is_some_and(|p| !p.is_empty()) {
+                return Err(ApiError::bad("sharing with an account has no expiry or password"));
+            }
+            let mut out = None;
+            update_grants(&st2, |v| {
+                let Some(g) = v.iter_mut().find(|g| g.id == b.token && g.by == by) else { return false };
+                if let Some(p) = b.perm {
+                    g.perm = p;
+                }
+                out = Some(g.clone());
+                true
+            })?;
+            let g = out.ok_or_else(|| ApiError::not_found("share not found"))?;
+            let users = st2.users.lock().unwrap().clone();
+            return Ok(grant_json(&users, &scope, &g));
+        }
+        let cur = st2.find_share(&b.token).filter(|s| s.by == by).ok_or_else(|| ApiError::not_found("share not found"))?;
         if name.is_some() && !cur.is_person() {
             return Err(ApiError::bad("only a person share has a name"));
         }
         let password = b.password.map(|p| (!p.is_empty()).then(|| auth::new_share_password(&p)));
         let mut out = None;
         update_shares(&st2, |v| {
-            let Some(s) = v.iter_mut().find(|s| s.token == b.token) else { return false };
+            let Some(s) = v.iter_mut().find(|s| s.token == b.token && s.by == by) else { return false };
             if let Some(n) = name {
                 s.name = Some(n);
             }
@@ -254,13 +470,13 @@ pub async fn update_share(State(st): St, headers: HeaderMap, J(b): J<UpdateShare
             if let Some(pw) = password {
                 s.password = pw;
             }
-            out = Some(s.out());
+            out = Some(s.clone());
             true
         })?;
-        out.ok_or_else(|| ApiError::not_found("share not found"))
+        out.map(|s| link_json(&scope, &s)).ok_or_else(|| ApiError::not_found("share not found"))
     })
     .await?;
-    Ok(Json(json!(out)))
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -268,12 +484,16 @@ pub struct ForQuery {
     path: String,
 }
 
-/// `GET /api/shares/for?path=`: live shares that include `path` (an item at or above it).
+/// `GET /api/shares/for?path=`: the caller's live shares (people and links)
+/// that include their own `path` (an item at or above it).
 pub async fn shares_for(State(st): St, headers: HeaderMap, Q(q): Q<ForQuery>) -> ApiResult<Json<Value>> {
-    st.require_owner(&headers)?;
-    let path = clean(&q.path)?;
+    let c = caller(&st, &headers)?;
+    let scope = caller_scope(&st, &c)?;
+    let path = own_real(&scope, &q.path)?;
     let t = auth::now();
-    let out: Vec<_> = st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.covers(&path)).map(Share::out).collect();
+    let users = st.users.lock().unwrap().clone();
+    let mut out: Vec<Value> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by() && g.covers(&path)).map(|g| grant_json(&users, &scope, g)).collect();
+    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by() && s.covers(&path)).map(|s| link_json(&scope, s)));
     Ok(Json(json!(out)))
 }
 
@@ -283,12 +503,20 @@ pub struct TokenBody {
 }
 
 pub async fn delete_share(State(st): St, headers: HeaderMap, J(b): J<TokenBody>) -> ApiResult<Json<Value>> {
-    st.require_owner(&headers)?;
+    let c = caller(&st, &headers)?;
+    let by = c.by().map(str::to_string);
     let st2 = st.clone();
     let removed = blocking(move || {
+        if is_grant(&b.token) {
+            return update_grants(&st2, |v| {
+                let n = v.len();
+                v.retain(|g| !(g.id == b.token && g.by == by));
+                v.len() != n
+            });
+        }
         update_shares(&st2, |v| {
             let n = v.len();
-            v.retain(|s| s.token != b.token);
+            v.retain(|s| !(s.token == b.token && s.by == by));
             v.len() != n
         })
         .and_then(|removed| {
@@ -301,6 +529,47 @@ pub async fn delete_share(State(st): St, headers: HeaderMap, J(b): J<TokenBody>)
     })
     .await?;
     if removed { Ok(ok()) } else { Err(ApiError::not_found("share not found")) }
+}
+
+#[derive(Deserialize)]
+pub struct LookupBody {
+    username: String,
+}
+
+/// `POST /api/users/lookup {username}`: whether an account has exactly this
+/// username, and its display name to confirm. Signed-in accounts only,
+/// 20 a minute each; accounts are never listed.
+pub async fn lookup(State(st): St, headers: HeaderMap, J(b): J<LookupBody>) -> ApiResult<Json<Value>> {
+    let c = caller(&st, &headers)?;
+    throttle_lookup(&st, &c)?;
+    let u = st.users.lock().unwrap();
+    let typed = b.username.trim().to_ascii_lowercase();
+    Ok(Json(match u.account(&typed) {
+        Some(to) => json!({ "exists": true, "username": typed, "name": u.display_name((to != shares::TO_OWNER).then_some(to.as_str())) }),
+        None => json!({ "exists": false }),
+    }))
+}
+
+/// `GET /api/people/recent`: the accounts the caller shares with, newest first.
+pub async fn recent(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let c = caller(&st, &headers)?;
+    let users = st.users.lock().unwrap().clone();
+    let mut mine: Vec<Grant> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by()).cloned().collect();
+    // newest first (later in the file wins a tie within one second)
+    mine.reverse();
+    mine.sort_by_key(|g| std::cmp::Reverse(g.created_at));
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for g in &mine {
+        if seen.contains(&g.to) {
+            continue;
+        }
+        seen.push(g.to.clone());
+        if let Some(username) = users.username_of(&g.to) {
+            out.push(json!({ "username": username, "name": grant_name(&users, g) }));
+        }
+    }
+    Ok(Json(json!(out)))
 }
 
 // ---------- share visitors ----------
@@ -323,7 +592,9 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
         let (account, signup) = {
             let u = st.users.lock().unwrap();
             let account = u.linked(&s.token).is_some();
-            (account, u.signup && !account && !locked)
+            // the owner's links: `signup`; users' links: `signup_user_links`
+            let on = if s.by.is_none() { u.signup } else { u.signup_user_links };
+            (account, on && !account && !locked)
         };
         return Ok(Json(json!({ "name": null, "kind": "person", "items": items, "locked": locked, "account": account, "signup": signup })));
     }
@@ -385,7 +656,19 @@ pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiR
         if !abs.is_dir() {
             return Err(ApiError::not_found("not found"));
         }
-        Ok(notes::tree(&abs, "", all)?)
+        let mut nodes = notes::tree(&abs, "", all)?;
+        // The owner: what users shared with them, last, under `SHARED_ROOT`.
+        if scope.is_owner() && scope.incoming().next().is_some() {
+            let mut children = Vec::new();
+            for i in (0..scope.roots.len()).filter(|&i| scope.roots[i].incoming) {
+                if let Ok(Some(n)) = root_node(&st, &scope, i, all) {
+                    children.push(n);
+                }
+            }
+            let name = shares::SHARED_ROOT.to_string();
+            nodes.push(notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(children) });
+        }
+        Ok(nodes)
     })
     .await?;
     Ok(Json(json!(nodes)))
@@ -397,25 +680,27 @@ fn root_node(st: &AppState, scope: &Scope, i: usize, all: bool) -> ApiResult<Opt
     let r = &scope.roots[i];
     let abs = resolve(&st.root, &r.real)?;
     let name = if r.label.is_empty() { basename(&r.real).to_string() } else { r.label.clone() };
+    // The label, or `SHARED_ROOT/<label>` for the owner's incoming items.
+    let path = if r.incoming { notes::join(shares::SHARED_ROOT, &name) } else { name.clone() };
     if !r.file {
         if !abs.is_dir() {
             // A user's own space shows empty until their first write creates it.
-            return Ok(r.own.then(|| notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(Vec::new()) }));
+            return Ok(r.own.then(|| notes::Node { name: name.clone(), path, dir: true, kind: None, size: None, mime: None, children: Some(Vec::new()) }));
         }
-        let mut children = notes::tree(&abs, &name, all)?;
+        let mut children = notes::tree(&abs, &path, all)?;
         let nested = scope.nested_in(i);
         if !nested.is_empty() {
             prune(&mut children, &r.real, &nested);
         }
-        return Ok(Some(notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(children) }));
+        return Ok(Some(notes::Node { name, path, dir: true, kind: None, size: None, mime: None, children: Some(children) }));
     }
     let Some(meta) = fs::metadata(&abs).ok().filter(|m| m.is_file()) else { return Ok(None) };
     if notes::is_md(&r.real) {
-        return Ok(Some(notes::Node::note(name.clone(), name, all)));
+        return Ok(Some(notes::Node::note(name, path, all)));
     }
     // A shared plain file; always described like `all=1`.
     let mime = crate::files::mime_for(&r.real);
-    Ok(Some(notes::Node { name: name.clone(), path: name, dir: false, kind: Some("file"), size: Some(meta.len()), mime: Some(mime), children: None }))
+    Ok(Some(notes::Node { name, path, dir: false, kind: Some("file"), size: Some(meta.len()), mime: Some(mime), children: None }))
 }
 
 /// Drop the nodes whose real path (`real_dir` + name) is one of `nested`.
@@ -547,7 +832,7 @@ async fn create_item(st: Arc<AppState>, headers: HeaderMap, b: CreateBody, md: b
     if !scope.any_manage() {
         return Err(ApiError::forbidden("not allowed"));
     }
-    if clean(&b.path)?.is_empty() {
+    if scope.client_clean(&b.path)?.is_empty() {
         return Err(ApiError::bad("invalid path"));
     }
     if scope.at_virtual_root(&b.path) {
@@ -612,10 +897,10 @@ pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> 
     if !scope.any_manage() {
         return Err(ApiError::forbidden("not allowed"));
     }
-    if clean(&b.from)?.is_empty() {
+    if scope.client_clean(&b.from)?.is_empty() {
         return Err(ApiError::forbidden("cannot move the root"));
     }
-    if clean(&b.to)?.is_empty() {
+    if scope.client_clean(&b.to)?.is_empty() {
         return Err(ApiError::bad("invalid destination"));
     }
     // Items themselves stay put, and nothing moves to the virtual root.
@@ -662,6 +947,7 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
     }
     fs::rename(&af, &at)?;
     update_shares(st, |v| shares::rewrite_moved(v, from, to))?;
+    update_grants(st, |v| shares::rewrite_moved_grants(v, from, to))?;
     let spaces: Vec<String> = st.users.lock().unwrap().users.iter().map(|u| crate::users::space_of(&u.id)).collect();
     let updated = crate::links::after_move(&st.root, from, to, &spaces);
     history::moved(&st.root, from, to);
@@ -678,7 +964,7 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
     if !scope.any_manage() {
         return Err(ApiError::forbidden("not allowed"));
     }
-    if clean(&b.path)?.is_empty() {
+    if scope.client_clean(&b.path)?.is_empty() {
         return Err(ApiError::forbidden("cannot delete the root"));
     }
     if scope.at_virtual_root(&b.path) {
@@ -706,6 +992,7 @@ pub(crate) fn delete_real(st: &AppState, real: &str, by: &str) -> ApiResult<std:
     let dest = crate::trash::move_in(&trash, real, &abs, by)?;
     history::trashed(&st.root, real, &dest);
     update_shares(st, |v| shares::drop_under(v, real))?;
+    update_grants(st, |v| shares::drop_under_grants(v, real))?;
     Ok(dest)
 }
 

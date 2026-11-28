@@ -60,6 +60,11 @@ pub struct AppState {
     pub secure: bool,
     pub sessions: Mutex<HashMap<String, Session>>,
     pub shares: Mutex<Vec<Share>>,
+    /// `.burrow/grants.json` and its contents: account shares ("share with Maja").
+    pub grants_file: PathBuf,
+    pub grants: Mutex<Vec<shares::Grant>>,
+    /// `POST /api/users/lookup` (and sharing by username) per caller account.
+    pub lookup_limiter: users::Limiter,
     /// Serializes logins and share unlocks.
     pub auth_lock: tokio::sync::Mutex<()>,
     /// Serializes filesystem mutations.
@@ -149,6 +154,8 @@ fn build_state() -> AppState {
     let users = users::load(&users_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", users_file.display())));
     let shares_file = state_dir.join("shares.json");
     let shares = shares::load(&shares_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", shares_file.display())));
+    let grants_file = state_dir.join("grants.json");
+    let grants = shares::load_grants(&grants_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", grants_file.display())));
     let secure = env::var("BURROW_SECURE_COOKIES").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes"));
     AppState {
         root,
@@ -164,6 +171,9 @@ fn build_state() -> AppState {
         secure,
         sessions: Mutex::new(HashMap::new()),
         shares: Mutex::new(shares),
+        grants_file,
+        grants: Mutex::new(grants),
+        lookup_limiter: users::Limiter::new(20, 60),
         auth_lock: tokio::sync::Mutex::new(()),
         write_lock: Mutex::new(()),
         max_upload: max_upload_from_env(),
@@ -192,6 +202,9 @@ pub fn test_state(root: &Path) -> AppState {
         secure: false,
         sessions: Mutex::new(HashMap::new()),
         shares: Mutex::new(Vec::new()),
+        grants_file: state_dir.join("grants.json"),
+        grants: Mutex::new(Vec::new()),
+        lookup_limiter: users::Limiter::new(20, 60),
         auth_lock: tokio::sync::Mutex::new(()),
         write_lock: Mutex::new(()),
         max_upload: 1024,
@@ -240,6 +253,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/users", get(users_api::list).post(users_api::create))
         .route("/api/users/update", post(users_api::update))
         .route("/api/users/delete", post(users_api::delete))
+        .route("/api/users/lookup", post(api::lookup))
+        .route("/api/people/recent", get(api::recent))
         .route("/api/settings", get(users_api::get_settings).post(users_api::set_settings))
         .route("/api/shares", get(api::list_shares).post(api::create_share))
         .route("/api/shares/delete", post(api::delete_share))
@@ -432,3 +447,7 @@ mod people_tests;
 #[cfg(test)]
 #[path = "users_tests.rs"]
 mod users_tests;
+
+#[cfg(test)]
+#[path = "multiuser_tests.rs"]
+mod multiuser_tests;
