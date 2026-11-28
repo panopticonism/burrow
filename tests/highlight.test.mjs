@@ -148,7 +148,10 @@ test('unknown language: generic strings, numbers, comments', () => {
   assert.ok(!t.some(([c]) => c === 'str'), 'apostrophes in prose are not strings')
 })
 
-test('performance: 1,000 lines under 5 ms', () => {
+// 5 ms on a developer machine; shared CI runners are a few times slower, so they get more room
+// (still far below what a runaway regex would take)
+const BUDGET = process.env.CI ? 25 : 5
+test(`performance: 1,000 lines under ${BUDGET} ms`, () => {
   const unit = [
     'export async function load(path, { force = false } = {}) {',
     '  const res = await fetch(`/api/note?path=${encodeURIComponent(path)}`) // fetch it',
@@ -162,7 +165,7 @@ test('performance: 1,000 lines under 5 ms', () => {
     for (let k = 0; k < 5; k++) highlight(c, l) // warm up
     let best = Infinity
     for (let k = 0; k < 7; k++) { const t0 = performance.now(); highlight(c, l); best = Math.min(best, performance.now() - t0) }
-    assert.ok(best < 5, `${l}: ${best.toFixed(2)} ms`)
+    assert.ok(best < BUDGET, `${l}: ${best.toFixed(2)} ms`)
     console.log(`  ${l}: ${best.toFixed(2)} ms for 1,000 lines`)
   }
 })
