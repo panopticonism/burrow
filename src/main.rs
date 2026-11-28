@@ -109,11 +109,10 @@ fn fail(msg: impl std::fmt::Display) -> ! {
 
 /// The owner password, and whether it comes from `BURROW_PASSWORD`.
 fn load_password(state_dir: &Path) -> (String, bool) {
-    if let Ok(p) = env::var("BURROW_PASSWORD") {
-        if !p.is_empty() {
+    if let Ok(p) = env::var("BURROW_PASSWORD")
+        && !p.is_empty() {
             return (p, true);
         }
-    }
     let file = state_dir.join("password");
     match fs::read_to_string(&file) {
         Ok(p) if !p.trim().is_empty() => return (p.trim().to_string(), false),

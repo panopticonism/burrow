@@ -318,15 +318,19 @@ test('finance dashboard: a formula total counts as the literal number', () => {
   }
   // without evaluation the formula would be read as text: proof the test can fail
   assert.notEqual(render(compute(variants[1], '2026-11-23')), want)
-  // the demo page: its formula tables outside the Data section (budget, ASK room, Totals) change nothing
-  const demo = fs.readFileSync(new URL('../notes/Getting started/Dashboard demo.md', import.meta.url), 'utf8')
+  // the local demo page (notes/ isn't in the repo): its formula tables outside the Data section change nothing
+  const demoUrl = new URL('../notes/Getting started/Dashboard demo.md', import.meta.url)
+  if (!fs.existsSync(demoUrl)) return
+  const demo = fs.readFileSync(demoUrl, 'utf8')
   const demoData = demo.slice(0, demo.indexOf('\n## Totals') + 1)
   assert.ok(demoData.length > 1)
   assert.equal(run(demo), render(compute(demoData, '2026-11-23')))
 })
 
-test('demo note: every formula evaluates and the file round-trips', () => {
-  const md = fs.readFileSync(new URL('../notes/Getting started/Formulas.md', import.meta.url), 'utf8')
+// the local demo notes aren't in the repo: this runs only where they exist
+const FORMULAS_DEMO = new URL('../notes/Getting started/Formulas.md', import.meta.url)
+test('demo note: every formula evaluates and the file round-trips', { skip: !fs.existsSync(FORMULAS_DEMO) }, () => {
+  const md = fs.readFileSync(FORMULAS_DEMO, 'utf8')
   assert.equal(serialize(parse(md)), md)
   const ts = pageTables(parse(md)), R = evaluate(ts, { today: TODAY })
   const texts = []

@@ -89,11 +89,10 @@ fn scalar(v: &str) -> Y {
     if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false") {
         return Y::Bool(v.as_bytes()[0].eq_ignore_ascii_case(&b't'));
     }
-    if is_yaml_number(v) {
-        if let Ok(n) = v.parse::<f64>() {
+    if is_yaml_number(v)
+        && let Ok(n) = v.parse::<f64>() {
             return Y::Num(n);
         }
-    }
     Y::Str(v.to_string())
 }
 
@@ -351,10 +350,7 @@ fn yaml_key(s: &str) -> Option<(String, Option<String>)> {
     }
     let mut it = s.char_indices().skip(1).peekable();
     loop {
-        let (i, c) = match it.next() {
-            Some(x) => x,
-            None => return None,
-        };
+        let (i, c) = it.next()?;
         if let Some(val) = tail(&s[i..]) {
             return Some((s[..i].to_string(), val));
         }
@@ -421,8 +417,7 @@ impl YP<'_> {
         if let Some((kind, chomp)) = block_head(s) {
             let mut out: Vec<String> = Vec::new();
             let mut bi: isize = -1;
-            for n in rn + 1..self.raw.len() {
-                let l = &self.raw[n];
+            for l in &self.raw[rn + 1..] {
                 let i = (l.len() - l.trim_start_matches(' ').len()) as isize;
                 if l.trim().is_empty() {
                     out.push(String::new());
@@ -618,8 +613,7 @@ pub fn yaml(text: &str) -> YDoc {
             errors.push(format!("Line {}: tabs can't be used for indentation", n + 1));
             s = s.trim_start_matches(is_ws);
         }
-        loop {
-            let Some(r) = s.strip_prefix('-') else { break };
+        while let Some(r) = s.strip_prefix('-') {
             let after = r.trim_start_matches([' ', '\t']);
             if !(r.is_empty() || after.len() < r.len()) {
                 break;
@@ -872,11 +866,10 @@ impl Link {
     fn new(t: &str, display: Option<String>, from: Option<String>) -> Self {
         let mut t = t.trim();
         let inner = t.strip_prefix('!').unwrap_or(t);
-        if let Some(x) = inner.strip_prefix("[[").and_then(|x| x.strip_suffix("]]")) {
-            if !x.contains(']') {
+        if let Some(x) = inner.strip_prefix("[[").and_then(|x| x.strip_suffix("]]"))
+            && !x.contains(']') {
                 t = x;
             }
-        }
         let mut parts = t.split('|');
         let a = parts.next().unwrap_or("").trim().to_string();
         let alias = parts.next().map(|x| x.trim().to_string());
@@ -1795,11 +1788,10 @@ fn eq(a: &V, b: &V, cx: &Cx) -> Unsup<bool> {
     }
     let same_type = matches!((a, b), (V::Bool(_), V::Bool(_)) | (V::Num(_), V::Num(_)) | (V::Str(_), V::Str(_)))
         || (matches!(a, V::Obj(_) | V::Ns(..)) && matches!(b, V::Obj(_) | V::Ns(..)));
-    if matches!(a, V::Date(_)) || matches!(b, V::Date(_)) || !same_type {
-        if let Some(c) = cmp(a, b)? {
+    if (matches!(a, V::Date(_)) || matches!(b, V::Date(_)) || !same_type)
+        && let Some(c) = cmp(a, b)? {
             return Ok(c == 0.0);
         }
-    }
     Ok(match (a, b) {
         (V::Bool(x), V::Bool(y)) => x == y,
         (V::Num(x), V::Num(y)) => x == y,
@@ -2088,8 +2080,8 @@ fn method(o: &V, k: &str, a: &[V], cx: &Cx) -> Unsup<V> {
     if matches!(o, V::Date(_)) {
         return Err(format!("date method .{k}()"));
     }
-    if let V::Num(n) = o {
-        if k == "round" {
+    if let V::Num(n) = o
+        && k == "round" {
             let d = match a0 {
                 V::Null => 0.0,
                 V::Num(d) => d,
@@ -2098,7 +2090,6 @@ fn method(o: &V, k: &str, a: &[V], cx: &Cx) -> Unsup<V> {
             let m = 10f64.powf(d);
             return Ok(V::Num((n * m + 0.5).floor() / m));
         }
-    }
     let s = match o {
         V::Str(s) => Some(s.clone()),
         V::Link(l) => Some(l.target.clone()),
@@ -2248,14 +2239,13 @@ fn pick_view(views: &[Y], want: Option<&str>) -> usize {
 
 /// `propName`: `note.x`, `note["x"]` or a bare `x` → `x`.
 fn prop_name(id: &str) -> &str {
-    if let Some(r) = id.strip_prefix("note[") {
-        if let Some(inner) = r.strip_suffix(']') {
+    if let Some(r) = id.strip_prefix("note[")
+        && let Some(inner) = r.strip_suffix(']') {
             let q = inner.chars().next();
             if matches!(q, Some('"' | '\'')) && inner.len() >= 2 && inner.ends_with(q.unwrap()) {
                 return &inner[1..inner.len() - 1];
             }
         }
-    }
     id.strip_prefix("note.").filter(|r| !r.is_empty()).unwrap_or(id)
 }
 
@@ -2380,11 +2370,10 @@ pub fn view_needs(config: &Y, view: &Y) -> Unsup<Need> {
     let mut need = Need::default();
     let formulas = config.get("formulas");
     let mut ids: Vec<String> = view.get("order").map(|o| arr(o).into_iter().map(y_string).collect()).unwrap_or_default();
-    if ids.is_empty() {
-        if let Some(Y::Map(p)) = config.get("properties") {
+    if ids.is_empty()
+        && let Some(Y::Map(p)) = config.get("properties") {
             ids = p.iter().map(|(k, _)| k.clone()).collect();
         }
-    }
     for s in view.get("sort").map(arr).unwrap_or_default() {
         match s {
             Y::Str(p) => ids.push(p.clone()),

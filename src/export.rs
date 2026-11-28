@@ -99,7 +99,7 @@ pub fn dos_time(secs: u64) -> (u16, u16) {
         return ((23 << 11) | (59 << 5) | 29, (127 << 9) | (12 << 5) | 31);
     }
     let (h, mi, s) = (rem / 3600, rem / 60 % 60, rem % 60);
-    let time = (h << 11 | mi << 5 | s / 2) as u16;
+    let time = (h << 11 | mi << 5 | (s / 2)) as u16;
     let date = (((y - 1980) as u64) << 9 | (m as u64) << 5 | d as u64) as u16;
     (time, date)
 }
@@ -471,12 +471,11 @@ pub async fn get_zip(State(st): St, headers: HeaderMap, Q(q): Q<ZipQuery>) -> Ap
     let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(8);
     tokio::task::spawn_blocking(move || {
         let w = ChanWriter { tx: tx.clone(), buf: Vec::with_capacity(CHUNK) };
-        if let Err(e) = write_zip(w, &entries) {
-            if e.kind() != io::ErrorKind::BrokenPipe {
+        if let Err(e) = write_zip(w, &entries)
+            && e.kind() != io::ErrorKind::BrokenPipe {
                 eprintln!("export: zip of {name} failed: {e}");
                 let _ = tx.blocking_send(Err(e));
             }
-        }
     });
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));

@@ -53,18 +53,31 @@ Keys: **Tab** / **Shift+Tab** indent and outdent. **⌘/Ctrl+B / I / E / K** mak
 
 ```sh
 git clone git@github.com:panopticonism/burrow.git && cd burrow
-cp .env.example .env      # set BURROW_PASSWORD, and UID/GID (`id -u`, `id -g`)
+cp .env.example .env      # set UID/GID (`id -u`, `id -g`); BURROW_PASSWORD is optional
 mkdir notes               # so the folder is owned by you, not root
 docker compose up -d
+docker compose logs burrow   # with BURROW_PASSWORD empty, the generated password is printed here once
 ```
 
-Open http://localhost:8080. The image is built `FROM scratch` and contains only the static binary.
+Open http://localhost:8080 and log in. The image is built `FROM scratch` and contains only the static binary.
 
 To update, pull and rebuild; your notes and settings live in `notes/` and are untouched:
 
 ```sh
 git pull && docker compose up -d --build
 ```
+
+### Prebuilt image
+
+Every release is also published as a ready-made image for x86_64 and arm64, so the server doesn't have to build anything: `ghcr.io/panopticonism/burrow` with tags `0.1.0` (exact), `0.1` (latest patch) and `latest`. To use it, replace `build: .` with the image in `docker-compose.yml`:
+
+```yaml
+services:
+  burrow:
+    image: ghcr.io/panopticonism/burrow:0.1   # instead of build: .
+```
+
+Then update with `docker compose pull && docker compose up -d`.
 
 **Back up** the whole `notes/` folder, including the hidden `notes/.burrow/`: it holds history, trash, share links, accounts and everyone's private notes (see **Storage layout**).
 
@@ -81,12 +94,13 @@ BURROW_PASSWORD=change-me ./target/release/burrow
 
 | Variable | Default | |
 |---|---|---|
-| `BURROW_PASSWORD` | *(generated)* | Owner password. If unset, one is generated on first start, printed once, and saved to `notes/.burrow/password`; you can then change it in Settings. If set, change it here instead. |
+| `BURROW_PASSWORD` | *(generated)* | Owner password. If empty, a strong one is generated on first start, printed once in the logs, and saved to `notes/.burrow/password`; you can then change it in Settings. If set, change it here instead. |
 | `BURROW_NOTES_DIR` | `./notes` | Where your markdown files live. |
 | `BURROW_ADDR` | `127.0.0.1:8080` | Listen address (`0.0.0.0:8080` in Docker). |
 | `BURROW_SECURE_COOKIES` | `false` | Set to `true` when serving over HTTPS. |
 | `BURROW_TRUST_PROXY` | `0` | Set to `1` only when burrow sits behind a reverse proxy that sets `X-Forwarded-For` / `X-Real-IP`, so login attempts are limited per real client. Otherwise these headers are ignored (any client could forge them) and limits are per connecting address. |
 | `BURROW_MAX_UPLOAD_MB` | `25` | Largest file you can upload. |
+| `BURROW_BIND`, `BURROW_PORT` | `127.0.0.1`, `8080` | Docker Compose only: the address and port the container is published on. `127.0.0.1` keeps it local, for a reverse proxy on the same machine. |
 | `BURROW_HISTORY_DAYS` | `365` | How long page history is kept (`0` = forever). Recent versions are kept in full, older ones thinned to hourly, daily, then weekly. |
 | `BURROW_TRASH_DAYS` | `0` | Delete items from the trash for good once they've been there this many days, checked at startup and daily (`0` = keep until you empty it). |
 
@@ -164,7 +178,7 @@ The **⋯** button in the page's top bar has **Print…** and **Export › Markd
 
 ## Tables
 
-Tables are ordinary markdown tables. Cells that start with `=` are formulas: `=B2*C2`, `=SUM(D2:D9)`, `=IF(D7>300, "Over", "OK")`, cross-table references by the heading above a table (`='Weekly shopping'!D7`), and the usual functions (SUM, AVERAGE, IF, SUMIFS, XLOOKUP, INDEX/MATCH, ROUND, dates and text). Write `\=` for a cell that should start with a literal `=`. See **Getting started → Formulas** in the sample notes.
+Tables are ordinary markdown tables. Cells that start with `=` are formulas: `=B2*C2`, `=SUM(D2:D9)`, `=IF(D7>300, "Over", "OK")`, cross-table references by the heading above a table (`='Weekly shopping'!D7`), and the usual functions (SUM, AVERAGE, IF, SUMIFS, XLOOKUP, INDEX/MATCH, ROUND, dates and text). Write `\=` for a cell that should start with a literal `=`.
 
 Table settings are kept in hidden HTML comments on their own line right above the table, so other markdown viewers ignore them:
 
@@ -183,7 +197,7 @@ Both comments can be used together, in either order. A comment burrow can't read
 
 A ` ```dashboard <name> ` block is a live, read-only view that burrow calculates in the browser from the tables on the same page. The file stores only your data and the empty block. Calculators live in `web/dashboard-<name>.js` and must be listed in `web/dashboards.js`, so a note can never load arbitrary code.
 
-- `finance`: balances over time, growth per year and account, a monthly budget, deposit room and a projection, computed from the page's data tables (Accounts, Balances, Salary, Pay, Expenses, Deposits and more). See **Getting started → Dashboard demo** in the sample notes.
+- `finance`: balances over time, growth per year and account, a monthly budget, deposit room and a projection, computed from the page's data tables (Accounts, Balances, Salary, Pay, Expenses, Deposits and more).
 
 Words after the name that start with `-` leave sections out: ` ```dashboard finance -budget -ask ` skips the monthly budget and the deposit-room section, for pages that keep those as formula tables instead.
 
@@ -233,10 +247,17 @@ Toggles are saved as `<details><summary>`, so most other markdown viewers show t
 ## Development
 
 ```sh
+cargo clippy --all-targets -- -D warnings           # lint (no warnings allowed)
 cargo test                                          # server tests
 for t in tests/*.test.mjs; do node "$t"; done       # frontend tests (no dependencies)
 ```
 
+CI runs all three plus a Docker build on every push and pull request. Pushing a `v*` tag publishes the image to GHCR (`.github/workflows/release.yml`); it can also be run by hand for an existing tag.
+
 - The server (`src/`) is axum on tokio, with no database.
 - The frontend (`web/`) is plain JavaScript modules with no build step, built into the binary at compile time, so rebuild after editing `web/`.
 - Mermaid is vendored at `web/vendor/mermaid.min.js.gz` (v11.4.1) and KaTeX at `web/vendor/katex/` (v0.19.1, MIT). Each is only downloaded by pages that use it.
+
+## License
+
+[MIT](LICENSE). Bundled third-party libraries (mermaid, KaTeX) are MIT-licensed too; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

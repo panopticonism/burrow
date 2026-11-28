@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Lightweight self-hosted markdown notes"
 license = "MIT"
+repository = "https://github.com/panopticonism/burrow"
 publish = false
 
 [dependencies]
