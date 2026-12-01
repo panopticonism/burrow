@@ -268,6 +268,7 @@ for t in tests/*.test.mjs; do node "$t"; done       # frontend tests (no depende
 
 CI runs all three plus a Docker build on every push and pull request. Pushing a `v*` tag publishes the image to GHCR (`.github/workflows/release.yml`); it can also be run by hand for an existing tag.
 
+- For local work, `cargo build --profile fast` rebuilds in about a second after a change (no whole-program optimisation; the binary is ~0.4 MB larger). `cargo build --release`, used for releases and the Docker image, takes ~30 s because it optimises the whole program.
 - The server (`src/`) is axum on tokio, with no database.
 - The frontend (`web/`) is plain JavaScript modules with no build step, built into the binary at compile time, so rebuild after editing `web/`.
 - Mermaid is vendored at `web/vendor/mermaid.min.js.gz` (v11.4.1) and KaTeX at `web/vendor/katex/` (v0.19.1, MIT). Each is only downloaded by pages that use it.

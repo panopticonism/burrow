@@ -22,3 +22,12 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Local builds: release-level optimisation without whole-program LTO, rebuilt incrementally
+# (about 1.5 s after a change instead of ~30 s; the binary is ~0.4 MB larger). Releases and the
+# Docker image keep the full `release` profile. `cargo build --profile fast` -> target/fast/burrow
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
