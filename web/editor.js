@@ -1639,6 +1639,8 @@ export class Editor {
     if (sc) root.style.minHeight = root.offsetHeight + 'px'
     this.lastTables = tables
     this.els = new Map()
+    // reused blocks keep their element: drop the old caret-block mark (its placeholder would linger)
+    for (const x of root.querySelectorAll('.bw-cur')) x.classList.remove('bw-cur')
     this.curW = null
     this.fxCalc()
     const nodes = [], redash = []
