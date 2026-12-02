@@ -381,7 +381,8 @@
 .bv-resizing, .bv-resizing * { cursor: col-resize !important; user-select: none; }
 .bv-table th.bv-sized .bv-th { min-width: 0; }
 .bv-table td.bv-sized { min-width: 0; overflow-wrap: anywhere; }
-.bv-table td.bv-sized .bv-val { max-width: none; }
+.bv-table td.bv-sized .bv-val { display: block; max-width: var(--cw, none); overflow: hidden; }
+.bv-table td.bv-sized .bv-val img { max-width: 100%; height: auto; }
 /* every column sized: the table is exactly their sum, not stretched to the box */
 .bv .bv-table.bv-allsized { width: auto; }
 @media (hover: none) and (pointer: coarse) { .bv-rs { width: 14px; } }

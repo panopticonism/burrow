@@ -1207,6 +1207,9 @@ export function renderBase(host, o) {
   const MIN_W = 60
   const sizeKey = id => propKey(id) ? 'note.' + propKey(id) : id
   const colWidth = (v, id) => { const s = v.columnSize || {}, w = Number(s[id] ?? s[sizeKey(id)]); return w > 0 ? Math.max(MIN_W, Math.round(w)) : 0 }
+  // a sized column's cells get a fixed content width (less their 2 × 10px padding): long chips, links
+  // and images then shorten with "…" instead of holding the column open
+  const sizeCell = (td, w) => { td.classList.add('bv-sized'); td.style.setProperty('--cw', Math.max(0, w - 20) + 'px') }
   const sizeCol = (th, w) => { th.style.width = th.style.minWidth = th.style.maxWidth = w + 'px'; th.classList.add('bv-sized') }
   function saveWidth(v, id, w) {
     const s = { ...(v.columnSize || {}) }
@@ -1221,7 +1224,7 @@ export function renderBase(host, o) {
     r.setAttribute('aria-label', 'Resize ' + (c.label || c.id)); r.title = 'Drag to resize · double-click for automatic'
     const live = w => {
       sizeCol(th, w)
-      for (const td of t.querySelectorAll(`td[data-col="${CSS.escape(c.id)}"]`)) td.classList.add('bv-sized')
+      for (const td of t.querySelectorAll(`td[data-col="${CSS.escape(c.id)}"]`)) sizeCell(td, w)
       r.setAttribute('aria-valuenow', String(w))
     }
     r.onpointerdown = e => {
@@ -1284,9 +1287,9 @@ export function renderBase(host, o) {
         for (const c of cols) {
           const td = h('td'), k = keyOf(v, c.id)
           td.dataset.col = c.id
-          if (colWidth(v, c.id)) td.classList.add('bv-sized')
+          if (colWidth(v, c.id)) sizeCell(td, colWidth(v, c.id))
           if (!isTitle(c.id) && k && !o.readOnly) {
-            td.className = 'bv-edit' + (isPick(c.field) ? ' bv-pickcell' : ''); td.tabIndex = 0
+            td.classList.add('bv-edit'); if (isPick(c.field)) td.classList.add('bv-pickcell'); td.tabIndex = 0
             td.onclick = e => { if (e.target.closest('a, input, button')) return; edit(td, v, c.id, row) }
             td.onkeydown = e => { if (e.target === td && (e.key === 'Enter' || e.key === 'F2')) { e.preventDefault(); edit(td, v, c.id, row) } }
           }
