@@ -26,21 +26,23 @@ export function attachHandle(ed) {
     const el = document.elementFromPoint(Math.max(x, r.left + 4), y)?.closest?.('.bw-b')
     return el && root.contains(el) && !el.hidden ? el : null
   }
-  // line the handle up with the block's first visible line: a callout's title, a code block's header,
-  // a table's header row (not the room kept above it for its ⋯), else the first line of text
-  const FIRST = '.bw-co-head, .bw-code-head, .bw-cell, .bw-t, .bw-emb, .bw-mathb, .bw-math, .bw-dashboard, .bw-mermaid, img'
+  // the handle sits level with the top of what the block shows first: its first line of text, a
+  // callout's title, a table's header row, a diagram or image's top edge. Parts that only show on hover
+  // (a code block's header, the room kept above a table for its ⋯) don't count.
+  const FIRST = '.bw-co-head, .bw-code-head, .bw-cell, .bw-t, .bw-emb, .bw-mathb, .bw-math, .bw-dashboard, .bw-mermaid, .bw-code-body, pre, img, .bv'
   const place = el => {
-    const a = el.querySelector(FIRST), cs = getComputedStyle(el), r = el.getBoundingClientRect()
-    let left = r.left + (parseFloat(cs.paddingLeft) || 0), y
-    if (a && a.getBoundingClientRect().height) {
-      const ar = a.getBoundingClientRect(), text = a.classList.contains('bw-t')
-      const lh = text ? parseFloat(getComputedStyle(a).lineHeight) || 24 : Math.min(ar.height, 40)
-      y = ar.top + Math.min(lh, ar.height) / 2
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect()
+    const a = [...el.querySelectorAll(FIRST)].find(x => { const b = x.getBoundingClientRect(); return b.height > 0 && getComputedStyle(x).visibility !== 'hidden' && getComputedStyle(x).opacity !== '0' })
+    let left = r.left + (parseFloat(cs.paddingLeft) || 0), top
+    if (a) {
+      const ar = a.getBoundingClientRect(), lh = parseFloat(getComputedStyle(a).lineHeight) || 24
+      // text: centred on its first line; anything else: level with its top edge
+      top = a.classList.contains('bw-t') || a.classList.contains('bw-co-head') ? ar.top + Math.min(lh, ar.height) / 2 - 12 : ar.top + (a.classList.contains('bw-cell') ? Math.max(0, (ar.height - 24) / 2) : 2)
       // a centred (fit-to-content) table: next to the table itself
       if (a.classList.contains('bw-cell')) left = Math.max(left, (a.closest('.bw-table-box') || a).getBoundingClientRect().left)
-    } else y = r.top + r.height / 2
+    } else top = r.top + (parseFloat(cs.paddingTop) || 0)
     hd.style.left = Math.round(left - 26) + 'px'
-    hd.style.top = Math.round(y - 12) + 'px'
+    hd.style.top = Math.round(top) + 'px'
     hd.hidden = false
   }
   const onMove = e => {
@@ -89,6 +91,8 @@ export function attachHandle(ed) {
   function moveTo(s, to) {
     const B = ed.blocks
     if (to >= s.i && to <= s.end) return
+    // a move isn't an edit of the text: the caret and selection stay where they were (or nowhere)
+    const had = root.contains(document.activeElement) ? ed.selState?.() : null
     ed.record()
     let want = to < B.length ? B[to].indent : 0
     const seg = B.splice(s.i, s.end - s.i), at = to > s.i ? to - seg.length : to
@@ -98,9 +102,13 @@ export function attachHandle(ed) {
     for (const x of seg) x.indent = Math.max(0, x.indent + d)
     B.splice(at, 0, ...seg)
     ed.openAncestors?.(at)
-    ed.render({ id: seg[0].id, at: 'start' })
+    ed.render()
+    if (had) ed.restoreSel?.(had)
+    else { document.activeElement?.blur?.(); getSelection()?.removeAllRanges() }
     ed.changed()
   }
+  // pressing the handle never starts a text selection or takes the focus (Safari needs mousedown too)
+  hd.addEventListener('mousedown', e => e.preventDefault())
   hd.addEventListener('pointerdown', e => {
     if (e.button !== 0 || !cur || off()) return
     e.preventDefault()

@@ -889,12 +889,16 @@ function markActive() {
 }
 // Scroll the open page's row into view in the sidebar (only if it's out of sight).
 function revealActive() {
-  // the row in the tree, not its copy in Favorites (which would scroll the sidebar up to them)
-  const r = U.tree && (U.tree.querySelector('.row.active:not(.in-fav)') || U.tree.querySelector('.row.active')); if (!r) return;
+  // nothing moves while the page shows anywhere in sight, in the tree or in Favorites; otherwise the
+  // tree's row is centred (not the Favorites copy, which would pull the sidebar up to them)
+  const all = U.tree ? [...U.tree.querySelectorAll('.row.active')] : [], r = all.find(x => !x.classList.contains('in-fav')) || all[0];
+  if (!r) return;
   let sc = r.parentElement; while (sc && sc !== document.body && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement;
   if (!sc || sc === document.body) return;
-  const a = r.getBoundingClientRect(), b = sc.getBoundingClientRect();
-  if (a.top < b.top || a.bottom > b.bottom) sc.scrollTop += a.top - b.top - (b.height - a.height) / 2; // off-screen: centre it
+  const b = sc.getBoundingClientRect(), seen = x => { const a = x.getBoundingClientRect(); return a.height && a.top >= b.top && a.bottom <= b.bottom; };
+  if (all.some(seen)) return;
+  const a = r.getBoundingClientRect();
+  sc.scrollTop += a.top - b.top - (b.height - a.height) / 2; // off-screen: centre it
 }
 const rowFor = p => [...U.tree.querySelectorAll('.row[data-path]:not(.in-fav)')].find(r => r.dataset.path === p) || [...U.tree.querySelectorAll('.row[data-lead]:not(.in-fav)')].find(r => r.dataset.lead === p);
 // a row's open state; the Favorites copies keep their own
@@ -1082,7 +1086,7 @@ async function newInlineDatabase(insert) {
     await api('PUT', '/api/text', { path: join(folder, name + '.base'), content: dbText(folder), version: null });
     await loadTree(); propsChanged();
     await refsChanged();
-    toast('Database added. Rename it from the sidebar; the page keeps showing it.');
+    toast('Database added');
   } catch (e) { toastErr(e); }
 }
 
