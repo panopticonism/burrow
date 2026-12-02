@@ -126,6 +126,7 @@
 
 /* touch screens: a finger-sized ⋯ */
 @media (hover: none) and (pointer: coarse) {
-  .tr-more { width: 36px; height: 36px; }
   .tr-restore { height: 36px; }
 }
+.tr-pmore { width: var(--more); height: var(--more); }
+.tr-pmore svg { width: var(--more-ic); height: var(--more-ic); }

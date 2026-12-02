@@ -21,6 +21,9 @@
   --info-border: #c9ddd4;
   --shadow: 0 1px 2px rgba(40, 30, 10, .06), 0 8px 24px -4px rgba(40, 30, 10, .14);
   --radius: 6px;
+  /* every ⋯ (more actions) button: one size, one icon size */
+  --more: 28px;
+  --more-ic: 16px;
   --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --side-w: 260px;
@@ -217,12 +220,13 @@ input::placeholder { color: var(--faint); }
 .ico { color: var(--muted); display: grid; place-items: center; }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .more {
-  width: 24px; height: 24px; display: grid; place-items: center; flex: none; padding: 0;
+  width: var(--more); height: var(--more); display: grid; place-items: center; flex: none; padding: 0;
   border: 0; border-radius: 4px; background: transparent; color: var(--muted); opacity: 0;
 }
 .row:hover .more, .row:focus-within .more, .more.pressed { opacity: 1; }
 .more:hover, .more.pressed { background: var(--hover); color: var(--fg); }
 @media (hover: none) { .more { opacity: 1; } }
+.more svg { width: var(--more-ic); height: var(--more-ic); }
 .row.hint { color: var(--faint); font-size: 13px; cursor: default; padding-left: calc(26px + var(--depth) * var(--step)); }
 .row.hint:hover { background-color: transparent; }
 .row.file .name { color: var(--muted); }
@@ -441,7 +445,7 @@ input::placeholder { color: var(--faint); }
 .pcard { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
 .pcard.expired { opacity: .7; }
 .pc-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.pc-more { opacity: 1; width: 28px; height: 28px; }
+.pc-more { opacity: 1; }
 .pc-rename { height: 26px !important; font-size: 14px; font-weight: 600; }
 .pc-items { display: grid; gap: 2px; margin: 0 -6px; padding-top: 8px; border-top: 1px solid var(--border); }
 .pc-item { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 6px; border-radius: 6px; }
@@ -587,6 +591,7 @@ input::placeholder { color: var(--faint); }
    flash (controls show :active instead), no text selection or callout from a long press on the chrome,
    and targets of 40–44px for primary controls, 32px at least for dense ones. Desktop never matches. */
 @media (hover: none) and (pointer: coarse) {
+  :root { --more: 36px; --more-ic: 18px; }
   html { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   .side, .top, .menu, .toasts, .sharebar, .banner, .fv-head, .kbar, .sheet-scrim { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   .row, .side-btn, .icon-btn, .btn, .menu-item, .more { -webkit-touch-callout: none; }
@@ -605,8 +610,7 @@ input::placeholder { color: var(--faint); }
   .side-btn { height: 40px; font-size: 15px; }
   .search-btn { height: 40px; font-size: 15px; }
   .row { height: 40px; font-size: 15px; }
-  .more { width: 36px; height: 36px; margin-right: -2px; }
-  .more svg { width: 18px; height: 18px; }
+  .more { margin-right: -2px; }
   .brand { padding-block: 10px 6px; }
   .menu-item { height: 44px; font-size: 15px; }
   .link-actions .btn.small { height: 36px; }

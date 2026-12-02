@@ -41,7 +41,7 @@
   .sw, .sx, .slash, .slash-menu, .bw-fx-guide, .bw-fx-ac, .bw-math-pop, .bw-url-pop, .bw-lang-menu, .bw-tmenu, .bw-fmt-menu,
   .bw-tmenu-btn, .bw-code-btn, .bw-code-lang > svg, .bw-code-plain, .bw-props-none, .bw-prop-add, .bw-prop-del, .bw-chip-x, .bw-chip-in,
   .bw-hint, .bw-upl, .bw-emb-btn, .bw-emb-frame, .bw-co-fold, .bw-src,
-  .bv-btn, .bv-more, .bv-tab-add, .bv-tab-more, .bv-addcol, .bv-th-add, .bv-td-add, .bv-pop, .bv-menu, .bv-dropbar,
+  .bv-btn, .bv-more, .bv-tab-add, .bv-tab-more, .bv-pop, .bv-menu, .bv-dropbar,
   .bv-tab[aria-selected="false"], .fv-head .btn, .fv-src { display: none !important; }
   .bw-editor .bw-t.bw-empty::before, .bw-co-title.bw-empty::before { content: none !important; }
   .bw-editor > .bw-p:last-child:has(> .bw-t.bw-empty) { display: none; }

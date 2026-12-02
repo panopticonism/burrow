@@ -741,7 +741,7 @@ export function runView(config, notes, opts = {}) {
   } else groups = [{ key: null, label: '', value: null, rows: shown.map(mk) }]
   return {
     views: views.map((v, i) => ({ name: names[i], type: VIEW_TYPES.has(v.type) ? v.type : 'table' })),
-    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null, propKeys, hasOrder: Array.isArray(V.order) && V.order.length > 0 },
+    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, columnSize: isObj(V.columnSize) ? V.columnSize : null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null, propKeys, hasOrder: Array.isArray(V.order) && V.order.length > 0 },
     errors: [...base.errs],
   }
 }

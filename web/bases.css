@@ -199,10 +199,11 @@
 .bv-opt-create { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); }
 .bv-opt-check { display: grid; color: var(--accent); }
 .bv-opt-check svg { width: 15px; height: 15px; }
-.bv-opt-more { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); opacity: 0; }
+.bv-opt-more { display: grid; place-items: center; flex: none; width: var(--more); height: var(--more); padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); opacity: 0; }
 .bv-opt:hover .bv-opt-more, .bv-opt.is-act .bv-opt-more { opacity: 1; }
 .bv-opt-more:hover { background: var(--hover); color: var(--fg); }
 @media (hover: none) { .bv-opt-more { opacity: 1; } }
+.bv-opt-more svg { width: var(--more-ic); height: var(--more-ic); }
 .bv-pop-empty { margin: 0; padding: 6px 8px 8px; color: var(--muted); font-size: 13px; }
 .bv-menu { width: max-content; min-width: 200px; max-width: min(280px, calc(100vw - 16px)); padding: 4px; overflow-y: auto; }
 .bv-menu .bv-pop-label { padding: 8px 10px 4px; }
@@ -220,9 +221,9 @@
 
 /* toolbar: count, New and the View options (⋯) menu on the right; the active filter as a chip by the tabs */
 .bv-right { display: flex; align-items: center; gap: 8px; flex: none; }
-.bv-more { justify-content: center; width: 28px; padding: 0; color: var(--muted); }
+.bv-more { justify-content: center; width: var(--more); height: var(--more); padding: 0; color: var(--muted); }
 .bv-more:hover, .bv-more[aria-expanded="true"] { color: var(--fg); }
-.bv-more svg { width: 16px; height: 16px; }
+.bv-more svg { width: var(--more-ic); height: var(--more-ic); }
 .bv-menu hr { margin: 4px; border: 0; border-top: 1px solid var(--border); }
 .bv-vmenu { min-width: 200px; }
 .bv-fchip { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; height: 26px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border)); border-radius: 13px; background: var(--accent-tint); font-size: 13px; }
@@ -251,13 +252,6 @@
 .bv-mi-danger .bv-mi-ic { color: var(--danger); }
 .bv-mi-danger:hover, .bv-mi-danger:focus-visible { background: var(--danger-tint); }
 
-.bv-table th.bv-th-add, .bv-table td.bv-td-add { width: 40px; min-width: 40px; padding: 0; border-left: 1px solid var(--border); }
-.bv-table td.bv-td-add { background: none; }
-.bv-table td.bv-td-add:first-child { min-width: 40px; }
-.bv-addcol { display: grid; place-items: center; width: 100%; height: 33px; padding: 0; border: 0; background: none; color: var(--faint); }
-.bv-addcol:hover, .bv-addcol[aria-expanded="true"] { color: var(--fg); background: var(--hover); }
-.bv-addcol:focus-visible { outline-offset: -2px; border-radius: 0; }
-.bv-addcol svg { width: 15px; height: 15px; }
 .bv-th { cursor: pointer; }
 .bv-dragging, .bv-dragging * { cursor: grabbing !important; user-select: none; }
 .bv-dragsrc { opacity: .5; }
@@ -272,7 +266,7 @@
 .bv-pp-row { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 6px 0 2px; border-radius: 4px; }
 .bv-pp-row:hover { background: var(--hover); }
 .bv-pp-grip { display: grid; place-items: center; flex: none; width: 18px; height: 26px; color: var(--faint); cursor: grab; touch-action: none; }
-.bv-pp-grip:empty { cursor: default; }
+.bv-pp-row.bv-pp-off { padding-left: 10px; }
 .bv-pp-grip svg { width: 14px; height: 14px; }
 .bv-pp-row:hover .bv-pp-grip { color: var(--muted); }
 .bv-pp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
@@ -365,10 +359,8 @@
 @media (hover: none) and (pointer: coarse) {
   .bv-tab, .bv-btn, .bv-tab-input { height: 36px; }
   .bv-tab-more, .bv-tab-add { height: 36px; width: 32px; }
-  .bv-more { width: 36px; }
   .bv-mi { min-height: 44px; font-size: 15px; }
   .bv-opt { min-height: 44px; }
-  .bv-opt-more { width: 36px; height: 36px; }
   .bv-pop-back { width: 32px; height: 32px; }
   .bv-check { width: 20px; height: 20px; }
   .bv-chip-x, .bv-pill-x, .bv-fchip-x { position: relative; }
@@ -380,3 +372,16 @@
 /* a picker or menu as a bottom sheet (touch.js asSheet): the lists fill it */
 .as-sheet.bv-pop { display: flex; flex-direction: column; overflow: hidden; padding-inline: 4px !important; }
 .as-sheet.bv-pop .bv-sel-list, .as-sheet.bv-pop .bv-pp-body { max-height: none; }
+
+/* resizable columns: a grip on each header's right edge; a sized column keeps its width and wraps */
+.bv-rs { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; z-index: 2; }
+.bv-rs::after { content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; transition: background-color .12s; }
+.bv-rs:hover::after, .bv-resizing .bv-rs:active::after, .bv-rs:focus-visible::after { background: var(--accent); }
+.bv-rs:focus-visible { outline: none; }
+.bv-resizing, .bv-resizing * { cursor: col-resize !important; user-select: none; }
+.bv-table th.bv-sized .bv-th { min-width: 0; }
+.bv-table td.bv-sized { min-width: 0; overflow-wrap: anywhere; }
+.bv-table td.bv-sized .bv-val { max-width: none; }
+/* every column sized: the table is exactly their sum, not stretched to the box */
+.bv .bv-table.bv-allsized { width: auto; }
+@media (hover: none) and (pointer: coarse) { .bv-rs { width: 14px; } }

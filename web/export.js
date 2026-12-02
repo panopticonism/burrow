@@ -104,7 +104,7 @@ export async function exportHtml(ctx) {
 }
 
 const DROP = ['.bw-props', '.bw-code-btn', '.bw-tmenu-btn', '.bw-emb-btn', '.bw-emb-frame', '.bw-co-fold', '.bw-hint', '.bw-upl', '.bw-code-lang > svg',
-  '.bv-btn', '.bv-more', '.bv-tab-add', '.bv-tab-more', '.bv-addcol', '.bv-th-add', '.bv-td-add', '.bv-skel', '.bv-pop', '.bv-menu', '.bv-dropbar',
+  '.bv-btn', '.bv-more', '.bv-tab-add', '.bv-tab-more', '.bv-skel', '.bv-pop', '.bv-menu', '.bv-dropbar',
   '.bv-tab[aria-selected="false"]', 'script', 'iframe', 'object', 'embed', 'noscript', 'textarea', 'input:not([type="checkbox"])', 'link', 'meta']
 const KEEP_ATTR = /^(class|id|style|href|src|alt|title|width|height|colspan|rowspan|checked|disabled|lang|dir|role|data-[\w-]+|aria-(label|hidden|selected|checked)|viewBox|xmlns(:\w+)?)$/i
 

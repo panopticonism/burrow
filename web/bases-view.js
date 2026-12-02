@@ -16,7 +16,7 @@ const IC = {
   cards: svg('<rect x="2.25" y="2.25" width="5" height="5" rx="1"/><rect x="8.75" y="2.25" width="5" height="5" rx="1"/><rect x="2.25" y="8.75" width="5" height="5" rx="1"/><rect x="8.75" y="8.75" width="5" height="5" rx="1"/>'),
   list: svg('<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.75" cy="4" r=".5"/><circle cx="2.75" cy="8" r=".5"/><circle cx="2.75" cy="12" r=".5"/>'),
   check: svg('<path d="M3.5 8.5l3 3 6-7"/>'),
-  more: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="3.5" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.5" cy="8" r="1.15"/></svg>',
+  more: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
   filter: svg('<path d="M2.5 3.5h11L9.25 8.5v4.25l-2.5 1v-5.25z"/>'),
   back: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
   clear: svg('<path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8.5h5l.5-8.5"/>'),
@@ -180,9 +180,10 @@ export function renderBase(host, o) {
     if (!a || !host.contains(a) || pop?.el.contains(a)) return null
     const q = CSS.escape
     if (a.matches('.bv-th')) return `[data-col-head="${q(a.closest('th').dataset.colHead)}"] .bv-th`
+    if (a.matches('.bv-rs')) return `[data-col-head="${q(a.closest('th').dataset.colHead)}"] .bv-rs`
     if (a.matches('.bv-tab')) return `.bv-tab[data-view="${q(a.dataset.view)}"]`
     if (a.matches('td[data-col]')) return `[data-path="${q(a.closest('tr').dataset.path)}"] td[data-col="${q(a.dataset.col)}"]`
-    for (const c of ['bv-more', 'bv-addcol', 'bv-tab-add', 'bv-tab-more', 'bv-fchip-main', 'bv-new']) if (a.classList.contains(c)) return '.' + c
+    for (const c of ['bv-more', 'bv-tab-add', 'bv-tab-more', 'bv-fchip-main', 'bv-new']) if (a.classList.contains(c)) return '.' + c
     return null
   }
   function draw() {
@@ -468,6 +469,9 @@ export function renderBase(host, o) {
       if (canSave()) {
         const ids = colIds(v), i = ids.indexOf(c.id)
         el.append(h('hr'), mi('Rename…', IC.rename, () => renameCol(el, P, v, c)))
+        const sel = `[data-col-head="${CSS.escape(c.id)}"] .bv-th`, at = i < 0 ? ids.length : i
+        el.append(mi('Insert column left', IC.plus, () => { P.close(false); addColMenu(b, v, at, sel) }))
+        el.append(mi('Insert column right', IC.plus, () => { P.close(false); addColMenu(b, v, at + 1, sel) }))
         if (i > 0) el.append(mi('Move left', IC.left, () => { P.close(false, true); moveCol(v, c.id, i - 1) }))
         if (i >= 0 && i < ids.length - 1) el.append(mi('Move right', IC.right, () => { P.close(false, true); moveCol(v, c.id, i + 1) }))
         if (ids.length > 1) el.append(mi('Hide', IC.hide, () => {
@@ -533,17 +537,17 @@ export function renderBase(host, o) {
   }
   const colIcon = c => c.kind === 'file' || /^file\./.test(c.id) ? TYPE_IC.file : c.kind === 'formula' || /^formula\./.test(c.id) ? TYPE_IC.formula : TYPE_IC[c.field?.type] || TYPE_IC.text
 
-  // "+" at the end of the header row: pick a property, or type a new name (a front matter key once a cell gets a value)
-  function addColMenu(b, v) {
+  // Insert column left/right (header menu): pick a property, or type a new name (a front matter key once a cell gets a value)
+  function addColMenu(b, v, at = colIds(v).length, sel = '.bv-th') {
     if (pop && pop.anchor === b) return pop.close(false)
-    openPop(b, '.bv-addcol', (el, P) => {
+    openPop(b, sel, (el, P) => {
       menuKeys(el, P)
       const inp = h('input', 'bv-pop-input'), list = h('div', 'bv-pop-list'), shown = new Set(colIds(v))
       inp.placeholder = 'Property name'; inp.setAttribute('aria-label', 'Property to add'); inp.autocomplete = 'off'; inp.spellcheck = false
       const head = h('div', 'bv-pop-form'); head.append(inp)
       el.append(head, list)
       const cands = allCols(v).filter(c => !shown.has(c.id))
-      const add = id => { P.close(false, true); setOrder(v, [...colIds(v), id]).then(() => host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true })) }
+      const add = id => { P.close(false, true); const ids = colIds(v); ids.splice(Math.min(at, ids.length), 0, id); setOrder(v, ids).then(() => host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true })) }
       const paint = () => {
         const q = inp.value.trim(), lq = q.toLowerCase()
         list.replaceChildren()
@@ -721,7 +725,8 @@ export function renderBase(host, o) {
             if (j >= 0 && j < ids.length) moveCol(v, c.id, j, false)
           } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); rows[i + (e.key === 'ArrowDown' ? 1 : -1)]?.focus() }
         }
-        r.append(grip, ic, name, sw)
+        if (on) r.append(grip); else r.classList.add('bv-pp-off')
+        r.append(ic, name, sw)
         return r
       }
       // drag a shown row by its grip; drop bar between rows
@@ -1126,6 +1131,53 @@ export function renderBase(host, o) {
     return box
   }
 
+  // ---- column widths: the view's `columnSize` ({id: px}, as Obsidian writes it). Drag a header's right
+  // edge (or focus it and press ←/→) to resize; a double-click goes back to automatic.
+  const MIN_W = 60
+  const sizeKey = id => propKey(id) ? 'note.' + propKey(id) : id
+  const colWidth = (v, id) => { const s = v.columnSize || {}, w = Number(s[id] ?? s[sizeKey(id)]); return w > 0 ? Math.max(MIN_W, Math.round(w)) : 0 }
+  const sizeCol = (th, w) => { th.style.width = th.style.minWidth = th.style.maxWidth = w + 'px'; th.classList.add('bv-sized') }
+  function saveWidth(v, id, w) {
+    const s = { ...(v.columnSize || {}) }
+    delete s[id]; delete s[sizeKey(id)]
+    if (w) s[sizeKey(id)] = w
+    v.columnSize = Object.keys(s).length ? s : null
+    return change(t => editBase(t, { type: 'set', view: v.name, key: 'columnSize', value: v.columnSize }))
+  }
+  function resizer(th, t, v, c) {
+    const r = h('div', 'bv-rs')
+    r.setAttribute('role', 'separator'); r.setAttribute('aria-orientation', 'vertical'); r.tabIndex = 0
+    r.setAttribute('aria-label', 'Resize ' + (c.label || c.id)); r.title = 'Drag to resize · double-click for automatic'
+    const live = w => {
+      sizeCol(th, w)
+      for (const td of t.querySelectorAll(`td[data-col="${CSS.escape(c.id)}"]`)) td.classList.add('bv-sized')
+      r.setAttribute('aria-valuenow', String(w))
+    }
+    r.onpointerdown = e => {
+      if (e.button !== 0) return
+      e.preventDefault(); e.stopPropagation()
+      const x0 = e.clientX, w0 = Math.round(th.getBoundingClientRect().width)
+      let w = w0
+      r.setPointerCapture?.(e.pointerId); t.classList.add('bv-resizing')
+      const move = ev => { w = Math.max(MIN_W, Math.round(w0 + ev.clientX - x0)); live(w) }
+      const end = ev => {
+        r.removeEventListener('pointermove', move); r.removeEventListener('pointerup', end); r.removeEventListener('pointercancel', end)
+        t.classList.remove('bv-resizing')
+        if (ev.type === 'pointerup' && w !== w0) saveWidth(v, c.id, w)
+      }
+      r.addEventListener('pointermove', move); r.addEventListener('pointerup', end); r.addEventListener('pointercancel', end)
+    }
+    r.ondblclick = e => { e.preventDefault(); if (colWidth(v, c.id)) saveWidth(v, c.id, 0) }
+    let kt = 0
+    r.onkeydown = e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      e.preventDefault()
+      const w = Math.max(MIN_W, Math.round(th.getBoundingClientRect().width) + (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 50 : 10))
+      live(w); clearTimeout(kt); kt = setTimeout(() => saveWidth(v, c.id, w), 500)
+    }
+    return r
+  }
+
   // ---- table
   function table(v) {
     const wrap = h('div', 'bv-scroll'), t = h('table', 'bv-table'), hr = h('tr')
@@ -1142,18 +1194,16 @@ export function renderBase(host, o) {
       b.onclick = () => { if (!b.dataset.dragged) headMenu(b, v, c) }
       if (canSave() && v.columns.length) b.onpointerdown = e => dragSort(e, b, [...hr.querySelectorAll('.bv-th')], (from, to) => moveCol(v, cols[from].id, to), () => wrap)
       th.append(b); hr.append(th)
+      const w = colWidth(v, c.id)
+      if (w) sizeCol(th, w)
+      if (canSave()) th.append(resizer(th, t, v, c))
     }
-    if (canSave()) {
-      const th = h('th', 'bv-th-add'), b = h('button', 'bv-addcol')
-      b.type = 'button'; b.innerHTML = IC.plus; b.title = 'Add a column'; b.setAttribute('aria-label', 'Add a column'); b.setAttribute('aria-haspopup', 'menu')
-      b.onclick = () => addColMenu(b, v)
-      th.append(b); hr.append(th)
-    }
+    if (cols.every(c => colWidth(v, c.id))) t.classList.add('bv-allsized')
     const thead = h('thead'); thead.append(hr); t.append(thead)
     const tb = h('tbody')
     for (const g of v.groups) {
       if (v.groups.length > 1 || g.label) {
-        const gr = h('tr', 'bv-group'), gh = h('th'); gh.colSpan = cols.length + (canSave() ? 1 : 0)
+        const gr = h('tr', 'bv-group'), gh = h('th'); gh.colSpan = cols.length
         gh.append(groupLabel(v, g), h('span', 'bv-group-n', String(g.rows.length))); gr.append(gh); tb.append(gr)
       }
       for (const row of g.rows) {
@@ -1161,6 +1211,7 @@ export function renderBase(host, o) {
         for (const c of cols) {
           const td = h('td'), k = keyOf(v, c.id)
           td.dataset.col = c.id
+          if (colWidth(v, c.id)) td.classList.add('bv-sized')
           if (!isTitle(c.id) && k && !o.readOnly) {
             td.className = 'bv-edit' + (isPick(c.field) ? ' bv-pickcell' : ''); td.tabIndex = 0
             td.onclick = e => { if (e.target.closest('a, input, button')) return; edit(td, v, c.id, row) }
@@ -1168,7 +1219,6 @@ export function renderBase(host, o) {
           }
           td.append(value(v, c.id, row)); tr.append(td)
         }
-        if (canSave()) tr.append(h('td', 'bv-td-add'))
         tb.append(tr)
       }
     }

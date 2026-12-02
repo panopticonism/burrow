@@ -19,7 +19,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Search:** ⌘P jumps to any page, file or folder by name; ⌘⇧F searches every note, with highlighted matches and filters (see **Search**).
 - **Tables:** fit, full width or extra wide; rows, columns, number formats and width from a menu above the table or a right-click; cells starting with `=` are spreadsheet formulas (see **Tables**).
 - **Images and files:** paste or drop files to upload them. `![[image.png]]` shows the image, PDFs get a preview, and every attachment opens in a viewer.
-- **Properties and bases:** front matter shows as an editable properties panel; `.base` files render as table, card and list views of your notes, editable in place.
+- **Properties and bases:** front matter shows as an editable properties panel; `.base` files render as table, card and list views of your notes, editable in place, with resizable columns.
 - **Dashboards:** live blocks computed from the page's own tables (see **Dashboards**).
 - **Version history:** every page keeps earlier versions; compare any of them with the current text and restore it (see **Version history**).
 - **Trash:** deleted pages, folders and files go to the Trash. Preview, restore (with their history) or delete them for good.

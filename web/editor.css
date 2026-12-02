@@ -281,18 +281,20 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
    for it so it never covers the line before. On touch screens it is always there, bigger, with room of its own. */
 .bw-table-box { position: relative; width: fit-content; max-width: 100%; min-width: 0; }
 .bw-wide .bw-table-box, .bw-xwide .bw-table-box { width: 100%; }
-.bw-editor:not(.bw-ro) .bw-table { padding-top: 16px; }
-.bw-tmenu-btn { position: absolute; right: 0; bottom: calc(100% + 3px); display: grid; place-items: center; width: 26px; height: 20px; padding: 0;
+.bw-editor:not(.bw-ro) .bw-table { padding-top: 24px; }
+.bw-tmenu-btn { position: absolute; right: 0; bottom: calc(100% + 3px); display: grid; place-items: center; width: var(--more); height: var(--more); padding: 0;
   border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--muted); cursor: pointer;
   opacity: 0; transition: opacity .12s, background-color .12s, color .12s; }
 .bw-table:hover .bw-tmenu-btn, .bw-table:focus-within .bw-tmenu-btn, .bw-tmenu-btn[aria-expanded="true"] { opacity: 1; }
+.bw-tmenu-btn svg { width: var(--more-ic); height: var(--more-ic); }
 .bw-tmenu-btn:hover, .bw-tmenu-btn[aria-expanded="true"] { background: var(--hover); color: var(--fg); }
 .bw-tmenu-btn:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (hover: none) {
   .bw-editor:not(.bw-ro) .bw-table { padding-top: 38px; }
-  .bw-tmenu-btn { opacity: 1; width: 40px; height: 30px; bottom: calc(100% + 4px); border-radius: 6px; }
+  .bw-tmenu-btn { opacity: 1; bottom: calc(100% + 4px); border-radius: 6px; }
 }
 /* the cell the menu acts on, when the caret is elsewhere */
+.bw-cell.bw-cell-doomed { background: var(--danger-tint); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
 .bw-cell.bw-cell-target { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
 .bw-wide .bw-table-wrap { width: 100%; }
 .bw-wide table { width: 100%; }
@@ -577,7 +579,6 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
   .bw-prop { grid-template-columns: minmax(7rem, 11.5rem) minmax(0, 1fr) 32px; }
   .bw-prop-k, .bw-prop-v { min-height: 36px; }
   .bw-props :is(.bw-prop-key, .bw-chip-in, .bw-prop-type, .bw-prop-date) { min-height: 34px; }
-  .bw-tmenu-btn { width: 44px; height: 32px; }
   .bw-emb-btn { min-height: 32px; padding-inline: 10px; }
   .bw-code-head, .bw-tmenu-btn, .bw-co-head button, .bw-mark { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 }

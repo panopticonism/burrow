@@ -144,7 +144,7 @@ const CHECK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" strok
 // the table menu's icons (16px, one stroke) and its row shortcuts
 const tmSvg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
 const TM_IC = {
-  more: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.5" cy="8" r="1.15"/></svg>',
+  more: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
   rowAbove: tmSvg('<rect x="2.5" y="8.5" width="11" height="5" rx="1"/><path d="M8 2.25v4.5M5.75 4.5h4.5"/>'),
   rowBelow: tmSvg('<rect x="2.5" y="2.5" width="11" height="5" rx="1"/><path d="M8 9.25v4.5M5.75 11.5h4.5"/>'),
   delRow: tmSvg('<rect x="2.5" y="5.5" width="11" height="5" rx="1"/><path d="M6.75 6.75l2.5 2.5M9.25 6.75l-2.5 2.5"/>'),
@@ -3682,13 +3682,13 @@ export class Editor {
       const hr = () => menu.append(h('hr'))
       item({ label: 'Insert row above', icon: TM_IC.rowAbove, act: 'rowAbove', key: ROW_KEYS.up, why: 'The header stays the first row' })
       item({ label: 'Insert row below', icon: TM_IC.rowBelow, act: 'rowBelow', key: ROW_KEYS.down })
-      item({ label: 'Delete row', icon: TM_IC.delRow, act: 'delRow', why: 'A table keeps at least one row. Use Delete table.' })
+      item({ label: r ? 'Delete row ' + (r + 1) : 'Delete header row', icon: TM_IC.delRow, act: 'delRow', why: 'A table keeps at least one row. Use Delete table.' })
       hr()
       item({ label: 'Insert column left', icon: TM_IC.colLeft, act: 'colLeft' })
       item({ label: 'Insert column right', icon: TM_IC.colRight, act: 'colRight' })
       item({ label: 'Move column left', icon: TM_IC.moveLeft, act: 'moveLeft', why: 'Already the first column' })
       item({ label: 'Move column right', icon: TM_IC.moveRight, act: 'moveRight', why: 'Already the last column' })
-      item({ label: 'Delete column', icon: TM_IC.delCol, act: 'delCol', why: 'A table keeps at least one column. Use Delete table.' })
+      item({ label: 'Delete column ' + colName(c) + (head ? ' · ' + head : ''), icon: TM_IC.delCol, act: 'delCol', why: 'A table keeps at least one column. Use Delete table.' })
       hr()
       const fmtName = !sp ? 'Auto' : sp.kind === 'num' ? 'Number' : sp.kind === 'pct' ? 'Percent' : sp.cur
       item({ label: 'Format', icon: TM_IC.format, sub: fmtName, cls: 'bw-tm-fmt', run: () => toFormat() })
@@ -3702,7 +3702,17 @@ export class Editor {
       setActive(active)
     }
     const enabled = x => x.getAttribute('aria-disabled') !== 'true'
-    const setActive = n => { active = n; items.forEach((x, j) => x.classList.toggle('bw-active', j === n)) }
+    // an active delete item (hover or keys) tints the cells it would remove
+    const doomed = act => {
+      const box = this.els.get(id)
+      box?.querySelectorAll('.bw-cell-doomed').forEach(x => x.classList.remove('bw-cell-doomed'))
+      const q = act === 'delRow' ? `.bw-cell[data-r="${at.r}"]` : act === 'delCol' ? `.bw-cell[data-c="${at.c}"]` : act === 'delTable' ? '.bw-cell' : null
+      if (q) box?.querySelectorAll(q).forEach(x => x.classList.add('bw-cell-doomed'))
+    }
+    const setActive = n => {
+      active = n; items.forEach((x, j) => x.classList.toggle('bw-active', j === n))
+      doomed(items[n] && enabled(items[n]) ? items[n].bwAct : null)
+    }
     const step = d => {
       for (let k = 1; k <= items.length; k++) {
         const j = ((active < 0 ? (d > 0 ? -1 : 0) : active) + d * k + items.length * 2) % items.length
@@ -3770,7 +3780,7 @@ export class Editor {
       subClose()
       menu.remove()
       for (const [t, n, f, cap] of L) t.removeEventListener(n, f, !!cap)
-      this.els.get(id)?.querySelectorAll('.bw-cell-target').forEach(x => x.classList.remove('bw-cell-target'))
+      this.els.get(id)?.querySelectorAll('.bw-cell-target, .bw-cell-doomed').forEach(x => x.classList.remove('bw-cell-target', 'bw-cell-doomed'))
       if (!this.fmenu) this.els.get(id)?.querySelector('.bw-tmenu-btn')?.setAttribute('aria-expanded', 'false')
       // Esc goes back to the cell the menu was about
       if (refocus) { const x = cellEl(); if (x && !this.els.get(id)?.contains(document.activeElement)) this.focus(id, at) }

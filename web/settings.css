@@ -81,7 +81,7 @@
 .set-chip svg { width: 13px; height: 13px; }
 .set-private { color: var(--muted); white-space: nowrap; }
 .set-when { color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; margin-left: 2px; }
-.set-more { opacity: 1; width: 28px; height: 28px; color: var(--muted); }
+.set-more { opacity: 1; color: var(--muted); }
 .set-new { margin: 0 0 10px; }
 .set-new .np-row { align-items: start; }
 
@@ -103,7 +103,7 @@
 }
 @media (hover: none) and (pointer: coarse) {
   .set-tab { height: 44px; padding: 0 14px; font-size: 15px; }
-  .set-more { width: 40px; height: 40px; margin: -6px -4px 0 0; }
+  .set-more { margin: -4px -4px 0 0; }
   .set-chip { height: 30px; font-size: 13.5px; padding: 0 10px; }
   .set-gen { height: 38px; }
   .set-switch { width: 46px; height: 28px; margin-top: 2px; }
