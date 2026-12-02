@@ -385,3 +385,8 @@
 /* every column sized: the table is exactly their sum, not stretched to the box */
 .bv .bv-table.bv-allsized { width: auto; }
 @media (hover: none) and (pointer: coarse) { .bv-rs { width: 14px; } }
+
+/* add a column: "Already in your notes" opens a menu beside it */
+.bv-mi .bv-mi-sub { display: grid; margin-left: auto; color: var(--faint); }
+.bv-mi .bv-mi-sub svg { width: 12px; height: 12px; transform: rotate(-90deg); }
+.bv-side { width: 240px; }

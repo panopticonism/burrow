@@ -696,6 +696,18 @@ function attachPaths(v, cx) {
   return v
 }
 /** run one view: see the contract for the result shape */
+// A base in a folder of its own name (Projects/Projects.base) is that folder's database. Of the notes
+// inside the folder, its rows are the pages directly in it and the main page of a row that has pages
+// inside it (Projects/Idea/Idea.md); anything deeper belongs to those rows, or to a database nested
+// in it. Notes elsewhere are up to the filters. (Obsidian, without this rule, lists them all.)
+export function dbRow(base, note) {
+  const i = String(base || '').lastIndexOf('/')
+  if (i < 0) return true
+  const dir = base.slice(0, i), name = base.slice(i + 1).replace(/\.base$/i, '')
+  if (dir.slice(dir.lastIndexOf('/') + 1) !== name || !note.startsWith(dir + '/')) return true
+  const rest = note.slice(dir.length + 1), j = rest.indexOf('/')
+  return j < 0 || rest.slice(j + 1) === rest.slice(0, j) + '.md'
+}
 export function runView(config, notes, opts = {}) {
   config = isObj(config) ? config : {}
   notes = arr(notes)
@@ -704,7 +716,7 @@ export function runView(config, notes, opts = {}) {
   const rows = [], seen = [], pre = !!opts.prefiltered
   for (const note of notes) {
     const cx = { ...base, note, fc: new Map(), fs: [] }
-    if (!pre && !testFilter(config.filters, cx)) continue
+    if (!pre && (!dbRow(opts.basePath, note.path) || !testFilter(config.filters, cx))) continue
     seen.push(note)
     if (pre || testFilter(V.filters, cx)) rows.push(cx)
   }

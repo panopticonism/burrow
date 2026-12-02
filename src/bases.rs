@@ -2472,6 +2472,23 @@ pub fn base_rows(st: &AppState, page: &Root, raw: &str, view: Option<&str>) -> A
     }
 }
 
+/// A base in a folder of its own name (`Projects/Projects.base`) is that
+/// folder's database: of the notes inside the folder, only those directly in
+/// it and the main page of a row with pages inside (`Projects/Idea/Idea.md`)
+/// are rows. Notes elsewhere are up to the filters. Mirrors `dbRow` in bases.js.
+pub fn db_row(base: &str, note: &str) -> bool {
+    let Some((dir, file)) = base.rsplit_once('/') else { return true };
+    let name = file.strip_suffix(".base").unwrap_or(file);
+    if basename(dir) != name {
+        return true;
+    }
+    let Some(rest) = note.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) else { return true };
+    match rest.split_once('/') {
+        None => true,
+        Some((sub, tail)) => tail.strip_suffix(".md") == Some(sub),
+    }
+}
+
 /// Evaluate the view over every note. Inner Err: outside the supported subset.
 /// `space`: a user's page, whose base sees only the notes of their own space.
 fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: Option<&str>, view: Option<&str>) -> ApiResult<Unsup<Value>> {
@@ -2510,6 +2527,9 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
     let mut rows = Vec::new();
     let mut truncated = false;
     for note in &notes {
+        if !db_row(base_real, &note.path) {
+            continue;
+        }
         let cx = Cx { cur: note, this, files: &files, base_path: base_real };
         let ok = match test(&global, &cx).and_then(|g| if g { test(&local, &cx) } else { Ok(false) }) {
             Ok(b) => b,
@@ -2564,3 +2584,26 @@ pub async fn get_base_rows(State(st): State<Arc<AppState>>, headers: HeaderMap, 
 #[cfg(test)]
 #[path = "bases_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod db_row_tests {
+    use super::db_row;
+    #[test]
+    fn a_base_in_its_own_folder_lists_its_pages_only() {
+        let b = "W/Projects/Projects.base";
+        for (n, want) in [
+            ("W/Projects/Idea.md", true),
+            ("W/Projects/Idea/Idea.md", true),
+            ("W/Projects/Idea/Sub.md", false),
+            ("W/Projects/In/Note.md", false),
+            ("W/Projects/Idea/Deep/Deep.md", false),
+            ("W/Other.md", true),
+            ("W/Projectsx/A.md", true),
+        ] {
+            assert_eq!(db_row(b, n), want, "{n}");
+        }
+        // not a database: a base beside other things, or at the top
+        assert!(db_row("W/Mixed.base", "W/Sub/Deep.md"));
+        assert!(db_row("Top.base", "A/B.md"));
+    }
+}

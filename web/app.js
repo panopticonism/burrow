@@ -898,6 +898,12 @@ function bindTree() {
     if (!row || e.target.closest('input')) return;
     const n = S.nodes.get(row.dataset.path); if (!n) return;
     if (e.target.closest('.more')) { e.stopPropagation(); return itemMenu(n, e.target.closest('.more')); }
+    // the second click of a double-click renames it (a folder's first click folded it: undo that)
+    if (e.detail === 2 && alterAt(n.path) && !e.target.closest('.twisty') && !S.renaming) {
+      if (n.dir && !leadOf(n)) toggleDir(n.path);
+      getSelection()?.removeAllRanges();
+      return renameInline(n);
+    }
     const lead = leadOf(n);
     if (lead && !(e.target.closest('.twisty') && row.hasAttribute('aria-expanded'))) return openPath(lead.path);
     n.dir ? toggleDir(n.path) : openPath(n.path);

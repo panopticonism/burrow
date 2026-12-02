@@ -413,10 +413,11 @@ export function renderBase(host, o) {
       left = Math.max(8, Math.min(left, vw - w - 8))
       el.style.top = Math.round(top) + 'px'; el.style.left = Math.round(left) + 'px'
     }
-    const outside = e => { if (!el.contains(e.target) && !P.anchor.contains(e.target)) P.close(true) }
+    const outside = e => { if (!el.contains(e.target) && !P.anchor.contains(e.target) && !P.side?.contains(e.target)) P.close(true) }
     P.close = (commit = true, refocus = false) => {
       if (P.closed) return
       P.closed = true
+      P.side?.remove(); P.side = null
       if (pop === P) pop = null
       document.removeEventListener('pointerdown', outside, true)
       removeEventListener('scroll', P.place, true); removeEventListener('resize', P.place)
@@ -537,31 +538,101 @@ export function renderBase(host, o) {
   }
   const colIcon = c => c.kind === 'file' || /^file\./.test(c.id) ? TYPE_IC.file : c.kind === 'formula' || /^formula\./.test(c.id) ? TYPE_IC.formula : TYPE_IC[c.field?.type] || TYPE_IC.text
 
-  // Insert column left/right (header menu): pick a property, or type a new name (a front matter key once a cell gets a value)
+  // Insert column left/right (header menu): a name and a type at once. Pick a type to get a column of
+  // that type (named after it unless a name is typed); Enter after a name makes a Text one. A typed
+  // name that matches a property the notes already have offers that one instead.
   function addColMenu(b, v, at = colIds(v).length, sel = '.bv-th') {
     if (pop && pop.anchor === b) return pop.close(false)
     openPop(b, sel, (el, P) => {
       menuKeys(el, P)
       const inp = h('input', 'bv-pop-input'), list = h('div', 'bv-pop-list'), shown = new Set(colIds(v))
-      inp.placeholder = 'Property name'; inp.setAttribute('aria-label', 'Property to add'); inp.autocomplete = 'off'; inp.spellcheck = false
+      inp.placeholder = 'Property name'; inp.setAttribute('aria-label', 'Name of the new property'); inp.autocomplete = 'off'; inp.spellcheck = false
       const head = h('div', 'bv-pop-form'); head.append(inp)
       el.append(head, list)
       const cands = allCols(v).filter(c => !shown.has(c.id))
-      const add = id => { P.close(false, true); const ids = colIds(v); ids.splice(Math.min(at, ids.length), 0, id); setOrder(v, ids).then(() => host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true })) }
+      const taken = new Set([...allCols(v).flatMap(c => [c.id, c.label]), ...shown].map(x => String(x).toLowerCase()))
+      const free = base => { let n = base; for (let k = 2; taken.has(n.toLowerCase()); k++) n = base + ' ' + k; return n }
+      const focusCol = id => host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true })
+      const add = (id, ty) => {
+        P.close(false, true)
+        const ids = colIds(v); ids.splice(Math.min(at, ids.length), 0, id)
+        change(t => {
+          const x = editBase(t, { type: 'order', view: v.name, order: ids })
+          return ty ? editBase(x, { type: 'property', id, key: 'type', value: ty }) : x
+        }).then(() => focusCol(id))
+      }
+      const exItem = c => { const it = mi(c.label, colIcon(c), () => add(c.id)); if (c.label !== c.id) it.append(h('span', 'bv-mi-note', c.id)); return it }
+      // the submenu's list: your properties, then formulas, then what every file has
+      const exList = () => {
+        const kind = c => /^file\./.test(c.id) ? 'file' : /^formula\./.test(c.id) ? 'formula' : 'note', out = []
+        for (const [k, title] of [['note', null], ['formula', 'Formulas'], ['file', 'File info']]) {
+          const cs = cands.filter(c => kind(c) === k)
+          if (!cs.length) continue
+          if (title) out.push(h('div', 'bv-pop-label', title))
+          out.push(...cs.map(c => { const it = exItem(c); if (k !== 'note') it.querySelector('.bv-mi-note')?.remove(); return it }))
+        }
+        return out
+      }
+      // "Already in your notes": a submenu beside this one (on hover, click or →); on a phone, in place
+      let sideT = 0
+      const closeSide = (refocus = false) => { clearTimeout(sideT); if (!P.side) return; P.side.remove(); P.side = null; refocus && list.querySelector('.bv-ex')?.focus() }
+      const openSide = (item, focus) => {
+        clearTimeout(sideT)
+        if (asSheet(el)) { list.replaceChildren(mi('Back', IC.back, () => { paint(); list.querySelector('.bv-ex')?.focus() }), h('hr'), ...exList()); list.querySelector('.bv-mi')?.focus(); return }
+        if (!P.side) {
+          const side = P.side = h('div', 'bv-pop bv-menu bv-side'), sl = h('div', 'bv-pop-list')
+          side.setAttribute('role', 'menu'); side.setAttribute('aria-label', 'Already in your notes')
+          sl.append(...exList()); side.append(sl); document.body.append(side)
+          const m = el.getBoundingClientRect(), r = item.getBoundingClientRect(), w = side.offsetWidth, ht = side.offsetHeight
+          side.style.left = Math.round(m.right + 4 + w <= innerWidth - 8 ? m.right + 4 : Math.max(8, m.left - 4 - w)) + 'px'
+          side.style.top = Math.round(Math.max(8, Math.min(r.top - 5, innerHeight - ht - 8))) + 'px'
+          side.addEventListener('pointerenter', () => clearTimeout(sideT))
+          side.addEventListener('keydown', e => {
+            const its = [...side.querySelectorAll('.bv-mi')], i = its.indexOf(document.activeElement)
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); its[(i + (e.key === 'ArrowDown' ? 1 : -1) + its.length) % its.length]?.focus() }
+            else if (e.key === 'ArrowLeft' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSide(true) }
+            else if (e.key === 'Tab') { e.preventDefault(); P.close(false, true) }
+          })
+        }
+        if (focus) P.side.querySelector('.bv-mi')?.focus()
+      }
+      list.addEventListener('pointerover', e => {
+        const it = e.target.closest('.bv-mi'); if (!it) return
+        clearTimeout(sideT)
+        if (it.classList.contains('bv-ex')) sideT = setTimeout(() => openSide(it, false), 120)
+        else if (P.side) sideT = setTimeout(() => { if (!P.side?.matches(':hover')) closeSide() }, 200)
+      })
       const paint = () => {
         const q = inp.value.trim(), lq = q.toLowerCase()
-        list.replaceChildren()
-        const hits = cands.filter(c => !lq || c.label.toLowerCase().includes(lq) || c.id.toLowerCase().includes(lq)).slice(0, 50)
-        if (hits.length) list.append(h('div', 'bv-pop-label', q ? 'Matching properties' : 'Properties'))
-        for (const c of hits) { const it = mi(c.label, colIcon(c), () => add(c.id)); if (c.label !== c.id) it.append(h('span', 'bv-mi-note', c.id)); list.append(it) }
-        const exists = shown.has(q) || cands.some(c => c.id === q || c.label === q)
-        if (q && !exists && !/^(file|formula|this)\./.test(q)) { if (hits.length) list.append(h('hr')); list.append(mi(h('span', '', 'Add “' + q + '”'), IC.plus, () => add(q))) }
-        if (!list.children.length) list.append(h('p', 'bv-pop-empty', q ? 'That column is already shown.' : 'Type a name for a new property.'))
+        list.replaceChildren(); closeSide()
+        if (!q && cands.length) {
+          const ex = mi('Already in your notes', IC.props, () => openSide(ex, true))
+          ex.classList.add('bv-ex'); ex.setAttribute('aria-haspopup', 'menu')
+          ex.append(Object.assign(h('span', 'bv-mi-sub'), { innerHTML: IC.chev }))
+          ex.addEventListener('keydown', e => { if (e.key === 'ArrowRight') { e.preventDefault(); openSide(ex, true) } })
+          list.append(ex, h('hr'))
+        }
+        const hits = lq ? cands.filter(c => c.label.toLowerCase().includes(lq) || c.id.toLowerCase().includes(lq)).slice(0, 8) : []
+        if (hits.length) {
+          list.append(h('div', 'bv-pop-label', 'Already in your notes'))
+          for (const c of hits) list.append(exItem(c))
+        }
+        const same = shown.has(q) || cands.some(c => c.id.toLowerCase() === lq || c.label.toLowerCase() === lq)
+        if (q && shown.has(q)) list.append(h('p', 'bv-pop-empty', 'That column is already shown.'))
+        else if (!same && !/^(file|formula|this)\./.test(q)) {
+          if (hits.length) list.append(h('hr'))
+          list.append(h('div', 'bv-pop-label', q ? 'New property “' + q + '” as' : 'New property'))
+          for (const ty of PROP_TYPES) list.append(mi(TYPE_LABEL[ty], TYPE_IC[ty], () => add(q || free(TYPE_LABEL[ty]), ty)))
+        }
       }
       inp.oninput = paint
       inp.onkeydown = e => {
         if (e.key === 'ArrowDown') { e.preventDefault(); list.querySelector('.bv-mi')?.focus() }
-        else if (e.key === 'Enter') { e.preventDefault(); list.querySelector('.bv-mi')?.click() }
+        else if (e.key === 'Enter') {
+          e.preventDefault()
+          const q = inp.value.trim(), lq = q.toLowerCase(), hit = cands.find(c => c.id.toLowerCase() === lq || c.label.toLowerCase() === lq)
+          if (hit) add(hit.id); else if (q && !shown.has(q) && !/^(file|formula|this)\./.test(q)) add(q, 'text')
+        }
         else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); P.close(false, true) }
       }
       el.addEventListener('keydown', e => { if (e.key === 'ArrowUp' && document.activeElement === list.querySelector('.bv-mi')) { e.preventDefault(); e.stopImmediatePropagation(); inp.focus() } }, true)
@@ -1192,6 +1263,8 @@ export function renderBase(host, o) {
       b.title = (c.label || c.id) + (ty && TYPE_LABEL[ty] ? ' · ' + TYPE_LABEL[ty] : '')
       if (s) { b.append(Object.assign(h('span', 'bv-sort'), { innerHTML: s === 'DESC' ? IC.down : IC.up })); th.setAttribute('aria-sort', s === 'DESC' ? 'descending' : 'ascending') }
       b.onclick = () => { if (!b.dataset.dragged) headMenu(b, v, c) }
+      // a double-click goes straight to renaming the column
+      if (canSave()) b.ondblclick = e => { e.preventDefault(); if (!(pop && pop.anchor === b)) headMenu(b, v, c); if (pop?.anchor === b) renameCol(pop.el, pop, v, c) }
       if (canSave() && v.columns.length) b.onpointerdown = e => dragSort(e, b, [...hr.querySelectorAll('.bv-th')], (from, to) => moveCol(v, cols[from].id, to), () => wrap)
       th.append(b); hr.append(th)
       const w = colWidth(v, c.id)
