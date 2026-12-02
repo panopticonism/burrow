@@ -19,6 +19,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Search:** ⌘P jumps to any page, file or folder by name; ⌘⇧F searches every note, with highlighted matches and filters (see **Search**).
 - **Tables:** fit, full width or extra wide; rows, columns, number formats and width from a menu above the table or a right-click; cells starting with `=` are spreadsheet formulas (see **Tables**).
 - **Images and files:** paste or drop files to upload them. `![[image.png]]` shows the image, PDFs get a preview, and every attachment opens in a viewer.
+- **Pages inside pages:** a folder holding a page or base of its own name (`Ideas/Ideas.md`, `Projects/Projects.base`) shows as one item, like a Notion page or database: it opens on click and folds open to show what's inside. `/page` (or **New page inside**) adds a page inside the open one, and **New database** makes a table of the pages you add to it. Renaming one renames its folder too. The path at the top of the window links to the parent pages.
 - **Properties and bases:** front matter shows as an editable properties panel; `.base` files render as table, card and list views of your notes, editable in place, with resizable columns.
 - **Dashboards:** live blocks computed from the page's own tables (see **Dashboards**).
 - **Version history:** every page keeps earlier versions; compare any of them with the current text and restore it (see **Version history**).

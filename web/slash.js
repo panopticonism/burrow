@@ -44,6 +44,7 @@ const ITEMS = [
     ['important', 'callout alert admonition attention key ! [!'], ['warning', 'warn callout alert admonition attention ! [!'],
     ['caution', 'danger error stop callout alert admonition ! [!']].map(([k, alias]) =>
     [CALLOUTS[k].label, CALLOUTS[k].hint + ' callout', alias, { type: 'callout', kind: k }, null, k]),
+  ['Page', 'A new page inside this one', 'page new subpage sub child note doc', { action: 'page' }, 'M11.5 3H6a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 6 17h8a1.5 1.5 0 0 0 1.5-1.5V7zM11.5 3v4h4M10 9.5v5M7.5 12h5'],
   ['Link to page', 'Link to another note', 'link page note wiki reference [[ internal', { action: 'link' }, 'M8.6 11.4a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9M11.4 8.6a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9'],
 ].map(([name, hint, alias, props, icon, kind], i) => ({ i, name, hint, props, kind, terms: [name.toLowerCase(), ...alias.split(' ')],
   icon: kind ? CALLOUTS[kind].menuIcon : svg(paths(icon)) }))
@@ -162,6 +163,7 @@ export function attachSlashMenu(editor) {
     close()
     editor.deleteText(id, start, end)
     if (it.props.action === 'link') return editor.links?.openPicker?.()
+    if (it.props.action === 'page') { const tok = editor.saveRange(); return editor.linkOpts?.newPage?.(t => editor.insertWikilink(tok, t)) }
     const text = TEXT.has(it.props.type), empty = !(editor.getBlock(id)?.text || '').trim()
     const props = { ...it.props, ...(it.props.rows && { rows: it.props.rows.map(r => r.slice()) }) }
     const nid = text || empty ? editor.replaceBlock(id, props) : editor.insertAfter(id, props)

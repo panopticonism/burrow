@@ -130,6 +130,15 @@ const KIND_ICON = { image: 'image', pdf: 'pdf', epub: 'book', base: 'base', audi
 const KIND_LABEL = { image: 'image', pdf: 'document', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text file', file: 'file' };
 const typeLabel = name => { const k = fileKind(name), e = extOf(name).toUpperCase(); return k === 'base' ? 'Base' : e ? e + ' ' + KIND_LABEL[k] : 'File'; };
 const nodeIcon = n => n.dir ? I.folder : isNotePath(n.path) ? I.page : I[KIND_ICON[fileKind(n.path, n.mime)]];
+// A folder holding a page or base with its own name (Ideas/Ideas.md, Projects/Projects.base) is one
+// item, like a Notion page with subpages or a database: its row opens that page, the arrow shows the rest.
+function leadOf(n) {
+  if (!n || !n.dir || !n.children) return null;
+  const b = base(n.path), md = join(n.path, b + '.md'), bs = join(n.path, b + '.base');
+  return n.children.find(c => !c.dir && c.path === md) || n.children.find(c => !c.dir && c.path === bs) || null;
+}
+const isLead = p => { const d = parentOf(p); return !!d && leadOf(S.nodes.get(d))?.path === p; };
+const leadExt = p => /\.base$/i.test(p) ? '.base' : '.md';
 function fmtSize(b) {
   if (b == null || !isFinite(b)) return '';
   if (b < 1024) return b + ' B';
@@ -638,6 +647,7 @@ function buildShell() {
     manageIn(S.home) && el('div.side-actions', {},
       el('button.side-btn', { type: 'button', onclick: () => createNote(S.home) }, el('span', { html: I.plus }), 'New page'),
       el('button.side-btn', { type: 'button', onclick: () => createFolder(S.home) }, el('span', { html: I.newFolder }), 'New folder'),
+      el('button.side-btn', { type: 'button', title: 'A table of the pages you add to it', onclick: () => createDatabase(S.home) }, el('span', { html: I.base }), 'New database'),
       el('button.side-btn', { type: 'button', title: 'Upload files (or drop them on a folder)', onclick: () => pickUpload(S.home) }, el('span', { html: I.upload }), 'Upload')),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
@@ -713,7 +723,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink }, files: FILES });
+  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage }, files: FILES });
   U.title.readOnly = !S.canManage || S.person;
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
@@ -801,17 +811,19 @@ function openSet() { return new Set(lsGet('open', [])); }
 function saveOpen(s) { lsSet('open', [...s]); }
 
 function renderTree() {
-  if (!U.tree) return;
+  // a name being typed in the tree stays put; finishing the rename redraws it
+  if (!U.tree || S.renaming) return;
   const open = openSet();
   const out = [];
   const walk = (ns, depth) => ns.forEach(n => {
-    const isOpen = n.dir && open.has(n.path);
-    const row = el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (isOpen ? '.open' : ''), {
-      'data-path': n.path, draggable: alterAt(n.path) ? 'true' : null, role: 'treeitem', tabindex: '0',
-      'aria-expanded': n.dir ? String(isOpen) : null, title: n.path,
+    const lead = leadOf(n), kids = lead ? n.children.filter(c => c !== lead) : n.children, fold = n.dir && (!lead || kids.length > 0);
+    const isOpen = fold && open.has(n.path);
+    const row = el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (lead ? '.lead' : '') + (isOpen ? '.open' : ''), {
+      'data-path': n.path, 'data-lead': lead ? lead.path : null, draggable: alterAt(n.path) ? 'true' : null, role: 'treeitem', tabindex: '0',
+      'aria-expanded': fold ? String(isOpen) : null, title: lead ? lead.path : n.path,
     },
-    el('span.twisty', { html: n.dir ? I.chev : '' }),
-    el('span.ico', { html: nodeIcon(n) }),
+    el('span.twisty', { html: fold ? I.chev : '' }),
+    el('span.ico', { html: nodeIcon(lead || n) }),
     el('span.name', { text: label(n.path, n.dir) }),
     // mixed access: the read items say so
     ((S.person && S.canEdit) || inRel(n.path) != null) && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.lock }),
@@ -821,7 +833,7 @@ function renderTree() {
     row.style.setProperty('--depth', depth);
     out.push(row);
     if (isOpen) {
-      if (n.children && n.children.length) walk(n.children, depth + 1);
+      if (kids && kids.length) walk(kids, depth + 1);
       else { const e = el('div.row.hint', { text: 'Empty folder' }); e.style.setProperty('--depth', depth + 1); out.push(e); }
     }
   });
@@ -864,7 +876,7 @@ function revealActive() {
   const a = r.getBoundingClientRect(), b = sc.getBoundingClientRect();
   if (a.top < b.top || a.bottom > b.bottom) sc.scrollTop += a.top - b.top - (b.height - a.height) / 2; // off-screen: centre it
 }
-const rowFor = p => [...U.tree.querySelectorAll('.row[data-path]')].find(r => r.dataset.path === p);
+const rowFor = p => [...U.tree.querySelectorAll('.row[data-path]')].find(r => r.dataset.path === p) || [...U.tree.querySelectorAll('.row[data-lead]')].find(r => r.dataset.lead === p);
 
 function toggleDir(path, force) {
   const s = openSet();
@@ -875,7 +887,7 @@ function toggleDir(path, force) {
 }
 function expandTo(path) {
   const s = openSet(); let changed = false;
-  for (let p = parentOf(path); p; p = parentOf(p)) if (!s.has(p)) { s.add(p); changed = true; }
+  for (let p = parentOf(isLead(path) ? parentOf(path) : path); p; p = parentOf(p)) if (!s.has(p)) { s.add(p); changed = true; }
   if (changed) { saveOpen(s); renderTree(); }
 }
 
@@ -886,6 +898,8 @@ function bindTree() {
     if (!row || e.target.closest('input')) return;
     const n = S.nodes.get(row.dataset.path); if (!n) return;
     if (e.target.closest('.more')) { e.stopPropagation(); return itemMenu(n, e.target.closest('.more')); }
+    const lead = leadOf(n);
+    if (lead && !(e.target.closest('.twisty') && row.hasAttribute('aria-expanded'))) return openPath(lead.path);
     n.dir ? toggleDir(n.path) : openPath(n.path);
   });
   // Right-click (or the context-menu key) on a row opens the same menu as its ⋯ button.
@@ -905,8 +919,8 @@ function bindTree() {
     const rows = [...t.querySelectorAll('.row[data-path]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
     if (e.key === 'ArrowDown' && rows[i + 1]) rows[i + 1].focus();
     else if (e.key === 'ArrowUp' && rows[i - 1]) rows[i - 1].focus();
-    else if (e.key === 'ArrowRight' && n.dir) toggleDir(n.path, true);
-    else if (e.key === 'ArrowLeft' && n.dir) toggleDir(n.path, false);
+    else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) toggleDir(n.path, true);
+    else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) toggleDir(n.path, false);
     else if (e.key === 'Enter' || e.key === ' ') row.click();
     else if (e.key === 'F2' && alterAt(n.path)) renameInline(n);
     else return;
@@ -968,6 +982,34 @@ async function createNote(dir) {
   } catch (e) { toastErr(e); }
 }
 
+// New page inside an ordinary page: it becomes a page with subpages (Idea.md -> Idea/Idea.md),
+// then the new page goes in that folder
+async function pageInside(path) {
+  const dir = join(parentOf(path), stem(base(path)));
+  try { if (!S.nodes.get(dir)?.dir) await api('POST', '/api/folder', { path: dir }); }
+  catch (e) { return toastErr(e, e.status === 409 ? 'Something named “' + base(dir) + '” is already there.' : null); }
+  if (!(await move(path, join(dir, base(path))))) return;
+  await createNote(dir);
+}
+
+// New database: a folder holding a base of its own name (Projects/Projects.base) that shows the pages
+// in that folder, as a table to start with. Moving or renaming the folder moves its filter along.
+async function createDatabase(dir) {
+  try {
+    const f = await api('POST', '/api/folder', { path: join(dir, 'Untitled database'), unique: true });
+    const q = s => /:\s|\s#|^[\s'"]|[\s]$/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s;
+    const text = 'filters:\n  and:\n    - ' + q('file.inFolder(' + JSON.stringify(f.path) + ')') + '\n    - file.ext == "md"\n'
+      + 'views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n';
+    const path = join(f.path, base(f.path) + '.base');
+    await api('PUT', '/api/text', { path, content: text, version: null });
+    if (dir) toggleDir(dir, true);
+    await loadTree();
+    // name it in the sidebar first, then open it
+    const n = S.nodes.get(f.path), open = at => { const l = leadOf(S.nodes.get(at)); openPath(l ? l.path : path); };
+    n ? renameInline(n, open) : open(f.path);
+  } catch (e) { toastErr(e); }
+}
+
 async function createFolder(dir) {
   try {
     const r = await api('POST', '/api/folder', { path: join(dir, 'New folder'), unique: true });
@@ -978,8 +1020,8 @@ async function createFolder(dir) {
   } catch (e) { toastErr(e); }
 }
 
-function renameInline(n) {
-  const row = rowFor(n.path); if (!row) return;
+function renameInline(n, after) {
+  const row = rowFor(n.path); if (!row) return after?.(n.path);
   const name = row.querySelector('.name');
   const old = label(n.path, n.dir);
   const inp = el('input.rename', { type: 'text', value: old, 'aria-label': 'New name', spellcheck: 'false' });
@@ -992,8 +1034,13 @@ function renameInline(n) {
   const finish = async ok => {
     if (done) return; done = true; S.renaming = false;
     const v = cleanName(inp.value);
-    if (ok && v && v !== old) { if (!(await move(n.path, join(parentOf(n.path), n.dir || isFile(n) ? v : v + '.md')))) renderTree(); }
-    else renderTree();
+    let at = n.path;
+    if (ok && v && v !== old) {
+      const lead = leadOf(n), to = join(parentOf(n.path), n.dir || isFile(n) ? v : v + '.md');
+      if (!(await move(n.path, to))) renderTree();
+      else { at = to; if (lead) await move(join(to, base(lead.path)), join(to, v + leadExt(lead.path))); }
+    } else renderTree();
+    after?.(at);
   };
   inp.addEventListener('keydown', e => {
     e.stopPropagation();
@@ -1024,6 +1071,7 @@ async function move(from, to) {
   saveOpen(ns);
   lsSet('recent', lsGet('recent', []).map(p => remap(p, from, to)));
   try { await loadTree(); } catch (e) { toastErr(e); }
+  updateHeader(); // a page and its folder are one item: the path reads right once the tree is in
   if (cur && !cur.file && r && Array.isArray(r.updated) && r.updated.includes(cur.path)) {
     if (cur.dirty || saveP) { clearTimeout(saveTimer); cur.conflict = true; setStatus('Not saved', 'err'); banner('conflict'); }
     else await reloadNote();
@@ -1041,7 +1089,7 @@ function trashText(p) {
 }
 async function del(n) {
   const what = label(n.path, n.dir);
-  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (n.dir ? 'The folder and everything inside it go to the trash. ' : '') + trashText(n.path), ok: 'Move to trash', danger: true })) return;
+  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (leadOf(n) ? 'The page and everything inside it go to the trash. ' : n.dir ? 'The folder and everything inside it go to the trash. ' : '') + trashText(n.path), ok: 'Move to trash', danger: true })) return;
   const affected = cur && inside(cur.path, n.path);
   if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
   try { await api('POST', '/api/delete', { path: n.path }); }
@@ -1322,6 +1370,10 @@ function pageMenu(anchor) {
     ['Print…', () => printPage(false)],
     { label: 'Export', sub: [['Markdown (.md)', exportMarkdown], ['HTML (.html)', exportHtml], ['PDF', () => printPage(true)]] },
   ];
+  if (!cur.file && alterAt(cur.path) && manageIn(parentOf(cur.path))) {
+    const p = cur.path, lead = isLead(p);
+    items.unshift(['New page inside', () => lead ? createNote(parentOf(p)) : pageInside(p)], null);
+  }
   openMenu(items, anchor, null, 'page-menu');
   // a right-aligned menu under the button, like the help popover
   if (pop && pop.anchor === anchor) {
@@ -1331,7 +1383,7 @@ function pageMenu(anchor) {
 }
 function rootItems() {
   const items = [];
-  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['Upload files…', () => pickUpload(S.home)], null);
+  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['Upload files…', () => pickUpload(S.home)], null);
   if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
   if (S.canShare) items.push(['Share all notes…', () => shareDialog('', true)]);
   return tidyItems(items);
@@ -1339,7 +1391,8 @@ function rootItems() {
 
 function itemMenu(n, anchor, at) {
   const items = [];
-  if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
+  if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['New database inside', () => createDatabase(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
+  else if (!n.dir && isNote(n) && alterAt(n.path) && manageIn(parentOf(n.path))) items.push(['New page inside', () => pageInside(n.path)], null);
   if (isFile(n)) items.push(['Download', () => download(n.path)]);
   if (n.dir && canZip()) items.push(['Export folder (.zip)', () => exportZip(n.path)], null);
   if (alterAt(n.path)) items.push(['Rename', () => renameInline(n)]);
@@ -1884,6 +1937,31 @@ function makePageLink(page, selected) {
   const wikilink = dupes > 1 ? page.path.replace(/\.md$/i, '') : name;
   return { wikilink, alias: selected && selected !== name ? selected : undefined };
 }
+// "/Page": a new page inside the open one, linked where the slash was, then opened to be named. The
+// link goes in first (with the new page's final path), then the open page becomes a page with
+// subpages if it isn't one yet (Idea.md -> Idea/Idea.md), then the new page is created.
+async function newSubpage(insert) {
+  if (!cur || cur.file || !editAt(cur.path) || !manageIn(parentOf(cur.path))) return toast('You can’t add pages here.', 'err');
+  const was = cur.path, lead = isLead(was), dir = lead ? parentOf(was) : join(parentOf(was), stem(base(was)));
+  // a name no other page has, so the link is just [[Untitled 3]] and follows a rename as is
+  const names = new Set([...S.nodes.values()].filter(n => !n.dir).map(n => base(n.path).toLowerCase()));
+  let name = 'Untitled';
+  for (let i = 2; names.has(name.toLowerCase() + '.md'); i++) name = 'Untitled ' + i;
+  const path = join(dir, name + '.md');
+  if (!insert(name)) return;
+  try {
+    await flush();
+    if (!lead) {
+      if (!S.nodes.get(dir)?.dir) await api('POST', '/api/folder', { path: dir });
+      if (!(await move(was, join(dir, base(was))))) return;
+    }
+    await api('POST', '/api/note', { path });
+    toggleDir(dir, true);
+    await loadTree(); propsChanged();
+    await openNote(path);
+    if (cur && cur.path === path) { U.title.focus(); U.title.select(); }
+  } catch (e) { toastErr(e); }
+}
 // Open a relative link to another page; false lets the caller open it as a URL.
 function followLink(href) {
   if (!href || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return false;
@@ -1948,7 +2026,8 @@ async function openNote(path, opt = {}) {
 
 function updateHeader() {
   if (!cur) return;
-  const t = cur.file ? base(cur.path) : stem(base(cur.path));
+  // a database (a base in its own folder) is called by its name, like its sidebar row
+  const t = cur.file && !isLead(cur.path) ? base(cur.path) : base(cur.path).replace(/\.(md|base)$/i, '');
   if (!cur.file && document.activeElement !== U.title) U.title.value = t;
   document.title = S.fileShare && (S.rootFile || !cur.file) ? t : t + ' · ' + (S.token ? shareTitle() : 'Burrow');
   if (U.shareBtn) U.shareBtn.disabled = false;
@@ -1958,15 +2037,31 @@ function updateHeader() {
   const parts = cur.path.split('/');
   const crumbs = [];
   // a folder share starts at its folder; a person share's paths already start at the item
-  if (S.token && !S.fileShare && !S.person) crumbs.push(S.info.name);
+  if (S.token && !S.fileShare && !S.person) crumbs.push({ text: S.info.name, dir: '' });
   // A page share reaches its files only through the page: lead back to it.
   if (S.fileShare && cur.file && !S.rootFile && S.tree[0]) crumbs.push({ text: stem(base(S.tree[0].path)), go: S.tree[0].path });
-  else parts.slice(0, -1).forEach((p, i) => crumbs.push(!i && p === S.inRoot && !S.token ? 'Shared with you' : p));
+  else parts.slice(0, isLead(cur.path) ? -2 : -1).forEach((p, i) => {
+    const dir = parts.slice(0, i + 1).join('/'), lead = leadOf(S.nodes.get(dir));
+    crumbs.push(lead ? { text: p, go: lead.path } : { text: !i && p === S.inRoot && !S.token ? 'Shared with you' : p, dir });
+  });
   crumbs.push(t);
   U.crumbs.replaceChildren(...crumbs.flatMap((c, i) => [...(i ? [el('span.sep', { text: '/' })] : []),
-    typeof c === 'object' ? el('a.crumb.back', { href: '#/' + encPath(c.go), text: c.text })
-      : el('span.crumb' + (i === crumbs.length - 1 ? '.last' : ''), { text: c })]));
+    typeof c !== 'object' ? el('span.crumb' + (i === crumbs.length - 1 ? '.last' : ''), { text: c })
+      : c.go ? el('a.crumb.back', { href: '#/' + encPath(c.go), text: c.text })
+        : el('button.crumb.crumb-dir', { type: 'button', text: c.text, title: 'Pages in ' + c.text, 'aria-haspopup': 'menu',
+          onclick: e => openMenu(crumbItems(c.dir), e.currentTarget, null, 'crumb-menu') })]));
   markActive();
+}
+
+// A folder in the header path opens a menu of what's in it: pages open, subfolders list theirs one
+// level deeper, and "Show in sidebar" reveals the folder in the tree.
+function crumbItems(dir, depth = 0) {
+  const kids = dir === '' ? S.tree : S.nodes.get(dir)?.children || [];
+  const name = n => n.dir || !isNotePath(n.path) ? base(n.path) : stem(base(n.path));
+  const items = kids.map(n => n.dir
+    ? depth < 1 && n.children?.length ? { label: name(n), sub: crumbItems(n.path, depth + 1) } : [name(n), () => revealFolder(n.path)]
+    : [name(n), () => setHash(n.path), cur && n.path === cur.path ? 'is-current' : null]);
+  return dir === '' ? items : [['Show in sidebar', () => revealFolder(dir), 'crumb-reveal'], null, ...items];
 }
 
 function setStatus(text, kind) {
@@ -2235,7 +2330,7 @@ function renderViewer() {
   const dl = el('a.btn.small', { href: f.url, download: f.name }, el('span', { html: I.download }), 'Download');
   const head = el('header.fv-head', {},
     el('span.fv-ico', { html: I[KIND_ICON[kind]] }),
-    el('div.fv-titles', {}, el('h1.fv-name', { text: f.name, title: f.name }), el('p.fv-meta', { text: meta })),
+    el('div.fv-titles', {}, el('h1.fv-name', { text: isLead(f.path) ? f.name.replace(/\.base$/i, '') : f.name, title: f.name }), el('p.fv-meta', { text: meta })),
     kind !== 'file' && kind !== 'epub' && dl);
   let body;
   if (kind === 'image') {
@@ -2521,8 +2616,13 @@ function commitTitle() {
     const old = stem(base(cur.path)), v = cleanName(U.title.value);
     if (!v) { U.title.value = old; return; }
     if (v === old) { U.title.value = old; return; }
-    if (!(await move(cur.path, join(parentOf(cur.path), v + '.md')))) U.title.value = old;
-    else U.title.value = v;
+    let ok;
+    if (isLead(cur.path)) {
+      // a page with subpages: its folder and the page are renamed together
+      const dir = parentOf(cur.path), to = join(parentOf(dir), v);
+      ok = await move(dir, to) && await move(join(to, base(cur.path)), join(to, v + '.md'));
+    } else ok = await move(cur.path, join(parentOf(cur.path), v + '.md'));
+    U.title.value = ok ? v : old;
   })().finally(() => { titleP = null; });
   return titleP;
 }

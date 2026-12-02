@@ -842,6 +842,40 @@ pub fn after_move(root: &Path, from: &str, to: &str, spaces: &[String]) -> Vec<S
     updated
 }
 
+/// `file.inFolder("X")` filters in a base's text with X at or under `from`
+/// moved along to `to`. None when nothing changed.
+pub fn rewrite_base_folders(text: &str, from: &str, to: &str) -> Option<String> {
+    const CALL: &str = "inFolder(";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(i) = rest.find(CALL) {
+        let (head, tail) = rest.split_at(i + CALL.len());
+        out.push_str(head);
+        rest = tail;
+        let ws = rest.len() - rest.trim_start().len();
+        let after = &rest[ws..];
+        let Some(q) = after.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
+        let Some(end) = after[1..].find(q) else { continue };
+        let arg = &after[1..1 + end];
+        let lead = arg.len() - arg.trim_start_matches('/').len();
+        match remap(arg[lead..].trim_end_matches('/'), from, to) {
+            Some(m) if !arg.contains('\\') => {
+                out.push_str(&rest[..ws]);
+                out.push(q);
+                out.push_str(&arg[..lead]);
+                out.push_str(&m);
+                out.push(q);
+                rest = &after[2 + end..];
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
 /// One pass of `after_move`: with `space`, the index has that space too and
 /// only its notes are rewritten; without, the vault's. Failures on single
 /// notes are logged and skipped: the move itself already succeeded.
@@ -859,7 +893,23 @@ fn after_move_in(root: &Path, space: Option<&str>, from: &str, to: &str) -> Vec<
     let mv = Move { from, to };
     let mut updated = Vec::new();
     for (p, dir) in &items {
-        if *dir || !is_md(p) || space.is_some_and(|sp| !notes::is_at_or_under(p, sp)) {
+        if *dir || space.is_some_and(|sp| !notes::is_at_or_under(p, sp)) {
+            continue;
+        }
+        if p.ends_with(".base") {
+            // a base's `file.inFolder("…")` filters follow a moved folder (its client path in a space)
+            let rel = |x: &str| space.and_then(|sp| x.strip_prefix(sp)).and_then(|x| x.strip_prefix('/')).unwrap_or(x).to_string();
+            let abs = root.join(p);
+            let Ok(text) = fs::read_to_string(&abs) else { continue };
+            if let Some(out) = rewrite_base_folders(&text, &rel(from), &rel(to)) {
+                match notes::atomic_write(&abs, out.as_bytes()) {
+                    Ok(()) => updated.push(p.clone()),
+                    Err(e) => eprintln!("link rewrite: writing {p}: {e}"),
+                }
+            }
+            continue;
+        }
+        if !is_md(p) {
             continue;
         }
         let abs = root.join(p);
@@ -905,6 +955,18 @@ mod tests {
         let mv = Move { from, to };
         let new_note = mv.map(note);
         rewrite_note(text, note, &new_note, &mv, &old, &new).unwrap_or_else(|| text.to_string())
+    }
+
+    #[test]
+    fn base_folder_filters_follow_moves() {
+        let t = "filters:\n  and:\n    - file.inFolder(\"Work/Projects\")\n    - file.inFolder('Work/Projects/Old') || file.inFolder(\"Other\")\n";
+        assert_eq!(
+            rewrite_base_folders(t, "Work", "Jobs").unwrap(),
+            "filters:\n  and:\n    - file.inFolder(\"Jobs/Projects\")\n    - file.inFolder('Jobs/Projects/Old') || file.inFolder(\"Other\")\n"
+        );
+        assert_eq!(rewrite_base_folders(t, "Work/Projects", "Work/Clients").unwrap().matches("Work/Clients").count(), 2);
+        assert_eq!(rewrite_base_folders(t, "Work/Proj", "X"), None); // whole segments only
+        assert_eq!(rewrite_base_folders("file.inFolder(", "a", "b"), None);
     }
 
     #[test]
