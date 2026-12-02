@@ -621,6 +621,7 @@ export class Editor {
       nb.rows = (props.rows || nb.rows).map(r => [...r])
       nb.align = props.align ? [...props.align] : Array(Math.max(1, ...nb.rows.map(r => r.length))).fill(null)
     }
+    if (type !== 'toggle') this.unnest(this.idx(b))
     this.blocks[this.idx(b)] = nb
     this.render()
     if (isText) this.focus(id, off != null && wasText ? off : 'end')
@@ -1289,6 +1290,12 @@ export class Editor {
   prevVisible(i) { const v = this.visible().filter(j => j < i); return v.length ? v.at(-1) : -1 }
   nextVisible(i) { return this.visible().find(j => j > i) ?? -1 }
   subtreeEnd(i) { let j = i + 1; while (j < this.blocks.length && this.blocks[j].indent > this.blocks[i].indent) j++; return j }
+  // a toggle that becomes something else lets go of what was inside it: those lines move out one
+  // level (as in Notion), instead of staying nested under a line that no longer folds
+  unnest(i) {
+    if (this.blocks[i]?.type !== 'toggle') return
+    for (let k = i + 1, end = this.subtreeEnd(i); k < end; k++) this.blocks[k].indent = Math.max(0, this.blocks[k].indent - 1)
+  }
   shift(i, d) {
     const b = this.blocks[i]
     if (d > 0 && (i === 0 || b.indent > this.blocks[i - 1].indent)) return false
@@ -3184,7 +3191,7 @@ export class Editor {
     }
     const empty = !plain && !t.querySelector('img')
     if (empty && (LIST.has(b.type) || b.type === 'quote' || b.type === 'toggle' || b.type === 'callout')) {
-      if (!(LIST.has(b.type) && this.shift(i, -1))) toPara(b)
+      if (!(LIST.has(b.type) && this.shift(i, -1))) { this.unnest(i); toPara(b) }
       this.render({ id: b.id, at: 0 })
       return this.changed()
     }
@@ -3227,6 +3234,7 @@ export class Editor {
 
   backspace(b, i) {
     if (b.type !== 'p') {
+      this.unnest(i)
       toPara(b)
       this.render({ id: b.id, at: 0 })
       return this.changed()
