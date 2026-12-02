@@ -973,3 +973,37 @@ async fn space_is_always_the_id_folder() {
     assert_eq!(t.upload("My notes", &h).await.s, 200);
     assert!(space(&t, "maja").join("u.png").is_file());
 }
+
+#[tokio::test]
+async fn favorites_are_per_account() {
+    let t = setup("favs").await;
+    // the owner's list, deduplicated, in order
+    let r = t.put("/api/favorites", &t.own(), json!({ "paths": ["Recipes/Pancakes.md", "Work", "Work"] })).await;
+    assert_eq!(r.s, 200, "{}", r.body);
+    assert_eq!(t.get("/api/favorites", &t.own()).await.v, json!(["Recipes/Pancakes.md", "Work"]));
+    // a user has their own, and never sees the owner's
+    let (tok, maja) = maja(&t).await;
+    assert_eq!(t.get("/api/favorites", &ck(&maja)).await.v, json!([]));
+    assert_eq!(t.put("/api/favorites", &ck(&maja), json!({ "paths": ["Recipes"] })).await.s, 200);
+    assert_eq!(t.get("/api/favorites", &ck(&maja)).await.v, json!(["Recipes"]));
+    assert_eq!(t.get("/api/favorites", &t.own()).await.v, json!(["Recipes/Pancakes.md", "Work"]));
+    // a share link has none, and nobody logged out does
+    assert_eq!(t.get("/api/favorites", &sh(&tok)).await.s, 403);
+    assert_eq!(t.put("/api/favorites", &sh(&tok), json!({ "paths": ["x"] })).await.s, 403);
+    assert_eq!(t.get("/api/favorites", &anon()).await.s, 401);
+}
+
+#[tokio::test]
+async fn empty_folders_skip_the_trash() {
+    let t = setup("emptydel").await;
+    let trash = || fs::read_dir(&t.st.trash).map(|d| d.count()).unwrap_or(0);
+    let before = trash();
+    fs::create_dir_all(t.dir.join("Gone")).unwrap();
+    assert_eq!(t.post("/api/delete", &t.own(), json!({ "path": "Gone" })).await.s, 200);
+    assert!(!t.dir.join("Gone").exists());
+    assert_eq!(trash(), before, "an empty folder leaves nothing in the trash");
+    // a folder with something in it still goes to the trash
+    assert_eq!(t.post("/api/delete", &t.own(), json!({ "path": "Recipes" })).await.s, 200);
+    assert!(!t.dir.join("Recipes").exists());
+    assert!(trash() > before);
+}

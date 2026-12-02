@@ -183,7 +183,7 @@ export function renderBase(host, o) {
     if (a.matches('.bv-rs')) return `[data-col-head="${q(a.closest('th').dataset.colHead)}"] .bv-rs`
     if (a.matches('.bv-tab')) return `.bv-tab[data-view="${q(a.dataset.view)}"]`
     if (a.matches('td[data-col]')) return `[data-path="${q(a.closest('tr').dataset.path)}"] td[data-col="${q(a.dataset.col)}"]`
-    for (const c of ['bv-more', 'bv-tab-add', 'bv-tab-more', 'bv-fchip-main', 'bv-new']) if (a.classList.contains(c)) return '.' + c
+    for (const c of ['bv-more', 'bv-new-more', 'bv-tab-add', 'bv-tab-more', 'bv-fchip-main', 'bv-new']) if (a.classList.contains(c)) return '.' + c
     return null
   }
   function draw() {
@@ -269,7 +269,19 @@ export function renderBase(host, o) {
       })
       s.title = 'Save this sort to the base file'; right.append(s)
     }
-    if (!o.readOnly && data.createNote) right.append(btn('New', IC.plus, () => addRow(v), 'bv-new'))
+    if (!o.readOnly && data.createNote) {
+      // New, and beside it ▾: the database's templates and "New template"
+      const grp = h('div', 'bv-newgrp')
+      grp.append(btn('New', IC.plus, () => addRow(v), 'bv-new'))
+      if (data.templates && (data.newTemplate || data.templates().length)) {
+        const m = h('button', 'bv-btn bv-new bv-new-more')
+        m.type = 'button'; m.innerHTML = IC.chev; m.title = 'New from a template'
+        m.setAttribute('aria-label', 'New from a template'); m.setAttribute('aria-haspopup', 'menu')
+        m.onclick = () => templateMenu(m, v)
+        grp.append(m)
+      }
+      right.append(grp)
+    }
     if (viewItems(v).length) {
       const m = h('button', 'bv-btn bv-more')
       m.type = 'button'; m.innerHTML = IC.more; m.title = 'View options'
@@ -385,10 +397,26 @@ export function renderBase(host, o) {
   const empty = () => stateCard('No notes match this view.', o.readOnly || !data.createNote ? 'Notes appear here when their properties match the base’s filters.' : 'Add one with New, or give a note the properties this base filters on.')
   function toast(e) { data.toast ? data.toast(e) : console.error(e) }
 
-  async function addRow(v) {
+  function templateMenu(b, v) {
+    if (pop && pop.anchor === b) return pop.close(false)
+    openPop(b, '.bv-new-more', (el, P) => {
+      menuKeys(el, P)
+      const ts = data.templates()
+      el.append(h('div', 'bv-pop-label', ts.length ? 'New from a template' : 'No templates yet'))
+      for (const t of ts) el.append(mi(t.name, TYPE_IC.file, () => { P.close(false); addRow(v, t.path) }))
+      if (data.newTemplate) {
+        if (ts.length) el.append(h('hr'))
+        el.append(mi('New template', IC.plus, () => { P.close(false); data.newTemplate() }))
+        const note = h('p', 'bv-pop-empty', 'Templates are the pages in this database’s Templates folder.')
+        el.append(note)
+      }
+    }, { cls: 'bv-menu', align: 'right' })
+    focusFirst(pop.el)
+  }
+  async function addRow(v, tpl) {
     try {
       const props = newNoteProps(parsed.config || {}, v.name, o.thisPath || o.path) || {}
-      newPath = await data.createNote(parentOf(o.path), props)
+      newPath = await data.createNote(parentOf(o.path), props, tpl)
     } catch (e) { newPath = null; toast(e) }
   }
 

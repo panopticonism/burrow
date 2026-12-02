@@ -15,16 +15,19 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 - **Editor:** blocks with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, foldable `> [!tip]+ Title`), code blocks with highlighting, dividers, tables, [mermaid](https://mermaid.js.org) diagrams and LaTeX math (`$…$`, `$$…$$`, rendered with [KaTeX](https://katex.org)).
 - **Selection and undo:** select across blocks, copy as markdown, and undo/redo every change.
+- **Block handle:** hover a block for ⋮⋮ at its left: drag it to move the block with what's nested under it, or click it to turn it into another kind of block, duplicate it or delete it.
 - **Links:** inline **bold**, *italic*, ~~strike~~, `code` and links. Link to pages with `[[` or ⌘K; renaming or moving a page rewrites every link to it.
 - **Search:** ⌘P jumps to any page, file or folder by name; ⌘⇧F searches every note, with highlighted matches and filters (see **Search**).
 - **Tables:** fit, full width or extra wide; rows, columns, number formats and width from a menu above the table or a right-click; cells starting with `=` are spreadsheet formulas (see **Tables**).
 - **Images and files:** paste or drop files to upload them. `![[image.png]]` shows the image, PDFs get a preview, and every attachment opens in a viewer.
-- **Pages inside pages:** a folder holding a page or base of its own name (`Ideas/Ideas.md`, `Projects/Projects.base`) shows as one item, like a Notion page or database: it opens on click and folds open to show what's inside. `/page` (or **New page inside**) adds a page inside the open one, and **New database** makes a table of the pages you add to it. Renaming one renames its folder too. The path at the top of the window links to the parent pages.
+- **Pages inside pages:** a folder holding a page or base of its own name (`Ideas/Ideas.md`, `Projects/Projects.base`) shows as one item, like a Notion page or database: it opens on click and folds open to show what's inside. `/page` (or **New page inside**) adds a page inside the open one, and **New database** (or `/database`, right inside a page) makes a table of the pages you add to it. Renaming one renames its folder too. The path at the top of the window links to the parent pages.
+- **Templates:** a database's **New ▾** lists the pages in its `Templates` folder; a new row starts as a copy of one, with `{{title}}`, `{{date}}` and `{{time}}` filled in.
 - **Properties and bases:** front matter shows as an editable properties panel; `.base` files render as table, card and list views of your notes, editable in place, with resizable columns.
 - **Dashboards:** live blocks computed from the page's own tables (see **Dashboards**).
 - **Version history:** every page keeps earlier versions; compare any of them with the current text and restore it (see **Version history**).
 - **Trash:** deleted pages, folders and files go to the Trash. Preview, restore (with their history) or delete them for good.
 - **Sidebar:** folder tree with drag & drop, rename, new page/folder and upload. What you share is marked, with who has access in its tooltip.
+- **Favorites:** pin pages, folders and databases to the top of the sidebar (**Add to Favorites** in their ⋯ menus). Each account has its own, kept on the server. **Duplicate** copies a page beside it.
 - **Saving:** autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
 - **Print and export:** print a page, or export it as Markdown, a self-contained HTML file or a PDF; download a folder as a .zip.
 - **Accounts:** people you share with can have a username and password, with a private space of their own next to what you share with them. They can share their own pages with each other, and with you, by username.

@@ -723,12 +723,13 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage }, files: FILES });
+  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase }, files: FILES });
   U.title.readOnly = !S.canManage || S.person;
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
   U.page.hidden = true; U.empty.hidden = true;
-  try { await loadTree(); } catch (e) { toastErr(e); }
+  S.favs = [];
+  try { await Promise.all([loadTree(), loadFavs()]); } catch (e) { toastErr(e); }
   const pend = S.pending; S.pending = null;
   const wantSet = settingsRoute(), wantTrash = owner() ? trashRoute() : null, hash = wantTrash || wantSet ? null : parseHash();
   const first = hash || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
@@ -810,16 +811,31 @@ async function loadTree() {
 function openSet() { return new Set(lsGet('open', [])); }
 function saveOpen(s) { lsSet('open', [...s]); }
 
+// ---------- favorites: pages and folders pinned at the top of the sidebar, kept per account ----------
+async function loadFavs() {
+  if (!account()) return;
+  try { const f = await api('GET', '/api/favorites'); S.favs = Array.isArray(f) ? f : []; renderTree(); } catch { S.favs = []; }
+}
+function saveFavs() { api('PUT', '/api/favorites', { paths: S.favs }).catch(e => toastErr(e)); }
+const favKey = p => (isLead(p) ? parentOf(p) : p);
+const isFav = p => !!S.favs?.includes(favKey(p));
+function toggleFav(p) {
+  const k = favKey(p);
+  S.favs = isFav(p) ? S.favs.filter(x => x !== k) : [...S.favs, k];
+  saveFavs(); renderTree();
+}
+const favItem = p => account() && S.nodes.has(favKey(p)) ? [isFav(p) ? 'Remove from Favorites' : 'Add to Favorites', () => toggleFav(p)] : null;
 function renderTree() {
   // a name being typed in the tree stays put; finishing the rename redraws it
   if (!U.tree || S.renaming) return;
   const open = openSet();
   const out = [];
-  const walk = (ns, depth) => ns.forEach(n => {
+  // fav: rows in the Favorites section (copies of tree rows, folded and unfolded on their own)
+  const walk = (ns, depth, fav = false) => ns.forEach(n => {
     const lead = leadOf(n), kids = lead ? n.children.filter(c => c !== lead) : n.children, fold = n.dir && (!lead || kids.length > 0);
-    const isOpen = fold && open.has(n.path);
-    const row = el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (lead ? '.lead' : '') + (isOpen ? '.open' : ''), {
-      'data-path': n.path, 'data-lead': lead ? lead.path : null, draggable: alterAt(n.path) ? 'true' : null, role: 'treeitem', tabindex: '0',
+    const isOpen = fold && open.has(openKey(n.path, fav));
+    const row = el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (lead ? '.lead' : '') + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), {
+      'data-path': n.path, 'data-lead': lead ? lead.path : null, draggable: !fav && alterAt(n.path) ? 'true' : null, role: 'treeitem', tabindex: '0',
       'aria-expanded': fold ? String(isOpen) : null, title: lead ? lead.path : n.path,
     },
     el('span.twisty', { html: fold ? I.chev : '' }),
@@ -833,7 +849,7 @@ function renderTree() {
     row.style.setProperty('--depth', depth);
     out.push(row);
     if (isOpen) {
-      if (kids && kids.length) walk(kids, depth + 1);
+      if (kids && kids.length) walk(kids, depth + 1, fav);
       else { const e = el('div.row.hint', { text: 'Empty folder' }); e.style.setProperty('--depth', depth + 1); out.push(e); }
     }
   });
@@ -846,6 +862,8 @@ function renderTree() {
       walk(g.nodes, 0);
     }
   };
+  const favs = (S.favs || []).map(p => S.nodes.get(p)).filter(Boolean); // gone or not visible: left out, kept in the list
+  if (favs.length) { out.push(el('h2.side-head', { text: 'Favorites' })); walk(favs, 0, true); if (!S.user) out.push(el('h2.side-head.side-head-2', { text: 'Pages' })); }
   if (S.user) {
     // My notes is a section (its pages at the top level), then the shared items as on a person link
     const home = S.tree.find(n => n.path === S.home), rest = S.tree.filter(n => n !== home);
@@ -867,16 +885,20 @@ function markActive() {
   if (!U.tree) return;
   U.tree.querySelectorAll('.row.active').forEach(r => r.classList.remove('active'));
   if (cur) { const r = rowFor(cur.path); if (r) { r.classList.add('active'); r.setAttribute('aria-current', 'page'); } }
+  U.tree.querySelectorAll('.row.in-fav').forEach(r => r.classList.toggle('active', !!cur && (r.dataset.path === cur.path || r.dataset.lead === cur.path)));
 }
 // Scroll the open page's row into view in the sidebar (only if it's out of sight).
 function revealActive() {
-  const r = U.tree && U.tree.querySelector('.row.active'); if (!r) return;
+  // the row in the tree, not its copy in Favorites (which would scroll the sidebar up to them)
+  const r = U.tree && (U.tree.querySelector('.row.active:not(.in-fav)') || U.tree.querySelector('.row.active')); if (!r) return;
   let sc = r.parentElement; while (sc && sc !== document.body && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement;
   if (!sc || sc === document.body) return;
   const a = r.getBoundingClientRect(), b = sc.getBoundingClientRect();
   if (a.top < b.top || a.bottom > b.bottom) sc.scrollTop += a.top - b.top - (b.height - a.height) / 2; // off-screen: centre it
 }
-const rowFor = p => [...U.tree.querySelectorAll('.row[data-path]')].find(r => r.dataset.path === p) || [...U.tree.querySelectorAll('.row[data-lead]')].find(r => r.dataset.lead === p);
+const rowFor = p => [...U.tree.querySelectorAll('.row[data-path]:not(.in-fav)')].find(r => r.dataset.path === p) || [...U.tree.querySelectorAll('.row[data-lead]:not(.in-fav)')].find(r => r.dataset.lead === p);
+// a row's open state; the Favorites copies keep their own
+const openKey = (p, fav) => (fav ? 'fav:' + p : p);
 
 function toggleDir(path, force) {
   const s = openSet();
@@ -899,14 +921,16 @@ function bindTree() {
     const n = S.nodes.get(row.dataset.path); if (!n) return;
     if (e.target.closest('.more')) { e.stopPropagation(); return itemMenu(n, e.target.closest('.more')); }
     // the second click of a double-click renames it (a folder's first click folded it: undo that)
-    if (e.detail === 2 && alterAt(n.path) && !e.target.closest('.twisty') && !S.renaming) {
+    const key = openKey(n.path, row.classList.contains('in-fav'));
+    if (e.detail === 2 && alterAt(n.path) && !e.target.closest('.twisty') && !S.renaming && !row.classList.contains('in-fav')) {
       if (n.dir && !leadOf(n)) toggleDir(n.path);
       getSelection()?.removeAllRanges();
       return renameInline(n);
     }
     const lead = leadOf(n);
     if (lead && !(e.target.closest('.twisty') && row.hasAttribute('aria-expanded'))) return openPath(lead.path);
-    n.dir ? toggleDir(n.path) : openPath(n.path);
+    if (lead) return toggleDir(key);
+    n.dir ? toggleDir(key) : openPath(n.path);
   });
   // Right-click (or the context-menu key) on a row opens the same menu as its ⋯ button.
   t.addEventListener('contextmenu', e => {
@@ -925,8 +949,8 @@ function bindTree() {
     const rows = [...t.querySelectorAll('.row[data-path]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
     if (e.key === 'ArrowDown' && rows[i + 1]) rows[i + 1].focus();
     else if (e.key === 'ArrowUp' && rows[i - 1]) rows[i - 1].focus();
-    else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) toggleDir(n.path, true);
-    else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) toggleDir(n.path, false);
+    else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) toggleDir(openKey(n.path, row.classList.contains('in-fav')), true);
+    else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) toggleDir(openKey(n.path, row.classList.contains('in-fav')), false);
     else if (e.key === 'Enter' || e.key === ' ') row.click();
     else if (e.key === 'F2' && alterAt(n.path)) renameInline(n);
     else return;
@@ -998,21 +1022,95 @@ async function pageInside(path) {
   await createNote(dir);
 }
 
+// a new database's base: the pages in its folder, as a table to start with
+function dbText(folder) {
+  const q = s => /:\s|\s#|^[\s'"]|[\s]$/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s;
+  return 'filters:\n  and:\n    - ' + q('file.inFolder(' + JSON.stringify(folder) + ')') + '\n    - file.ext == "md"\n'
+    + 'views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n';
+}
+// A database inside a page (Page/Name/Name.base, shown with ![[Name.base]]) goes with its line: when
+// a save drops the page's last line showing it, an empty one is deleted and one holding pages asks
+// first. A page left with nothing else inside becomes a plain page again (Page/Page.md -> Page.md).
+const baseEmbeds = t => new Set([...String(t || '').matchAll(/!\[\[([^\]|#]+?\.base)\s*(?:[|#][^\]]*)?\]\]/gi)].map(m => base(m[1].trim()).toLowerCase()));
+let dbChain = Promise.resolve();
+function dbLinesGone(path, before, after) {
+  const now = baseEmbeds(after), gone = [...baseEmbeds(before)].filter(x => !now.has(x));
+  if (gone.length && isLead(path)) dbChain = dbChain.then(() => dropInlineDbs(path, gone)).catch(e => toastErr(e));
+}
+async function dropInlineDbs(path, gone) {
+  const dir = parentOf(path);
+  let changed = false;
+  for (const g of gone) {
+    const name = g.replace(/\.base$/i, ''), n = (S.nodes.get(dir)?.children || []).find(c => c.dir && base(c.path).toLowerCase() === name);
+    const lead = leadOf(n);
+    if (!n || !lead || !/\.base$/i.test(lead.path)) continue; // not a database inside this page
+    const inside = (n.children || []).filter(c => c !== lead).length;
+    if (inside && !await askConfirm({
+      title: `Delete “${base(n.path)}” too?`,
+      body: `It’s no longer shown on this page, but it still holds ${inside} item${inside === 1 ? '' : 's'}. Move the database and everything in it to the trash, or keep it in the sidebar.`,
+      ok: 'Move to trash', cancel: 'Keep it', danger: true,
+    })) continue;
+    await api('POST', '/api/delete', { path: n.path });
+    changed = true;
+  }
+  if (!changed) return;
+  await loadTree(); propsChanged(); trashCount();
+  const d = S.nodes.get(dir);
+  if (cur && cur.path === path && d && (d.children || []).length === 1 && !cur.dirty) {
+    if (await move(path, join(parentOf(dir), base(path)))) { await api('POST', '/api/delete', { path: dir }); await loadTree(); }
+  }
+}
+
+// "/Database": a new database inside the open page, shown where the slash was (as Notion's inline
+// databases). The page becomes a page with pages inside if it isn't one yet; the database is a folder
+// in it holding a base of the same name, with a name no other file has so the embed finds it.
+async function newInlineDatabase(insert) {
+  if (!cur || cur.file || !editAt(cur.path) || !manageIn(parentOf(cur.path))) return toast('You can’t add a database here.', 'err');
+  const was = cur.path, lead = isLead(was), dir = lead ? parentOf(was) : join(parentOf(was), stem(base(was)));
+  const names = new Set([...S.nodes.keys()].map(p => base(p).toLowerCase()));
+  let name = 'Untitled database';
+  for (let i = 2; names.has(name.toLowerCase()) || names.has(name.toLowerCase() + '.base'); i++) name = 'Untitled database ' + i;
+  if (!insert(name + '.base')) return;
+  try {
+    await flush();
+    if (!lead) {
+      if (!S.nodes.get(dir)?.dir) await api('POST', '/api/folder', { path: dir });
+      if (!(await move(was, join(dir, base(was))))) return;
+    }
+    const folder = join(dir, name);
+    await api('POST', '/api/folder', { path: folder });
+    await api('PUT', '/api/text', { path: join(folder, name + '.base'), content: dbText(folder), version: null });
+    await loadTree(); propsChanged();
+    await refsChanged();
+    toast('Database added. Rename it from the sidebar; the page keeps showing it.');
+  } catch (e) { toastErr(e); }
+}
+
 // New database: a folder holding a base of its own name (Projects/Projects.base) that shows the pages
 // in that folder, as a table to start with. Moving or renaming the folder moves its filter along.
 async function createDatabase(dir) {
   try {
     const f = await api('POST', '/api/folder', { path: join(dir, 'Untitled database'), unique: true });
-    const q = s => /:\s|\s#|^[\s'"]|[\s]$/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s;
-    const text = 'filters:\n  and:\n    - ' + q('file.inFolder(' + JSON.stringify(f.path) + ')') + '\n    - file.ext == "md"\n'
-      + 'views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n';
     const path = join(f.path, base(f.path) + '.base');
-    await api('PUT', '/api/text', { path, content: text, version: null });
+    await api('PUT', '/api/text', { path, content: dbText(f.path), version: null });
     if (dir) toggleDir(dir, true);
     await loadTree();
     // name it in the sidebar first, then open it
     const n = S.nodes.get(f.path), open = at => { const l = leadOf(S.nodes.get(at)); openPath(l ? l.path : path); };
     n ? renameInline(n, open) : open(f.path);
+  } catch (e) { toastErr(e); }
+}
+
+// Duplicate: a copy of a page beside it ("Name (copy)"), with its text and properties, then opened
+const canDup = p => isNotePath(p) && !isLead(p) && alterAt(p) && manageIn(parentOf(p));
+async function duplicateNote(path) {
+  try {
+    await flush();
+    const src = await api('GET', '/api/note?path=' + encodeURIComponent(path));
+    const r = await api('POST', '/api/note', { path: join(parentOf(path), stem(base(path)) + ' (copy).md'), unique: true });
+    await api('PUT', '/api/note', { path: r.path, content: src.content, version: null });
+    await loadTree(); propsChanged();
+    await openNote(r.path);
   } catch (e) { toastErr(e); }
 }
 
@@ -1027,7 +1125,8 @@ async function createFolder(dir) {
 }
 
 function renameInline(n, after) {
-  const row = rowFor(n.path); if (!row) return after?.(n.path);
+  // in the tree, or (folded away there) in Favorites
+  const row = rowFor(n.path) || [...U.tree.querySelectorAll('.row.in-fav')].find(r => r.dataset.path === n.path); if (!row) return after?.(n.path);
   const name = row.querySelector('.name');
   const old = label(n.path, n.dir);
   const inp = el('input.rename', { type: 'text', value: old, 'aria-label': 'New name', spellcheck: 'false' });
@@ -1076,6 +1175,7 @@ async function move(from, to) {
   const s = openSet(), ns = new Set([...s].map(p => remap(p, from, to)));
   saveOpen(ns);
   lsSet('recent', lsGet('recent', []).map(p => remap(p, from, to)));
+  if (S.favs?.some(p => inside(p, from))) { S.favs = S.favs.map(p => remap(p, from, to)); saveFavs(); }
   try { await loadTree(); } catch (e) { toastErr(e); }
   updateHeader(); // a page and its folder are one item: the path reads right once the tree is in
   if (cur && !cur.file && r && Array.isArray(r.updated) && r.updated.includes(cur.path)) {
@@ -1380,6 +1480,9 @@ function pageMenu(anchor) {
     const p = cur.path, lead = isLead(p);
     items.unshift(['New page inside', () => lead ? createNote(parentOf(p)) : pageInside(p)], null);
   }
+  if (!cur.file && canDup(cur.path)) { const p = cur.path; items.unshift(['Duplicate', () => duplicateNote(p)]); }
+  const fav = favItem(cur.path);
+  if (fav) items.unshift(fav, null);
   openMenu(items, anchor, null, 'page-menu');
   // a right-aligned menu under the button, like the help popover
   if (pop && pop.anchor === anchor) {
@@ -1402,6 +1505,8 @@ function itemMenu(n, anchor, at) {
   if (isFile(n)) items.push(['Download', () => download(n.path)]);
   if (n.dir && canZip()) items.push(['Export folder (.zip)', () => exportZip(n.path)], null);
   if (alterAt(n.path)) items.push(['Rename', () => renameInline(n)]);
+  if (!n.dir && canDup(n.path)) items.push(['Duplicate', () => duplicateNote(n.path)]);
+  const fav = favItem(n.path); if (fav) items.push(fav);
   if (canShareAt(n.path)) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
   if (alterAt(n.path)) items.push(null, ['Move to trash', () => del(n), 'danger']);
   openMenu(items, anchor, at);
@@ -1451,12 +1556,12 @@ function modal(title, ...body) {
 
 // In-app confirm (instead of the browser's confirm()): says what the button does,
 // Enter confirms, Esc or Cancel declines. Resolves true/false.
-function askConfirm({ title, body, ok, danger = false }) {
+function askConfirm({ title, body, ok, cancel = 'Cancel', danger = false }) {
   return new Promise(res => {
     let yes = false;
     const okBtn = el('button.btn' + (danger ? '.danger-solid' : '.primary'), { type: 'button', text: ok, onclick: () => { yes = true; d.close(); } });
     const d = modal(title, el('p.confirm-text', { text: body }),
-      el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), okBtn));
+      el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: cancel, onclick: () => d.close() }), okBtn));
     d.classList.add('dlg-confirm');
     d.addEventListener('close', () => res(yes));
     okBtn.focus();
@@ -2100,8 +2205,9 @@ async function doSave() {
   setStatus('Saving…');
   try {
     const r = await api('PUT', '/api/note', { path: c.path, content, version: c.force ? null : c.version });
-    const fmChanged = fmHead(c.saved) !== fmHead(content);
+    const fmChanged = fmHead(c.saved) !== fmHead(content), before = c.saved;
     c.version = r.version; c.force = false; c.saved = content;
+    if (c === cur) dbLinesGone(c.path, before, content);
     fmChanged ? propsChanged() : (PROPS.at = 0);
     if (c === cur) { refsAfterSave(c); histCall('saved'); }
     if (c.seq === seq) { c.dirty = false; if (c === cur) setStatus('Saved'); }
@@ -2203,7 +2309,9 @@ async function refsChanged() {
   const before = refsKey();
   await fetchRefs(cur.path);
   if (refsKey() === before || !cur || cur.dirty || saveP || cur.conflict) return;
-  await reloadNote();
+  // only what the embeds point at changed: redraw them in place, keeping the caret and undo history
+  // (a reload would start a fresh history, so an undo couldn't reach back past it)
+  editor.refreshEmbeds();
 }
 function treeFile(path) {
   const n = S.nodes.get(path);
@@ -2434,10 +2542,42 @@ async function updateProp(path, key, value) {
   if (cur && !cur.file && cur.path === path && !cur.dirty) await reloadNote();
   propsChanged();
 }
-async function createBaseNote(folder, props) {
+// Row templates: the pages in a database's Templates folder (Trips/Templates/Packing.md). A new row
+// from one gets its text and properties, the view's own properties added where the template has none,
+// with {{title}}, {{date}} and {{time}} filled in (as Obsidian's templates do).
+const templatesIn = dir => (S.nodes.get(join(dir, 'Templates'))?.children || []).filter(n => isNote(n)).map(n => ({ path: n.path, name: stem(base(n.path)) }));
+function fromTemplate(text, title) {
+  const d = new Date(), p2 = n => String(n).padStart(2, '0');
+  return text.replace(/\{\{\s*(title|date|time)\s*\}\}/gi, (_, k) => k.toLowerCase() === 'title' ? title
+    : k.toLowerCase() === 'date' ? d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) : p2(d.getHours()) + ':' + p2(d.getMinutes()));
+}
+function withProps(text, props) {
+  const keys = Object.entries(props || {});
+  if (!keys.length) return text;
+  const m = /^---\r?\n([\s\S]*?)\r?\n?---(\r?\n|$)/.exec(text);
+  if (!m) return '---\n' + keys.map(([k, v]) => k + ': ' + v).join('\n') + '\n---\n' + text;
+  const have = new Set(m[1].split(/\r?\n/).map(l => (/^([^\s#:][^:]*):/.exec(l) || [])[1]?.trim()).filter(Boolean));
+  const add = keys.filter(([k]) => !have.has(k)).map(([k, v]) => k + ': ' + v);
+  const nl = text.indexOf('\n') + 1;
+  return add.length ? text.slice(0, nl) + add.join('\n') + '\n' + text.slice(nl) : text;
+}
+async function newTemplate(dir) {
+  try {
+    const t = join(dir, 'Templates');
+    if (!S.nodes.get(t)?.dir) await api('POST', '/api/folder', { path: t });
+    const r = await api('POST', '/api/note', { path: join(t, 'Untitled template.md'), unique: true });
+    await loadTree();
+    await openNote(r.path);
+    if (cur && cur.path === r.path) { U.title.focus(); U.title.select(); }
+  } catch (e) { toastErr(e); }
+}
+async function createBaseNote(folder, props, tpl) {
   const r = await api('POST', '/api/note', { path: join(folder, 'Untitled.md'), unique: true });
   const keys = Object.entries(props || {});
-  if (keys.length) await api('PUT', '/api/note', { path: r.path, content: '---\n' + keys.map(([k, v]) => k + ': ' + v).join('\n') + '\n---\n', version: null });
+  if (tpl) {
+    const t = await api('GET', '/api/note?path=' + encodeURIComponent(tpl));
+    await api('PUT', '/api/note', { path: r.path, content: withProps(fromTemplate(t.content, stem(base(r.path))), props), version: null });
+  } else if (keys.length) await api('PUT', '/api/note', { path: r.path, content: '---\n' + keys.map(([k, v]) => k + ': ' + v).join('\n') + '\n---\n', version: null });
   try { await loadTree(); } catch {}
   propsChanged();
   return r.path;
@@ -2454,7 +2594,9 @@ const BASE_DATA = {
 function baseData(path) {
   return {
     ...BASE_DATA,
-    createNote: manageIn(parentOf(path)) ? (folder, props) => { if (!manageIn(folder)) throw new Error('You can’t add pages there.'); return createBaseNote(folder, props); } : null,
+    createNote: manageIn(parentOf(path)) ? (folder, props, tpl) => { if (!manageIn(folder)) throw new Error('You can’t add pages there.'); return createBaseNote(folder, props, tpl); } : null,
+    templates: () => templatesIn(parentOf(path)),
+    newTemplate: manageIn(parentOf(path)) ? () => newTemplate(parentOf(path)) : null,
     rename: S.person ? null : S.canManage ? async (from, to) => { if (!(await move(from, to))) throw new Error('Couldn’t rename that note.'); } : null,
     saveBase: editAt(path) ? async text => {
       try { const r = await api('PUT', '/api/text', { path, content: text, version: textVer.get(path) ?? null }); textVer.set(path, r.version); }

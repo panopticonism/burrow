@@ -54,6 +54,11 @@
 .bv-btn svg { width: 14px; height: 14px; }
 .bv-btn.bv-new { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .bv-btn.bv-new:hover { background: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
+/* New ▾: one split button */
+.bv-newgrp { display: inline-flex; flex: none; }
+.bv-newgrp > .bv-new:not(:only-child):first-child { border-radius: var(--radius) 0 0 var(--radius); }
+.bv-btn.bv-new-more { width: 26px; justify-content: center; padding: 0; border-left-color: color-mix(in srgb, var(--accent-fg) 30%, var(--accent)); border-radius: 0 var(--radius) var(--radius) 0; }
+.bv-btn.bv-new-more svg { width: 13px; height: 13px; }
 
 .bv-errors { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--warn-border); border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-fg); font-size: 13px; }
 .bv-errors summary { display: flex; align-items: center; gap: 6px; cursor: pointer; }

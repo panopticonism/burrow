@@ -613,3 +613,21 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .kbar-grow { flex: 1; }
 .kbar-done { color: var(--accent); }
 .kbar-on .toasts { bottom: calc(16px + 51px + max(var(--sab), var(--kb, 0px))); }
+
+/* block handle (handle.js): ⋮⋮ left of the hovered block; drag to move, click for its menu */
+.bw-handle { position: fixed; z-index: 30; display: grid; place-items: center; width: 20px; height: 24px; padding: 0; border: 0; border-radius: 4px;
+  background: none; color: var(--faint); cursor: grab; touch-action: none; }
+.bw-handle[hidden] { display: none; }
+.bw-handle:hover, .bw-handle.pressed { background: var(--hover); color: var(--muted); }
+.bw-dragging-block, .bw-dragging-block * { cursor: grabbing !important; user-select: none; }
+.bw-b.bw-drag-src { opacity: .35; }
+.bw-drop-line { position: fixed; z-index: 30; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; }
+.bw-drop-line[hidden] { display: none; }
+.menu.bw-hmenu { min-width: 200px; max-height: min(420px, calc(100vh - 16px)); overflow-y: auto; }
+.bw-hmenu .menu-item { display: flex; align-items: center; gap: 8px; }
+.bw-hm-ic { display: grid; flex: none; color: var(--muted); }
+.bw-hm-ic svg { width: 16px; height: 16px; }
+.bw-hm-l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bw-hm-sub { display: grid; color: var(--faint); }
+.bw-hmenu .menu-item.is-current { font-weight: 600; }
+.bw-hmenu .bw-hm-back { color: var(--muted); }

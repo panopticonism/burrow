@@ -6,6 +6,7 @@ mod auth;
 mod bases;
 mod error;
 mod export;
+mod favorites;
 mod files;
 mod history;
 mod links;
@@ -256,6 +257,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/users/lookup", post(api::lookup))
         .route("/api/people/recent", get(api::recent))
         .route("/api/settings", get(users_api::get_settings).post(users_api::set_settings))
+        .route("/api/favorites", get(favorites::get_favorites).put(favorites::put_favorites))
         .route("/api/shares", get(api::list_shares).post(api::create_share))
         .route("/api/shares/delete", post(api::delete_share))
         .route("/api/shares/items", post(api::share_items))

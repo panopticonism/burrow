@@ -14,6 +14,7 @@ import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMa
 import { editTable, tableCan, widthOf } from './tables.js'
 import { asSheet } from './touch.js'
 import { attachKeyBar } from './kbbar.js'
+import { attachHandle } from './handle.js'
 const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
 // an element that brings up the on-screen keyboard when focused
 const isTextField = e => !!e && e.nodeType === 1 && (e.isContentEditable || e.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color])') && !e.readOnly)
@@ -478,6 +479,7 @@ export class Editor {
     this.slash = attachSlashMenu(this)
     this.links = attachLinks(this, opts.links || {})
     this.kbar = attachKeyBar(this)
+    if (!this.ro) this.handle = attachHandle(this)
   }
 
   // ---------------------------------------------------------- public API
@@ -551,6 +553,7 @@ export class Editor {
   destroy() {
     this.slash?.destroy()
     this.kbar?.destroy()
+    this.handle?.destroy()
     this.links?.destroy?.()
     this.kmenu?.()
     this.tmenu?.close()

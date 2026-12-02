@@ -975,7 +975,19 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
         return Err(ApiError::forbidden("not allowed"));
     }
     let by = Writer::from_scope(&scope).by;
-    blocking(move || delete_real(&st, &real, &by).map(drop)).await?;
+    blocking(move || {
+        // an empty folder has nothing worth keeping in the trash: it just goes
+        let abs = resolve(&st.root, &real)?;
+        if abs.is_dir() && std::fs::read_dir(&abs).is_ok_and(|mut d| d.next().is_none()) {
+            let _w = st.write_lock.lock().unwrap();
+            std::fs::remove_dir(&abs)?;
+            update_shares(&st, |v| shares::drop_under(v, &real))?;
+            update_grants(&st, |v| shares::drop_under_grants(v, &real))?;
+            return Ok(());
+        }
+        delete_real(&st, &real, &by).map(drop)
+    })
+    .await?;
     Ok(ok())
 }
 
