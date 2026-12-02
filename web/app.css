@@ -229,6 +229,8 @@ input::placeholder { color: var(--faint); }
 .row:hover .more, .row:focus-within .more, .more.pressed { opacity: 1; }
 .more:hover, .more.pressed { background: var(--hover); color: var(--fg); }
 @media (hover: none) { .more { opacity: 1; } }
+/* touch: a row's ⋯ only on the open page (and the brand's); hold any row for its menu */
+@media (hover: none) { .tree .row:not(.active) > .more:not(.pressed) { visibility: hidden; } }
 .more svg { width: var(--more-ic); height: var(--more-ic); }
 .row.hint { color: var(--faint); font-size: 13px; cursor: default; padding-left: calc(26px + var(--depth) * var(--step)); }
 .row.hint:hover { background-color: transparent; }

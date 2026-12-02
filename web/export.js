@@ -29,7 +29,7 @@ export async function print(ctx, { pdf = false } = {}) {
 
 // ---------- HTML export ----------
 
-const asset = n => fetch('/assets/' + n, { credentials: 'same-origin' }).then(r => (r.ok ? r.text() : ''), () => '')
+const asset = n => fetch(new URL('./' + n, import.meta.url), { credentials: 'same-origin' }).then(r => (r.ok ? r.text() : ''), () => '')
 const dataUrl = blob => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = () => rej(f.error); f.readAsDataURL(blob) })
 
 // what the app shell gives every page, the layout of the exported page and its screen-only bits

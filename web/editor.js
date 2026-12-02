@@ -383,7 +383,7 @@ function loadMermaid() {
   if (window.mermaid) return Promise.resolve(window.mermaid)
   return (mermaidP ||= new Promise((res, rej) => {
     const s = document.createElement('script')
-    s.src = '/assets/mermaid.min.js'
+    s.src = new URL('./mermaid.min.js', import.meta.url).href
     s.onload = () => window.mermaid ? res(window.mermaid) : rej(new Error('mermaid did not load'))
     s.onerror = () => { mermaidP = null; s.remove(); rej(new Error('Could not load the diagram renderer')) }
     document.head.append(s)

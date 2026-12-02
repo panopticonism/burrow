@@ -351,7 +351,16 @@ async function boot() {
       if (S.info.locked) return showUnlock();
       start();
     } else {
-      const me = meOf(await api('GET', '/api/me'));
+      let me;
+      try {
+        me = meOf(await api('GET', '/api/me'));
+        try { me ? localStorage.setItem(OFF_ME, JSON.stringify(me)) : localStorage.removeItem(OFF_ME); } catch {}
+      } catch (e) {
+        // no server: open with the account this device used last, from its own copies
+        if (e.status !== 0) throw e;
+        try { me = JSON.parse(localStorage.getItem(OFF_ME) || 'null'); } catch {}
+        if (!me) throw e;
+      }
       if (!me) return showLogin();
       S.me = me;
       start();
@@ -730,6 +739,8 @@ async function start() {
   U.page.hidden = true; U.empty.hidden = true;
   S.favs = [];
   try { await Promise.all([loadTree(), loadFavs()]); } catch (e) { toastErr(e); }
+  if (!offline) setTimeout(() => offFlush().then(() => offPrefetch()), 1500);
+  else { offline = false; setOffline(true); } // started without the server: say so
   const pend = S.pending; S.pending = null;
   const wantSet = settingsRoute(), wantTrash = owner() ? trashRoute() : null, hash = wantTrash || wantSet ? null : parseHash();
   const first = hash || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
@@ -786,7 +797,9 @@ function showEmpty() {
 
 // ---------- tree ----------
 async function loadTree() {
-  const t = await api('GET', '/api/tree?all=1');
+  let t;
+  try { t = await api('GET', '/api/tree?all=1'); offSet('tree', t); }
+  catch (e) { if (e.status !== 0 || !(t = offGet('tree', null))) throw e; }
   // a person share's virtual root may come as one node holding the items
   S.tree = Array.isArray(t) ? (t.length === 1 && t[0] && t[0].path === '' && Array.isArray(t[0].children) ? t[0].children : t) : [];
   S.nodes = new Map();
@@ -814,7 +827,8 @@ function saveOpen(s) { lsSet('open', [...s]); }
 // ---------- favorites: pages and folders pinned at the top of the sidebar, kept per account ----------
 async function loadFavs() {
   if (!account()) return;
-  try { const f = await api('GET', '/api/favorites'); S.favs = Array.isArray(f) ? f : []; renderTree(); } catch { S.favs = []; }
+  try { const f = await api('GET', '/api/favorites'); S.favs = Array.isArray(f) ? f : []; offSet('favs', S.favs); renderTree(); }
+  catch (e) { S.favs = e.status === 0 ? offGet('favs', []) : []; renderTree(); }
 }
 function saveFavs() { api('PUT', '/api/favorites', { paths: S.favs }).catch(e => toastErr(e)); }
 const favKey = p => (isLead(p) ? parentOf(p) : p);
@@ -936,6 +950,30 @@ function bindTree() {
     if (lead) return toggleDir(key);
     n.dir ? toggleDir(key) : openPath(n.path);
   });
+  // Touch: holding a row (about half a second, without moving) opens its menu, as right-click does;
+  // the tap that ends the hold doesn't also open the row. (iOS fires no contextmenu event.)
+  let hold = null;
+  t.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch') return;
+    const row = e.target.closest('.row[data-path]');
+    if (!row || e.target.closest('input, .more')) return;
+    const x = e.clientX, y = e.clientY;
+    clearTimeout(hold?.t);
+    hold = { x, y, fired: false, t: setTimeout(() => {
+      const n = S.nodes.get(row.dataset.path); if (!n || !row.isConnected) return;
+      hold.fired = true;
+      navigator.vibrate?.(10);
+      itemMenu(n, row.querySelector('.more') || row);
+    }, 480) };
+  });
+  const unhold = e => { if (hold && !hold.fired && (e.type !== 'pointermove' || Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 10)) clearTimeout(hold.t); };
+  for (const ev of ['pointermove', 'pointerup', 'pointercancel']) t.addEventListener(ev, unhold);
+  t.addEventListener('click', e => { if (hold?.fired) { hold = null; e.stopPropagation(); e.preventDefault(); } }, true);
+  // Android fires contextmenu for a long press too: whichever comes first opens the menu, once
+  t.addEventListener('contextmenu', e => {
+    if (!hold) return;
+    if (hold.fired) { e.preventDefault(); e.stopPropagation(); } else { clearTimeout(hold.t); hold.fired = true; }
+  }, true);
   // Right-click (or the context-menu key) on a row opens the same menu as its ⋯ button.
   t.addEventListener('contextmenu', e => {
     const row = e.target.closest('.row[data-path]');
@@ -1476,7 +1514,10 @@ async function exportZip(path) {
 }
 function pageMenu(anchor) {
   if (!cur) return;
-  const items = cur.file ? [['Download', () => download(cur.path)]] : [
+  const items = cur.file ? [
+    ...(U.baseSrc ? [[U.baseSrc.on ? 'Show the table' : 'Show source (YAML)', () => U.baseSrc.toggle()]] : []),
+    ['Download', () => download(cur.path)],
+  ] : [
     ['Print…', () => printPage(false)],
     { label: 'Export', sub: [['Markdown (.md)', exportMarkdown], ['HTML (.html)', exportHtml], ['PDF', () => printPage(true)]] },
   ];
@@ -1485,6 +1526,7 @@ function pageMenu(anchor) {
     items.unshift(['New page inside', () => lead ? createNote(parentOf(p)) : pageInside(p)], null);
   }
   if (!cur.file && canDup(cur.path)) { const p = cur.path; items.unshift(['Duplicate', () => duplicateNote(p)]); }
+  if (!cur.file && editAt(cur.path) && editor && !editor.ro && editor.doc?.frontmatter == null) items.unshift(['Add property', () => editor.addProperty()]);
   const fav = favItem(cur.path);
   if (fav) items.unshift(fav, null);
   openMenu(items, anchor, null, 'page-menu');
@@ -2027,6 +2069,7 @@ function askPassword(s, update) {
 async function logout() {
   await flush();
   try { await api('POST', '/api/logout'); } catch {}
+  offForget();
   showLogin('You’re logged out.');
 }
 
@@ -2117,12 +2160,17 @@ async function openNote(path, opt = {}) {
   // Embeds resolve from /api/refs, so fetch them alongside the note and fill
   // the cache before editor.load().
   const refsP = fetchRefs(path);
-  try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); await refsP; }
+  try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); await refsP; offNote(path, r.content, r.version); }
   catch (e) {
     if (seq !== openSeq) return;
-    if (e.status === 404 || e.status === 400) { toast('That page doesn’t exist anymore.', 'err'); cur ? setHash(cur.path, true) : closeNote(); }
-    else toastErr(e);
-    return;
+    const copy = e.status === 0 && offGet('n:' + path, null);
+    if (copy) r = { content: copy.content, version: copy.version }; // offline: this device's copy
+    else {
+      if (e.status === 404 || e.status === 400) { toast('That page doesn’t exist anymore.', 'err'); cur ? setHash(cur.path, true) : closeNote(); }
+      else if (e.status === 0 && offOn()) { toast('This page isn’t on this device yet. Open it once while online.', 'err'); if (cur) setHash(cur.path, true); }
+      else toastErr(e);
+      return;
+    }
   }
   if (seq !== openSeq || !editor) return;
   clearTimeout(saveTimer);
@@ -2211,6 +2259,7 @@ async function doSave() {
     const r = await api('PUT', '/api/note', { path: c.path, content, version: c.force ? null : c.version });
     const fmChanged = fmHead(c.saved) !== fmHead(content), before = c.saved;
     c.version = r.version; c.force = false; c.saved = content;
+    offNote(c.path, content, r.version); offDone(c.path);
     if (c === cur) dbLinesGone(c.path, before, content);
     fmChanged ? propsChanged() : (PROPS.at = 0);
     if (c === cur) { refsAfterSave(c); histCall('saved'); }
@@ -2221,6 +2270,13 @@ async function doSave() {
     if (e.status === 409) { c.conflict = true; setStatus('Not saved', 'err'); banner(e.message === 'deleted' ? 'deleted' : 'conflict'); }
     else if (e.status === 401) setStatus('Not saved', 'err');
     else if (e.status === 403) { setStatus('Read only', 'err'); toastErr(e, 'You don’t have permission to edit this page.'); }
+    else if (e.status === 0 && offOn()) {
+      // offline: kept on this device (surviving a closed app) and sent when the server is back
+      offQueue(c.path, content, c.version);
+      c.saved = content;
+      if (c.seq === seq) { c.dirty = false; setStatus('Saved on this device'); }
+      else { clearTimeout(saveTimer); saveTimer = setTimeout(save, 700); }
+    }
     else { setStatus('Save failed · retrying', 'err'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 5000); }
   }
 }
@@ -2380,7 +2436,11 @@ const FILES = {
     openAttachment(p);
   },
   get canUpload() { return !!(S.started && cur && !cur.file && manageIn(parentOf(cur.path))); },
-  renderBase(host, o) { mountBase(host, { path: o.path, ref: o.target, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true }); },
+  renderBase(host, o) {
+    // a database shows its name above the table, opening it in full
+    if (o.path && isLead(o.path) && !o.sub) host.before(el('a.bv-dbtitle', { href: '#/' + encPath(o.path), text: base(parentOf(o.path)), contenteditable: 'false', onclick: e => { e.preventDefault(); setHash(o.path); } }));
+    mountBase(host, { path: o.path, ref: o.target, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true });
+  },
   refresh() { return cur && !cur.file ? fetchRefs(cur.path) : Promise.resolve(); },
 };
 
@@ -2446,10 +2506,30 @@ function renderViewer() {
   const f = fileInfo(cur.path), kind = fileKind(f.name, f.mime);
   const meta = [typeLabel(f.name), fmtSize(f.size)].filter(Boolean).join(' · ');
   const dl = el('a.btn.small', { href: f.url, download: f.name }, el('span', { html: I.download }), 'Download');
-  const head = el('header.fv-head', {},
+  // a database (a base in a folder of its own name) opens like a page: its name as an editable title;
+  // Source and Download are in the page's ⋯ menu
+  const db = kind === 'base' && isLead(f.path);
+  let head;
+  if (db) {
+    const dir = parentOf(f.path), name = base(dir);
+    const t = el('input.title.db-title', { type: 'text', value: name, 'aria-label': 'Database name', spellcheck: 'false', readOnly: !alterAt(dir) });
+    let busy = false;
+    const commit = async () => {
+      if (busy || !cur || cur.path !== f.path) return;
+      const v = cleanName(t.value);
+      if (!v || v === name) { t.value = name; return; }
+      busy = true;
+      if (!(await renameLead(f.path, v))) t.value = name;
+      busy = false;
+    };
+    t.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commit().then(() => t.blur()); } else if (e.key === 'Escape') { t.value = name; t.blur(); } });
+    t.addEventListener('blur', commit);
+    head = el('header.fv-head.fv-db', {}, t);
+  } else head = el('header.fv-head', {},
     el('span.fv-ico', { html: I[KIND_ICON[kind]] }),
-    el('div.fv-titles', {}, el('h1.fv-name', { text: isLead(f.path) ? f.name.replace(/\.base$/i, '') : f.name, title: f.name }), el('p.fv-meta', { text: meta })),
+    el('div.fv-titles', {}, el('h1.fv-name', { text: f.name, title: f.name }), el('p.fv-meta', { text: meta })),
     kind !== 'file' && kind !== 'epub' && dl);
+  U.baseSrc = null;
   let body;
   if (kind === 'image') {
     const img = el('img', { src: f.url, alt: f.name, decoding: 'async' });
@@ -2467,8 +2547,9 @@ function renderViewer() {
   } else if (kind === 'base' && !(f.size != null && f.size > MAX_PREVIEW)) {
     body = el('div.fv-base');
     const src = el('button.btn.small.fv-src', { type: 'button', text: 'Source', 'aria-pressed': 'false', title: 'Show the YAML source' });
-    src.onclick = () => { const on = src.getAttribute('aria-pressed') !== 'true'; src.setAttribute('aria-pressed', String(on)); showBase(body, f, on); };
-    head.insertBefore(src, dl);
+    U.baseSrc = { on: false, toggle() { this.on = !this.on; src.setAttribute('aria-pressed', String(this.on)); showBase(body, f, this.on); } };
+    src.onclick = () => U.baseSrc.toggle();
+    if (!db) head.insertBefore(src, dl);
     showBase(body, f, false);
   } else if (kind === 'text' || kind === 'base') {
     if (f.size != null && f.size > MAX_PREVIEW) body = fileCard(f, 'This file is too large to preview.');
@@ -2761,6 +2842,11 @@ function bindTitle() {
   });
   U.title.addEventListener('blur', () => commitTitle());
 }
+// rename a page or database that is its folder's own (Idea/Idea.md, Trips/Trips.base) with its folder
+async function renameLead(p, v) {
+  const dir = parentOf(p), to = join(parentOf(dir), v);
+  return await move(dir, to) && await move(join(to, base(p)), join(to, v + leadExt(p)));
+}
 function commitTitle() {
   if (titleP) return titleP;
   titleP = (async () => {
@@ -2768,12 +2854,8 @@ function commitTitle() {
     const old = stem(base(cur.path)), v = cleanName(U.title.value);
     if (!v) { U.title.value = old; return; }
     if (v === old) { U.title.value = old; return; }
-    let ok;
-    if (isLead(cur.path)) {
-      // a page with subpages: its folder and the page are renamed together
-      const dir = parentOf(cur.path), to = join(parentOf(dir), v);
-      ok = await move(dir, to) && await move(join(to, base(cur.path)), join(to, v + '.md'));
-    } else ok = await move(cur.path, join(parentOf(cur.path), v + '.md'));
+    // a page with subpages: its folder and the page are renamed together
+    const ok = isLead(cur.path) ? await renameLead(cur.path, v) : await move(cur.path, join(parentOf(cur.path), v + '.md'));
     U.title.value = ok ? v : old;
   })().finally(() => { titleP = null; });
   return titleP;
@@ -2797,7 +2879,7 @@ const HIST = {
 function histCall(fn) { if (histM && histM.isOpen()) histM[fn](); }
 function toggleHistory() {
   if (!cur || cur.file) return;
-  histP ??= Promise.all([import('./history.js'), cssOnce('/assets/history.css')]).then(([m]) => (histM = m));
+  histP ??= Promise.all([import('./history.js'), cssOnce(new URL('./history.css', import.meta.url).href)]).then(([m]) => (histM = m));
   histP.then(m => m.toggle(HIST), e => { histP = null; toastErr(e, 'Couldn’t open history.'); });
 }
 
@@ -2822,7 +2904,7 @@ function trashRoute() {
   return { id, folder: true, inner: segs.slice(1).map(dec).join('/') || null };
 }
 let trashP = null, trashM = null;
-const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce('/assets/trash.css')]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
+const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce(new URL('./trash.css', import.meta.url).href)]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
 // GET /api/trash is {retention_days, items}; older servers answered with the bare list.
 const trashItems = r => (Array.isArray(r) ? r : (r && Array.isArray(r.items) ? r.items : []));
 async function trashCount(list) {
@@ -2910,7 +2992,7 @@ function settingsRoute() {
   return { tab: rest.slice(1).split('/')[0] || 'profile' };
 }
 let setP = null, setM = null;
-const settingsMod = () => (setP ??= Promise.all([import('./settings.js'), cssOnce('/assets/settings.css')]).then(([m]) => (setM = m), e => { setP = null; throw e; }));
+const settingsMod = () => (setP ??= Promise.all([import('./settings.js'), cssOnce(new URL('./settings.css', import.meta.url).href)]).then(([m]) => (setM = m), e => { setP = null; throw e; }));
 async function openSettings(tab, fromRoute) {
   if (!S.started || S.token) return;
   if (S.inSettings && setM) { setM.show(tab || 'profile', !fromRoute); closeSide(); return; }
@@ -3027,8 +3109,8 @@ function signupDialog() {
 
 // ---------- quick switcher and search (switcher.js / search.js + .css, preloaded on idle) ----------
 let swP = null, swM = null, sxP = null, sxM = null;
-const switcherMod = () => (swP ??= Promise.all([import('./switcher.js'), cssOnce('/assets/switcher.css')]).then(([m]) => (swM = m), e => { swP = null; throw e; }));
-const searchMod = () => (sxP ??= Promise.all([import('./search.js'), cssOnce('/assets/search.css')]).then(([m]) => (sxM = m), e => { sxP = null; throw e; }));
+const switcherMod = () => (swP ??= Promise.all([import('./switcher.js'), cssOnce(new URL('./switcher.css', import.meta.url).href)]).then(([m]) => (swM = m), e => { swP = null; throw e; }));
+const searchMod = () => (sxP ??= Promise.all([import('./search.js'), cssOnce(new URL('./search.css', import.meta.url).href)]).then(([m]) => (sxM = m), e => { sxP = null; throw e; }));
 function addRecent(path) { lsSet('recent', [path, ...lsGet('recent', []).filter(p => p !== path)].slice(0, 20)); }
 const curDir = () => (cur ? parentOf(cur.path) : S.home);
 // Open a note, then (for a search hit) scroll to the matching block and flash it.
@@ -3098,6 +3180,92 @@ window.addEventListener('hashchange', () => {
 // A quiet pill above the toasts while the network or the server is gone; saves keep retrying
 // (doSave) and go through once a request succeeds again.
 let offline = false;
+// ---------- offline: keep working on this device while the server can't be reached ----------
+// Accounts only (never a share link). In this browser's storage: the account (OFF_ME), the sidebar
+// tree, favorites, copies of the pages opened here (the latest OFF_N, plus favorites and recent pages
+// fetched in the background) and saves made offline (off:q, path -> {content, base version}). Back
+// online, the saves are sent; a page changed elsewhere in the meantime keeps both versions, the offline
+// one beside it as "Name (offline copy)". Logging out wipes it all.
+const OFF_ME = 'burrow:off:me', OFF_N = 80;
+const offOn = () => !S.token && !!S.me;
+const offGet = (k, d) => (offOn() ? lsGet('off:' + k, d) : d);
+function offSet(k, v) {
+  if (!offOn()) return;
+  try { localStorage.setItem(lsKey('off:' + k), JSON.stringify(v)); }
+  catch { offTrim(); try { localStorage.setItem(lsKey('off:' + k), JSON.stringify(v)); } catch {} }
+}
+const offDrop = k => { try { localStorage.removeItem(lsKey('off:' + k)); } catch {} };
+function offNote(path, content, version) {
+  if (!offOn()) return;
+  const idx = offGet('idx', []).filter(p => p !== path);
+  idx.unshift(path);
+  for (const p of idx.splice(OFF_N)) if (!offGet('q', {})[p]) offDrop('n:' + p);
+  offSet('n:' + path, { content, version });
+  offSet('idx', idx);
+}
+// storage full: let go of the older half of the page copies (never one with an unsent save)
+function offTrim() {
+  const idx = offGet('idx', []), q = offGet('q', {});
+  for (const p of idx.splice(Math.ceil(idx.length / 2))) if (!q[p]) offDrop('n:' + p);
+  try { localStorage.setItem(lsKey('off:idx'), JSON.stringify(idx)); } catch {}
+}
+function offQueue(path, content, base) {
+  const q = offGet('q', {});
+  q[path] = { content, base: q[path] ? q[path].base : base };
+  offSet('q', q);
+  offNote(path, content, base);
+}
+function offDone(path) { const q = offGet('q', {}); if (q[path]) { delete q[path]; offSet('q', q); } }
+let offFlushing = null;
+function offFlush() {
+  if (!offOn() || offline) return Promise.resolve();
+  return (offFlushing ??= (async () => {
+    const q = offGet('q', {});
+    let sent = 0;
+    for (const [path, it] of Object.entries(q)) {
+      if (cur && cur.path === path && (cur.dirty || saveP)) continue; // the open page's own save sends it
+      try {
+        const r = await api('PUT', '/api/note', { path, content: it.content, version: it.base });
+        offDone(path); offNote(path, it.content, r.version); sent++;
+        if (cur && cur.path === path) { cur.version = r.version; cur.saved = it.content; if (!cur.dirty) setStatus('Saved'); }
+      } catch (e) {
+        if (e.status === 0) break;
+        if (e.status === 409) {
+          // it may have arrived after all (a save sent as the connection dropped, its answer lost)
+          try { const n = await api('GET', '/api/note?path=' + encodeURIComponent(path)); if (n.content === it.content) { offDone(path); offNote(path, n.content, n.version); if (cur && cur.path === path) cur.version = n.version; continue; } } catch {}
+        }
+        if (e.status === 409 || e.status === 404) {
+          // changed or deleted elsewhere meanwhile: keep the offline version beside it
+          const name = stem(base(path)) + ' (offline copy).md';
+          try {
+            const c = await api('POST', '/api/note', { path: join(parentOf(path), name), unique: true });
+            await api('PUT', '/api/note', { path: c.path, content: it.content, version: null });
+            offDone(path);
+            toast(`“${stem(base(path))}” changed while you were offline. Your version is in “${stem(base(c.path))}”.`);
+          } catch {}
+        } else offDone(path); // not allowed any more: nothing to do with it
+      }
+    }
+    if (sent) { toast(`Sent ${sent} change${sent === 1 ? '' : 's'} made offline`); propsChanged(); loadTree().catch(() => {}); }
+  })().finally(() => { offFlushing = null; }));
+}
+// a copy of your favorites and recent pages, fetched quietly, so they open offline
+async function offPrefetch() {
+  if (!offOn() || offline || !S.nodes) return;
+  const favs = (S.favs || []).map(p => { const n = S.nodes.get(p), l = leadOf(n); return l ? l.path : p; });
+  const want = [...new Set([...favs, ...lsGet('recent', [])])].filter(p => isNotePath(p) && S.nodes.has(p) && !offGet('n:' + p, null)).slice(0, 25);
+  for (const p of want) {
+    try { const r = await api('GET', '/api/note?path=' + encodeURIComponent(p)); offNote(p, r.content, r.version); } catch { return; }
+    await new Promise(res => setTimeout(res, 150));
+  }
+}
+function offForget() {
+  try {
+    const pre = lsKey('off:');
+    for (const k of Object.keys(localStorage)) if (k.startsWith(pre) || k === OFF_ME) localStorage.removeItem(k);
+  } catch {}
+}
+
 function setOffline(on) {
   if (on === offline) return;
   offline = on;
@@ -3106,7 +3274,7 @@ function setOffline(on) {
     if (!S.started) return;
     ensureToasts();
     U.offline = el('div.offline-pill', { role: 'status' }, el('span', { html: I.offline }),
-      el('span', { text: navigator.onLine === false ? (S.canEdit ? 'You’re offline. Changes save when you reconnect.' : 'You’re offline.') : 'Can’t reach the server. Retrying…' }));
+      el('span', { text: navigator.onLine === false ? (S.canEdit ? 'You’re offline. Changes are kept on this device.' : 'You’re offline.') : 'Can’t reach the server. Changes are kept on this device.' }));
     U.toasts.prepend(U.offline);
   } else if (U.offline) { U.offline.remove(); U.offline = null; }
 }
@@ -3115,6 +3283,7 @@ addEventListener('online', () => {
   if (!S.started) { if (app.querySelector('.card') && !app.querySelector('form')) boot(); return; }
   setOffline(false);
   if (cur && cur.dirty && !cur.conflict) { clearTimeout(saveTimer); save(); }
+  offFlush().then(() => offPrefetch());
   poll(); loadTree().catch(() => {});
 });
 // The service worker (web/sw.js) keeps the app shell for offline launches. The owner's app only:

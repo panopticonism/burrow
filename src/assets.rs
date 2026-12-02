@@ -14,6 +14,11 @@ static MANIFEST: &[u8] = include_bytes!("../web/manifest.webmanifest");
 /// The service worker; `__BUILD__` and `__SHELL__` are filled in at startup (see `SW`).
 static SW_TEMPLATE: &str = include_str!("../web/sw.js");
 
+/// The app's scripts and styles gzipped at build time (build.rs): `GZ`, by file name.
+mod gz {
+    include!(concat!(env!("OUT_DIR"), "/gz.rs"));
+}
+
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const FONT: &str = "font/woff2";
@@ -24,8 +29,11 @@ struct Asset {
     name: &'static str,
     body: Bytes,
     ctype: &'static str,
+    /// `body` itself is gzipped (the vendored files, stored that way).
     gzip: bool,
     etag: HeaderValue,
+    /// A gzipped copy of a plain `body`, for browsers that accept it, with its own etag.
+    gz: Option<(Bytes, HeaderValue)>,
 }
 
 fn etag_of(body: &[u8]) -> HeaderValue {
@@ -33,7 +41,8 @@ fn etag_of(body: &[u8]) -> HeaderValue {
 }
 
 fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: bool) -> Asset {
-    Asset { name, body: Bytes::from_static(body), ctype, gzip, etag: etag_of(body) }
+    let gz = gz::GZ.iter().find(|(n, _)| *n == name).map(|(_, b)| (Bytes::from_static(b), etag_of(b)));
+    Asset { name, body: Bytes::from_static(body), ctype, gzip, etag: etag_of(body), gz }
 }
 
 static ASSETS: LazyLock<[Asset; 64]> = LazyLock::new(|| {
@@ -108,10 +117,15 @@ static ASSETS: LazyLock<[Asset; 64]> = LazyLock::new(|| {
     ]
 });
 
+/// Assets of this build live under `/assets/v-<build>/`, cached for good: a new build is a new path.
+/// The page links them there; the scripts' relative imports follow.
+static VERSION: LazyLock<String> = LazyLock::new(|| format!("v-{}", build_id()));
+static INDEX_PAGE: LazyLock<String> = LazyLock::new(|| INDEX.replace("\"/assets/", &format!("\"/assets/{}/", *VERSION)));
+
 pub async fn index() -> Response {
     (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")],
-        INDEX,
+        INDEX_PAGE.as_str(),
     )
         .into_response()
 }
@@ -128,7 +142,7 @@ fn shell_urls() -> Vec<String> {
         let core = (a.ctype == JS || a.ctype == CSS) && !a.gzip;
         let icon = matches!(a.name, "favicon.svg" | "favicon-32.png" | "apple-touch-icon.png" | "icon-192.png");
         if core || icon {
-            v.push(format!("/assets/{}", a.name));
+            v.push(format!("/assets/{}/{}", *VERSION, a.name));
         }
     }
     v
@@ -152,33 +166,62 @@ static SW: LazyLock<Asset> = LazyLock::new(|| {
     let shell = serde_json::to_string(&shell_urls()).unwrap();
     let body = SW_TEMPLATE.replacen("\"__BUILD__\"", &format!("\"{}\"", build_id()), 1).replacen("[/* __SHELL__ */]", &shell, 1);
     let etag = etag_of(body.as_bytes());
-    Asset { name: "sw.js", body: Bytes::from(body), ctype: JS, gzip: false, etag }
+    Asset { name: "sw.js", body: Bytes::from(body), ctype: JS, gzip: false, etag, gz: None }
 });
 
 static MANIFEST_ASSET: LazyLock<Asset> = LazyLock::new(|| asset("manifest.webmanifest", MANIFEST, "application/manifest+json", false));
 
+fn accepts_gzip(h: &HeaderMap) -> bool {
+    h.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| {
+        v.split(',').any(|t| {
+            let mut p = t.split(';');
+            let name = p.next().unwrap_or("").trim();
+            (name.eq_ignore_ascii_case("gzip") || name == "*") && !p.any(|q| q.trim().replace(' ', "") == "q=0")
+        })
+    })
+}
+
 fn respond(a: &Asset, headers: &HeaderMap) -> Response {
+    respond_with(a, headers, false)
+}
+
+/// `forever`: a versioned path (`/assets/v-<build>/…`), whose content never changes.
+fn respond_with(a: &Asset, headers: &HeaderMap, forever: bool) -> Response {
+    let zipped = a.gz.as_ref().filter(|_| accepts_gzip(headers));
+    let (body, etag) = match zipped {
+        Some((b, e)) => (b, e),
+        None => (&a.body, &a.etag),
+    };
     let not_modified = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| etag_matches(v, a.etag.to_str().unwrap_or("")));
+        .is_some_and(|v| etag_matches(v, etag.to_str().unwrap_or("")));
     let mut res = if not_modified {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut r = a.body.clone().into_response();
+        let mut r = body.clone().into_response();
         r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(a.ctype));
-        if a.gzip {
+        if a.gzip || zipped.is_some() {
             r.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         }
         r
     };
     let h = res.headers_mut();
-    h.insert(header::ETAG, a.etag.clone());
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    if a.gzip {
+    h.insert(header::ETAG, etag.clone());
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(if forever { "public, max-age=31536000, immutable" } else { "no-cache" }));
+    if a.gzip || a.gz.is_some() {
         h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
     res
+}
+
+/// `/assets/{version}/{name}`: this build's assets, cached for good. An older version's path (a page
+/// loaded before the server was updated) gets today's file, checked each time.
+pub async fn serve_versioned(Path((ver, name)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    match ASSETS.iter().find(|a| a.name == name) {
+        Some(a) => respond_with(a, &headers, ver == *VERSION),
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
 }
 
 pub async fn serve(Path(name): Path<String>, headers: HeaderMap) -> Response {
@@ -220,11 +263,12 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), ASSETS.len());
         let shell = shell_urls();
-        assert!(shell.contains(&"/".to_string()) && shell.contains(&"/assets/app.js".to_string()));
-        assert!(shell.contains(&"/assets/apple-touch-icon.png".to_string()));
+        assert!(shell.contains(&"/".to_string()) && shell.contains(&format!("/assets/{}/app.js", *VERSION)));
+        assert!(shell.contains(&format!("/assets/{}/apple-touch-icon.png", *VERSION)));
         // The lazily loaded vendor bundles are cached when first used, not up front.
         assert!(!shell.iter().any(|u| u.contains("mermaid") || u.contains("katex") || u.contains("KaTeX")));
         for u in shell.iter().filter_map(|u| u.strip_prefix("/assets/")) {
+            let u = u.strip_prefix(&format!("{}/", *VERSION)).expect("shell assets are versioned");
             assert!(ASSETS.iter().any(|a| a.name == u), "{u}");
         }
         // Every asset the page and the manifest reference is served.
@@ -235,6 +279,38 @@ mod tests {
                 assert!(ASSETS.iter().any(|a| a.name == name), "missing asset {name}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn gzip_and_versioned_caching() {
+        let gz = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(v).unwrap());
+            h
+        };
+        // the app's own scripts: gzipped for browsers that take it (when the build had gzip), plain otherwise
+        let (st, h, body) = get(serve(Path("app.js".into()), gz("gzip, deflate, br")).await).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h[header::VARY], "Accept-Encoding");
+        if !gz::GZ.is_empty() {
+            assert_eq!(h[header::CONTENT_ENCODING], "gzip");
+            assert!(body.starts_with(b"\x1f\x8b") && body.len() < include_bytes!("../web/app.js").len() / 2);
+        }
+        let (_, h2, plain) = get(serve(Path("app.js".into()), gz("identity")).await).await;
+        assert!(h2.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(&plain[..], include_bytes!("../web/app.js"));
+        assert_eq!(get(serve(Path("app.js".into()), gz("gzip;q=0")).await).await.1.get(header::CONTENT_ENCODING), None);
+        // each encoding has its own etag
+        assert!(gz::GZ.is_empty() || h[header::ETAG] != h2[header::ETAG]);
+        // this build's path: cached for good; any other version: checked each time
+        let (st, h, _) = get(serve_versioned(Path((VERSION.clone(), "app.css".into())), HeaderMap::new()).await).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+        assert_eq!(get(serve_versioned(Path(("v-old".into(), "app.css".into())), HeaderMap::new()).await).await.1[header::CACHE_CONTROL], "no-cache");
+        // the page links this build's path
+        let page = get(index().await).await.2;
+        let page = std::str::from_utf8(&page).unwrap();
+        assert!(page.contains(&format!("\"/assets/{}/app.js\"", *VERSION)) && !page.contains("\"/assets/app.js\""));
     }
 
     #[tokio::test]
@@ -282,7 +358,7 @@ mod tests {
         let js = std::str::from_utf8(&body).unwrap();
         assert!(js.contains(&format!("\"{}\"", build_id())));
         assert!(!js.contains("__BUILD__") && !js.contains("__SHELL__"));
-        assert!(js.contains("\"/assets/editor.js\""));
+        assert!(js.contains(&format!("\"/assets/{}/editor.js\"", *VERSION)));
         // The worker never touches the API or share pages.
         assert!(js.contains("'/api/'") && js.contains("'/s/'"));
         let mut inm = HeaderMap::new();

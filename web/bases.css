@@ -173,6 +173,9 @@
 .bv-pill { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; height: 20px; margin: 1px 4px 1px 0; padding: 0 7px; border-radius: 5px; background: var(--bv-p-bg, var(--bv-gray-bg)); color: var(--bv-p-fg, var(--bv-gray-fg));
   font-size: 12.5px; font-weight: 500; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
 .bv-pills { display: flex; flex-wrap: wrap; gap: 4px 0; }
+/* in a table, tags and links stay on one line up to 22rem before wrapping: a squeezed column (a phone)
+   scrolls sideways instead of every row growing tall. A resized column wraps within its width. */
+.bv-table td:not(.bv-sized) :is(.bv-pills, .bv-val.bv-k-list) { width: max-content; max-width: 22rem; }
 .bv-swatch { display: inline-block; flex: none; width: 16px; height: 16px; border-radius: 4px; background: var(--bv-p-bg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bv-p-fg) 35%, transparent); }
 .bv-swatch-row { display: inline-flex; align-items: center; gap: 10px; }
 .bv-table td.bv-pickcell { cursor: pointer; }
@@ -396,3 +399,10 @@
 .bv-mi .bv-mi-sub { display: grid; margin-left: auto; color: var(--faint); }
 .bv-mi .bv-mi-sub svg { width: 12px; height: 12px; transform: rotate(-90deg); }
 .bv-side { width: 240px; }
+
+/* a database opened in full: its name as a page title */
+.fv-head.fv-db { display: block; margin: 8px 0 14px; }
+.fv-db .db-title { margin: 0; }
+/* a database inside a page: its name above the table */
+.bv-dbtitle, .bw-editor a.bv-dbtitle { display: inline-block; margin: 2px 0 6px; color: var(--fg); font-size: 18px; font-weight: 650; text-decoration: none; letter-spacing: -.01em; cursor: pointer; }
+.bv-dbtitle:hover, .bw-editor a.bv-dbtitle:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--faint); }

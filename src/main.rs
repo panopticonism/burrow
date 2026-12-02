@@ -243,6 +243,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/", get(assets::index))
         .route("/s/{token}", get(assets::index))
         .route("/assets/{name}", get(assets::serve))
+        .route("/assets/{ver}/{name}", get(assets::serve_versioned))
         .route("/manifest.webmanifest", get(assets::manifest))
         .route("/sw.js", get(assets::service_worker))
         .route("/apple-touch-icon.png", get(assets::apple_touch_icon))

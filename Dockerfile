@@ -1,6 +1,6 @@
 # --- build: static musl binary ---
 FROM rust:1-alpine AS build
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev gzip
 WORKDIR /src
 
 # Cache dependencies separately from the app code.
@@ -11,6 +11,7 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs \
 
 COPY src src
 COPY web web
+COPY build.rs build.rs
 RUN touch src/main.rs && cargo build --release --locked \
  && mkdir -p /out/notes
 

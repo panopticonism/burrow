@@ -13,10 +13,10 @@ export function loadKatex() {
     let n = 0
     const one = () => { if (++n === 2) window.katex ? res(window.katex) : fail() }
     css.rel = 'stylesheet'
-    css.href = '/assets/katex.min.css'
+    css.href = new URL('./katex.min.css', import.meta.url).href
     css.onload = one
     css.onerror = fail
-    s.src = '/assets/katex.min.js'
+    s.src = new URL('./katex.min.js', import.meta.url).href
     s.onload = one
     s.onerror = fail
     document.head.append(css, s)

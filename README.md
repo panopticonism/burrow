@@ -31,7 +31,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Saving:** autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
 - **Print and export:** print a page, or export it as Markdown, a self-contained HTML file or a PDF; download a folder as a .zip.
 - **Accounts:** people you share with can have a username and password, with a private space of their own next to what you share with them. They can share their own pages with each other, and with you, by username.
-- **Look and app:** light and dark themes, a phone layout with a keyboard toolbar, and an installable app with offline start (see **Install as an app**).
+- **Look and app:** light and dark themes, a phone layout with a keyboard toolbar, and an installable app that works offline (see **Install as an app**).
 
 ### Editor shortcuts
 
@@ -133,7 +133,9 @@ Burrow is an installable web app (PWA) with its own icon. On an iPhone or iPad, 
 
 - It opens in its own window and fits around the notch and home indicator.
 - On iOS the installed app has its own login, separate from Safari, so you log in once in the app.
-- A small service worker (`/sw.js`) keeps the app shell (the page, its scripts and styles, the icons) so the app still opens offline and says so. It never stores notes, files, API responses or share pages, and it fetches from the network first, so a new server build shows up right away. It needs HTTPS (or `localhost`).
+- A small service worker (`/sw.js`) keeps the app shell (the page, its scripts and styles, the icons) so the app still opens offline. The page is fetched from the network first, so a new server build shows up right away; the scripts and styles of a build live under `/assets/v-<build>/` and are cached for good. The worker never stores notes, files, API responses or share pages. It needs HTTPS (or `localhost`).
+- **Offline:** signed in with an account, the app keeps working without the server. It starts from what this device remembers (your account, the sidebar, copies of the pages you've opened plus your favorites and recent pages), and edits made offline are kept on the device, even if you close the app, until the server is back. A page that changed elsewhere in the meantime keeps both: yours is saved beside it as *Name (offline copy)*. Databases, search, history and sharing need the server. Logging out removes everything stored on the device.
+- Scripts and styles are sent gzipped (made at build time with the system's `gzip`).
 - Installing from a share link opens the app at `/`, which is the login.
 
 ### Icons

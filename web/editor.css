@@ -349,7 +349,8 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-props-none { margin: -4px 0 6px; padding: 0; border: 0; }
 .bw-props-none .bw-prop-add { opacity: 0; transition: opacity .15s; }
 .bw-editor:hover .bw-props-none .bw-prop-add, .bw-props-none .bw-prop-add:focus-visible { opacity: 1; }
-@media (hover: none) { .bw-props-none .bw-prop-add { opacity: 1; } }
+/* touch: no hover to reveal it, so it lives in the page's ⋯ menu instead of taking a line */
+@media (hover: none) { .bw-props-none { display: none; } }
 .bw-props-head { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 4px -6px; padding: 3px 8px 3px 4px; border: 0; border-radius: var(--radius);
   background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 550; cursor: pointer; }
 .bw-props-head:hover { background: var(--hover); color: var(--fg); }
