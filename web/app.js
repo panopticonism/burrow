@@ -1145,15 +1145,28 @@ async function createDatabase(dir) {
 
 // Duplicate: a copy of a page beside it ("Name (copy)"), with its text and properties, then opened
 const canDup = p => isNotePath(p) && !isLead(p) && alterAt(p) && manageIn(parentOf(p));
-async function duplicateNote(path) {
+async function duplicateNote(path, open = true) {
   try {
     await flush();
     const src = await api('GET', '/api/note?path=' + encodeURIComponent(path));
     const r = await api('POST', '/api/note', { path: join(parentOf(path), stem(base(path)) + ' (copy).md'), unique: true });
     await api('PUT', '/api/note', { path: r.path, content: src.content, version: null });
     await loadTree(); propsChanged();
-    await openNote(r.path);
+    if (open) await openNote(r.path);
+    return r.path;
   } catch (e) { toastErr(e); }
+}
+// a table's row deleted: its page goes to the trash, after asking
+async function deleteRow(path) {
+  const n = S.nodes.get(path), what = stem(base(path));
+  if (!n || !alterAt(path)) throw new Error('You can’t delete this page.');
+  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: trashText(path), ok: 'Move to trash', danger: true })) return false;
+  if (cur && cur.path === path) { clearTimeout(saveTimer); closeNote(); }
+  await api('POST', '/api/delete', { path });
+  toast(`Moved “${what}” to the trash`);
+  trashCount(); propsChanged();
+  try { await loadTree(); } catch {}
+  return true;
 }
 
 async function createFolder(dir) {
@@ -2681,6 +2694,8 @@ function baseData(path) {
     ...BASE_DATA,
     createNote: manageIn(parentOf(path)) ? (folder, props, tpl) => { if (!manageIn(folder)) throw new Error('You can’t add pages there.'); return createBaseNote(folder, props, tpl); } : null,
     templates: () => templatesIn(parentOf(path)),
+    deleteRow: S.canManage ? p => deleteRow(p) : null,
+    duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,
     newTemplate: manageIn(parentOf(path)) ? () => newTemplate(parentOf(path)) : null,
     rename: S.person ? null : S.canManage ? async (from, to) => { if (!(await move(from, to))) throw new Error('Couldn’t rename that note.'); } : null,
     saveBase: editAt(path) ? async text => {

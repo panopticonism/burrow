@@ -516,8 +516,37 @@ export function renderBase(host, o) {
         el.append(mi(auto, TYPE_IC[c.field.inferred] || TYPE_IC.text, set(null), !c.field.configured))
         for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], set(t), c.field.configured && c.field.type === t))
       }
+      // Delete column: out of every view of this table (Hide is this view only). The pages keep their
+      // values, which other tables and Obsidian may use, so Insert column can bring it back.
+      if (canSave() && colIds(v).length > 1) {
+        const d = mi('Delete column', IC.trash, () => { P.close(false); deleteColumn(c) })
+        d.classList.add('bv-danger'); el.append(h('hr'), d)
+      }
     }, { cls: 'bv-menu' })
     focusFirst(pop.el)
+  }
+
+  // ---- a row's menu (its ⋯, or a right-click on the row): open, duplicate, delete its page
+  function rowMenu(anchor, path, at) {
+    if (pop && pop.anchor === anchor && !at) return pop.close(false)
+    openPop(anchor, `[data-path="${CSS.escape(path)}"] .bv-row-more`, (el, P) => {
+      menuKeys(el, P)
+      if (data.open) el.append(mi('Open', TYPE_IC.file, () => { P.close(false); data.open(path) }))
+      if (data.duplicateRow) el.append(mi('Duplicate', IC.copy, () => { P.close(false); data.duplicateRow(path) }))
+      if (data.deleteRow) { el.append(h('hr')); const d = mi('Delete', IC.trash, () => { P.close(false); data.deleteRow(path).catch?.(toast) }); d.classList.add('bv-danger'); el.append(d) }
+    }, { cls: 'bv-menu' })
+    if (at) { pop.el.style.left = Math.round(Math.min(at.x, innerWidth - pop.el.offsetWidth - 8)) + 'px'; pop.el.style.top = Math.round(Math.min(at.y, innerHeight - pop.el.offsetHeight - 8)) + 'px' }
+    focusFirst(pop.el)
+  }
+
+  // ---- delete a column from every view of this base that shows it (one save; no page is touched)
+  function deleteColumn(c) {
+    const k = propKey(c.id), same = x => x === c.id || (k && propKey(x) === k)
+    const views = Array.isArray(parsed.config?.views) ? parsed.config.views : []
+    change(t => views.reduce((txt, vw, n) => {
+      const order = Array.isArray(vw?.order) ? vw.order.map(String) : null
+      return order && order.some(same) && order.some(x => !same(x)) ? editBase(txt, { type: 'order', view: n, order: order.filter(x => !same(x)) }) : txt
+    }, t))
   }
 
   // ---- columns: order, rename, add. The view's `order` holds the shown columns, in order.
@@ -979,7 +1008,14 @@ export function renderBase(host, o) {
   function value(v, id, row, ro = false) {
     const val = row.cells[id], f = formatValue(val), field = colOf(v, id)?.field, box = h('span', 'bv-val bv-k-' + f.kind)
     if (isTitle(id)) {
-      box.append(linkEl('bv-title', f.text || stemOf(row.path), row.path)); return box
+      box.append(linkEl('bv-title', f.text || stemOf(row.path), row.path))
+      if (v.type === 'table' && (data.deleteRow || data.duplicateRow) && !o.readOnly) {
+        const m = h('button', 'bv-row-more'); m.type = 'button'; m.innerHTML = IC.more; m.tabIndex = -1
+        m.title = 'Row options'; m.setAttribute('aria-label', 'Options for ' + (f.text || stemOf(row.path))); m.setAttribute('aria-haspopup', 'menu')
+        m.onclick = e => { e.stopPropagation(); rowMenu(m, row.path) }
+        box.append(m)
+      }
+      return box
     }
     if (f.kind === 'bool' || (field?.type === 'checkbox' && (f.kind === 'empty' || f.kind === 'text'))) {
       const k = keyOf(v, id), c = h('input', 'bv-check'); c.type = 'checkbox'
@@ -1312,6 +1348,7 @@ export function renderBase(host, o) {
       }
       for (const row of g.rows) {
         const tr = h('tr'); tr.dataset.path = row.path
+        if (data.deleteRow && !o.readOnly) tr.oncontextmenu = e => { if (e.target.closest('input, textarea, .bv-editing') || e.shiftKey) return; e.preventDefault(); rowMenu(tr.querySelector('.bv-row-more') || tr, row.path, { x: e.clientX, y: e.clientY }) }
         for (const c of cols) {
           const td = h('td'), k = keyOf(v, c.id)
           td.dataset.col = c.id

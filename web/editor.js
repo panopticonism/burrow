@@ -1239,6 +1239,10 @@ export class Editor {
     if (id && this.get(id)) this.focus(id, 'end')
   }
   selChanged() {
+    // typing in a field inside the page (a base's name or cell editor): the browser reports the selection
+    // around that field, not in it; touching the selection here would throw away its caret
+    { const ae = document.activeElement
+      if (ae && ae !== this.root && this.root.contains(ae) && ae.matches('input, textarea, select')) return }
     // a caret inside an embedded base outside its own inputs (a view tab or button took focus and the browser
     // moved the selection along): drop it, or phones bring up the keyboard for nothing
     { const a = sel().anchorNode, el = a && (a.nodeType === 1 ? a : a.parentElement)
