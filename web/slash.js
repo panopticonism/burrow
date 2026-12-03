@@ -45,6 +45,7 @@ const ITEMS = [
     ['caution', 'danger error stop callout alert admonition ! [!']].map(([k, alias]) =>
     [CALLOUTS[k].label, CALLOUTS[k].hint + ' callout', alias, { type: 'callout', kind: k }, null, k]),
   ['Page', 'A new page inside this one', 'page new subpage sub child note doc', { action: 'page' }, 'M11.5 3H6a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 6 17h8a1.5 1.5 0 0 0 1.5-1.5V7zM11.5 3v4h4M10 9.5v5M7.5 12h5'],
+  ['File', 'Upload a PDF, image or any file here', 'file upload pdf image photo attachment picture document attach', { action: 'file' }, 'M11.5 3H6a1.5 1.5 0 0 0-1.5 1.5v11A1.5 1.5 0 0 0 6 17h8a1.5 1.5 0 0 0 1.5-1.5V7zM11.5 3v4h4M10 14.5v-5M7.75 11.75L10 9.5l2.25 2.25'],
   ['Database', 'A table of pages, inside this page', 'database base table db inline collection rows', { action: 'database' }, '<rect x="3" y="3.5" width="14" height="13" rx="2"/>M3 8h14M3 12.3h14M8 8v8.5'],
   ['Link to page', 'Link to another note', 'link page note wiki reference [[ internal', { action: 'link' }, 'M8.6 11.4a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9M11.4 8.6a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9'],
 ].map(([name, hint, alias, props, icon, kind], i) => ({ i, name, hint, props, kind, terms: [name.toLowerCase(), ...alias.split(' ')],
@@ -164,6 +165,17 @@ export function attachSlashMenu(editor) {
     close()
     editor.deleteText(id, start, end)
     if (it.props.action === 'link') return editor.links?.openPicker?.()
+    if (it.props.action === 'file') {
+      // the system's file picker (on a phone: photos, camera or files); what's chosen is uploaded into
+      // the page's folder and embedded where the slash was, as a paste or a drop would be
+      if (!editor.canUpload) return
+      const at = editor.anchorAtSel(), inp = document.createElement('input')
+      inp.type = 'file'; inp.multiple = true; inp.hidden = true
+      inp.onchange = () => { const fl = [...(inp.files || [])]; inp.remove(); if (fl.length) editor.uploadFiles(fl, at) }
+      inp.addEventListener('cancel', () => inp.remove())
+      document.body.append(inp)
+      return inp.click()
+    }
     if (it.props.action === 'database') {
       const empty = !(editor.getBlock(id)?.text || '').trim()
       return editor.linkOpts?.newDatabase?.(t => { const p = { type: 'p', text: '![[' + t + ']]' }; return !!(empty ? editor.replaceBlock(id, p) : editor.insertAfter(id, p)) })
