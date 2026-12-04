@@ -471,20 +471,19 @@ input::placeholder { color: var(--faint); }
 .pc-empty { font-size: 13px; padding-top: 8px; border-top: 1px solid var(--border); text-wrap: pretty; }
 /* a visitor's sidebar on a person link */
 .side-head { margin: 4px 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: .01em; }
-.ro-ico { display: grid; place-items: center; color: var(--faint); margin-right: 4px; }
+.ro-ico { display: grid; place-items: center; flex: none; color: var(--faint); margin: 0 auto 0 6px; cursor: default; }
+.lock-ico + .ro-ico { margin-left: 5px; }
+.ro-ico:has(+ .sh-ico) { margin-right: 0; }
+.row:has(> .ro-ico) > .name { flex: 0 1 auto; }
 /* a password-locked folder: a lock after its name (green while it's open for you) */
 .lock-ico { display: grid; place-items: center; flex: none; color: var(--muted); margin: 0 auto 0 6px; cursor: default; }
-.lock-ico:has(+ .sh-ico) { margin-right: 0; }
+.lock-ico:has(+ .sh-ico, + .ro-ico) { margin-right: 0; }
 .lock-ico + .sh-ico { margin-left: 5px; }
 .row:has(> .lock-ico) > .name { flex: 0 1 auto; }
 .lock-ico.open { color: var(--accent); }
 .lock-ico svg { width: 12px; height: 12px; }
 .ro-ico svg { width: 12px; height: 12px; }
 /* level with the locks of rows that have a ⋯ button */
-.ro-ico:last-child { margin-right: 32px; }
-@media (hover: none) and (pointer: coarse) { .ro-ico:last-child { margin-right: 42px; } }
-.row:hover .ro-ico:not(:last-child) { display: none; }
-@media (hover: none) { .row:hover .ro-ico:not(:last-child) { display: grid; } }
 .side-head + .tree { min-height: calc(100% - 28px); }
 /* the owner's tree: shared rows carry a marker right after their name (who, in its tooltip); it stays on hover */
 .sh-ico { display: grid; place-items: center; flex: none; color: var(--accent); margin: 0 auto 0 6px; cursor: default; }

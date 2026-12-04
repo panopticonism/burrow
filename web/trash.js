@@ -403,7 +403,7 @@ async function preview(it, inner) {
     el('div.tr-pacts', {}, restoreBtn, more))
   const body = el('div.tr-pbody', {}, el('p.tr-note', { text: 'Loading…' }))
   const plainFile = !it.is_dir && !isNote(it.name)
-  const ro = !plainFile && el('p.tr-ro', {}, el('span', { html: I.lock }), it.is_dir && !inner ? 'This folder is in the trash. Restore it to work with what’s inside.' : 'In the trash: read-only. Restore it to edit.')
+  const ro = !plainFile && el('p.tr-ro', {}, el('span', { html: I.noEdit }), it.is_dir && !inner ? 'This folder is in the trash. Restore it to work with what’s inside.' : 'In the trash: read-only. Restore it to edit.')
   x.ctx.crumbs(crumbs)
   showView(head, ro, body)
   x.prev = { it, inner }

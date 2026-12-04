@@ -51,6 +51,8 @@ const I = {
   menu: svg('<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>'),
   search: svg('<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25L13.5 13.5"/>'),
   lock: svg('<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.25"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
+  // view only: a pencil, crossed out (the padlock is for password-locked folders)
+  noEdit: svg('<g transform="scale(.6667)" stroke-width="1.95"><path d="m10 10-6.157 6.162a2 2 0 0 0-.5.833l-1.322 4.36a.5.5 0 0 0 .622.624l4.358-1.323a2 2 0 0 0 .83-.5L14 13.982"/><path d="m12.829 7.172 4.359-4.346a1 1 0 1 1 3.986 3.986l-4.353 4.353"/><path d="m15 5 4 4"/><path d="m2 2 20 20"/></g>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   clock: svg('<circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/>'),
   back: svg('<path d="M10 4L6 8l4 4"/>'),
@@ -858,7 +860,7 @@ function renderTree() {
     el('span.name', { text: label(n.path, n.dir) }),
     n.lock && el('span.lock-ico' + (n.lock === 'open' ? '.open' : ''), { title: n.lock === 'open' ? 'Locked with a password · open for now' : 'Locked with a password', 'aria-label': n.lock === 'open' ? 'Locked, open for now' : 'Locked', html: I.lock }),
     // mixed access: the read items say so
-    ((S.person && S.canEdit) || inRel(n.path) != null) && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.lock }),
+    ((S.person && S.canEdit) || inRel(n.path) != null) && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.noEdit }),
     account() && S.shared && S.shared.get(n.path) && el('span.sh-ico', { title: sharedText(S.shared.get(n.path)), 'aria-label': sharedText(S.shared.get(n.path)), html: S.shared.get(n.path).people.length ? I.people : I.link }),
     (alterAt(n.path) || (n.dir && manageIn(n.path)) || canShareAt(n.path) || (n.dir && canZip()) || isFile(n)) && el('button.more'
 , { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
