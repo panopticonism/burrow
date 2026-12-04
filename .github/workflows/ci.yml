@@ -32,10 +32,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      # both platforms, cross-compiled natively (no emulation): checks the arm64 build on every push
       - name: Build the image
         uses: docker/build-push-action@v6
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Load the x86_64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: burrow:ci
+          cache-from: type=gha
+      - name: Start it and check it's healthy
+        run: |
+          docker run -d --name burrow-ci burrow:ci
+          for i in $(seq 1 20); do docker exec burrow-ci /burrow healthcheck && exit 0; sleep 1; done
+          docker logs burrow-ci; exit 1
