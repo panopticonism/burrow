@@ -636,6 +636,7 @@ pub struct TreeQuery {
 
 pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
+    let scope_marks = scope.clone();
     let all = q.all.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
     let nodes = blocking(move || {
         if scope.is_virtual() {
@@ -671,7 +672,33 @@ pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiR
         Ok(nodes)
     })
     .await?;
-    Ok(Json(json!(nodes)))
+    let mut v = json!(nodes);
+    mark_locks(&scope_marks, &mut v);
+    Ok(Json(v))
+}
+
+/// Password-locked folders in a tree: `lock: "locked"` (shown, its contents left out) or `"open"`.
+fn mark_locks(scope: &Scope, v: &mut Value) {
+    if scope.locked.is_empty() && scope.open.is_empty() {
+        return;
+    }
+    let Some(nodes) = v.as_array_mut() else { return };
+    for n in nodes {
+        if n["dir"] != json!(true) {
+            continue;
+        }
+        let state = n["path"].as_str().and_then(|p| scope.to_real_unlocked(p).ok()).and_then(|r| scope.lock_state(&r));
+        if let Some(s) = state {
+            n["lock"] = json!(s);
+            if s == "locked" {
+                n["children"] = json!([]);
+                continue;
+            }
+        }
+        if let Some(c) = n.get_mut("children") {
+            mark_locks(scope, c);
+        }
+    }
 }
 
 /// Tree node of root `i` under its label (a legacy file link: under its name).
@@ -948,6 +975,7 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
     fs::rename(&af, &at)?;
     update_shares(st, |v| shares::rewrite_moved(v, from, to))?;
     update_grants(st, |v| shares::rewrite_moved_grants(v, from, to))?;
+    crate::locks::after_move(st, from, to);
     let spaces: Vec<String> = st.users.lock().unwrap().users.iter().map(|u| crate::users::space_of(&u.id)).collect();
     let updated = crate::links::after_move(&st.root, from, to, &spaces);
     history::moved(&st.root, from, to);
@@ -983,6 +1011,7 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
             std::fs::remove_dir(&abs)?;
             update_shares(&st, |v| shares::drop_under(v, &real))?;
             update_grants(&st, |v| shares::drop_under_grants(v, &real))?;
+            crate::locks::after_delete(&st, &real);
             return Ok(());
         }
         delete_real(&st, &real, &by).map(drop)
@@ -1004,6 +1033,7 @@ pub(crate) fn delete_real(st: &AppState, real: &str, by: &str) -> ApiResult<std:
     let dest = crate::trash::move_in(&trash, real, &abs, by)?;
     history::trashed(&st.root, real, &dest);
     update_shares(st, |v| shares::drop_under(v, real))?;
+    crate::locks::after_delete(st, real);
     update_grants(st, |v| shares::drop_under_grants(v, real))?;
     Ok(dest)
 }

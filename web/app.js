@@ -847,7 +847,8 @@ function renderTree() {
   // fav: rows in the Favorites section (copies of tree rows, folded and unfolded on their own)
   const walk = (ns, depth, fav = false) => ns.forEach(n => {
     const lead = leadOf(n), kids = lead ? n.children.filter(c => c !== lead) : n.children, fold = n.dir && (!lead || kids.length > 0);
-    const isOpen = fold && open.has(openKey(n.path, fav));
+    // a locked folder always shows folded: its contents aren't there until it's unlocked
+    const isOpen = fold && n.lock !== 'locked' && open.has(openKey(n.path, fav));
     const row = el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (lead ? '.lead' : '') + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), {
       'data-path': n.path, 'data-lead': lead ? lead.path : null, draggable: !fav && alterAt(n.path) ? 'true' : null, role: 'treeitem', tabindex: '0',
       'aria-expanded': fold ? String(isOpen) : null, title: lead ? lead.path : n.path,
@@ -855,6 +856,7 @@ function renderTree() {
     el('span.twisty', { html: fold ? I.chev : '' }),
     el('span.ico', { html: nodeIcon(lead || n) }),
     el('span.name', { text: label(n.path, n.dir) }),
+    n.lock && el('span.lock-ico' + (n.lock === 'open' ? '.open' : ''), { title: n.lock === 'open' ? 'Locked with a password · open for now' : 'Locked with a password', 'aria-label': n.lock === 'open' ? 'Locked, open for now' : 'Locked', html: I.lock }),
     // mixed access: the read items say so
     ((S.person && S.canEdit) || inRel(n.path) != null) && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.lock }),
     account() && S.shared && S.shared.get(n.path) && el('span.sh-ico', { title: sharedText(S.shared.get(n.path)), 'aria-label': sharedText(S.shared.get(n.path)), html: S.shared.get(n.path).people.length ? I.people : I.link }),
@@ -945,6 +947,7 @@ function bindTree() {
       getSelection()?.removeAllRanges();
       return renameInline(n);
     }
+    if (n.lock === 'locked') return askUnlock(n.path).then(ok => ok && toggleDir(openKey(n.path, row.classList.contains('in-fav')), true));
     const lead = leadOf(n);
     if (lead && !(e.target.closest('.twisty') && row.hasAttribute('aria-expanded'))) return openPath(lead.path);
     if (lead) return toggleDir(key);
@@ -1264,6 +1267,66 @@ async function del(n) {
   else if (!cur) showEmpty(); else await refsChanged();
 }
 
+// ---------- password-locked folders (locks.rs): the tree marks them `lock: "locked" | "open"` ----------
+const lockedAt = e => (e && e.status === 423 && /^locked:/.test(e.message) ? e.message.slice(7) : null);
+const lockOf = p => { for (let q = p; q; q = parentOf(q)) { const n = S.nodes?.get(q); if (n && n.lock) return n; } return null; };
+const underLock = p => !!lockOf(p);
+function pwDialog(title, intro, fields, ok, run) {
+  return new Promise(res => {
+    const ins = fields.map(f => el('input', { type: 'password', placeholder: f, 'aria-label': f, autocomplete: 'off', required: true }));
+    const err = el('p.err', { hidden: true, role: 'alert' });
+    const btn = el('button.btn.primary', { type: 'submit', text: ok });
+    let done = false;
+    const d = modal(title, el('form.stack', { onsubmit: async e => {
+      e.preventDefault(); err.hidden = true; btn.disabled = true;
+      try { await run(...ins.map(i => i.value)); done = true; d.close(); }
+      catch (x) { err.textContent = x.status === 403 ? 'That’s not the password.' : x.message; err.hidden = false; ins[0].select(); }
+      finally { btn.disabled = false; }
+    } }, intro && el('p.confirm-text', { text: intro }), ...ins, err,
+      el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), btn)));
+    d.classList.add('dlg-confirm');
+    d.addEventListener('close', () => res(done));
+    setTimeout(() => ins[0].focus());
+  });
+}
+// a locked folder's password, then the tree again (its contents come with it)
+async function askUnlock(path) {
+  if (path == null) return false;
+  const ok = await pwDialog(`“${base(path) || 'Folder'}” is locked`, 'Enter its password to open it. It locks again after 15 minutes without use.', ['Password'], 'Unlock',
+    pw => api('POST', '/api/unlock', { path, password: pw }));
+  if (ok) { try { await loadTree(); } catch {} }
+  return ok;
+}
+function lockItems(n) {
+  const out = [];
+  const own = account() && manageIn(n.path) && (!S.user || inside(n.path, S.home));
+  if (n.lock === 'locked') out.push(['Unlock…', () => askUnlock(n.path)]);
+  if (n.lock === 'open') out.push(['Lock now', async () => { await api('POST', '/api/relock', { path: n.path }).catch(toastErr); offDropUnder(n.path); if (cur && inside(cur.path, n.path)) closeNote(); loadTree().catch(() => {}); }]);
+  if (!own) return out;
+  if (!n.lock) out.push(['Lock with password…', () => pwDialog(`Lock “${base(n.path)}”`, 'Anyone opening this folder in Burrow, you included, will need this password. The files themselves stay as they are.', ['New password', 'Repeat it'], 'Lock',
+    async (a, b) => { if (a !== b) throw new Error('The two passwords don’t match.'); await api('POST', '/api/lock', { path: n.path, password: a }); }).then(ok => { if (ok) { offDropUnder(n.path); if (cur && inside(cur.path, n.path)) closeNote(); toast(`“${base(n.path)}” is locked`); loadTree().catch(() => {}); } })]);
+  if (n.lock === 'open') {
+    out.push(['Change password…', () => pwDialog(`New password for “${base(n.path)}”`, null, ['Current password', 'New password', 'Repeat it'], 'Change',
+      async (o, a, b) => { if (a !== b) throw new Error('The two new passwords don’t match.'); await api('POST', '/api/lock', { path: n.path, old: o, password: a }); }).then(ok => { if (ok) { toast('Password changed'); loadTree().catch(() => {}); } })]);
+    out.push(['Remove password…', () => pwDialog(`Remove the password from “${base(n.path)}”`, 'Anyone who can open the folder will see it without one.', ['Current password'], 'Remove',
+      o => api('POST', '/api/lock', { path: n.path, old: o })).then(ok => { if (ok) { toast('Password removed'); loadTree().catch(() => {}); } })]);
+  }
+  return out.length ? [null, ...out] : out;
+}
+// A page inside an open locked folder that's on screen (tab visible) counts as use: the folder stays
+// open. Every 10 minutes the server hears so (inside its 15, so they never race); the 15 minutes start
+// once you leave or hide the page.
+setInterval(() => {
+  if (!S.started || !cur || offline || document.visibilityState !== 'visible') return;
+  const L = lockOf(cur.path);
+  if (L && L.lock === 'open') api('POST', '/api/lock/touch', { path: cur.path }).catch(() => {});
+}, 10 * 60 * 1000);
+
+// this device's offline copies of what's inside a folder that (re)locks
+function offDropUnder(dir) {
+  try { for (const k of Object.keys(localStorage)) { const pre = lsKey('off:n:'); if (k.startsWith(pre) && inside(k.slice(pre.length), dir)) localStorage.removeItem(k); } } catch {}
+}
+
 function closeNote() {
   clearTimeout(saveTimer);
   cur = null; openSeq++;
@@ -1566,6 +1629,7 @@ function itemMenu(n, anchor, at) {
   if (alterAt(n.path)) items.push(['Rename', () => renameInline(n)]);
   if (!n.dir && canDup(n.path)) items.push(['Duplicate', () => duplicateNote(n.path)]);
   const fav = favItem(n.path); if (fav) items.push(fav);
+  if (n.dir) items.push(...lockItems(n));
   if (canShareAt(n.path)) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
   if (alterAt(n.path)) items.push(null, ['Move to trash', () => del(n), 'danger']);
   openMenu(items, anchor, at);
@@ -2181,6 +2245,7 @@ async function openNote(path, opt = {}) {
     else {
       if (e.status === 404 || e.status === 400) { toast('That page doesn’t exist anymore.', 'err'); cur ? setHash(cur.path, true) : closeNote(); }
       else if (e.status === 0 && offOn()) { toast('This page isn’t on this device yet. Open it once while online.', 'err'); if (cur) setHash(cur.path, true); }
+      else if (e.status === 423) { if (cur) setHash(cur.path, true); if (await askUnlock(lockedAt(e))) openNote(path, opt); }
       else toastErr(e);
       return;
     }
@@ -2283,6 +2348,11 @@ async function doSave() {
     if (e.status === 409) { c.conflict = true; setStatus('Not saved', 'err'); banner(e.message === 'deleted' ? 'deleted' : 'conflict'); }
     else if (e.status === 401) setStatus('Not saved', 'err');
     else if (e.status === 403) { setStatus('Read only', 'err'); toastErr(e, 'You don’t have permission to edit this page.'); }
+    else if (e.status === 423) {
+      // its folder locked itself again (15 minutes idle) or was locked elsewhere: the password, then the save
+      setStatus('Locked · not saved', 'err');
+      if (!S.unlocking) { S.unlocking = true; const ok = await askUnlock(lockedAt(e)); S.unlocking = false; if (ok && c === cur) { clearTimeout(saveTimer); saveTimer = setTimeout(save, 0); } }
+    }
     else if (e.status === 0 && offOn()) {
       // offline: kept on this device (surviving a closed app) and sent when the server is back
       offQueue(c.path, content, c.version);
@@ -2482,6 +2552,9 @@ async function openFile(path, opt = {}) {
   if (seq !== openSeq) return;
   if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
   const n = S.nodes.get(path), ref = refByPath(path);
+  // inside a locked folder (not in the tree until it's open): ask for its password
+  const L = (!n || n.dir) && !ref ? lockOf(path) : null;
+  if (L && L.lock === 'locked') { if (cur) setHash(cur.path, true); if (await askUnlock(L.path)) openFile(path, opt); return; }
   if ((!n || n.dir) && !ref) {
     toast('That file doesn’t exist anymore.', 'err');
     cur ? setHash(cur.path, true) : closeNote();
@@ -3211,7 +3284,7 @@ function offSet(k, v) {
 }
 const offDrop = k => { try { localStorage.removeItem(lsKey('off:' + k)); } catch {} };
 function offNote(path, content, version) {
-  if (!offOn()) return;
+  if (!offOn() || underLock(path)) return;
   const idx = offGet('idx', []).filter(p => p !== path);
   idx.unshift(path);
   for (const p of idx.splice(OFF_N)) if (!offGet('q', {})[p]) offDrop('n:' + p);

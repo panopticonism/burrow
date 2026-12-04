@@ -1043,7 +1043,7 @@ pub fn root_files(root: &Path, scope: &Scope, i: usize, under: Option<&str>) -> 
     }
     Ok(real
         .into_iter()
-        .filter(|(p, _)| scope.root_idx(p) == Some(i))
+        .filter(|(p, _)| scope.root_idx(p) == Some(i) && !scope.hidden(p))
         .filter_map(|(p, a)| scope.to_client(&p).map(|c| (c, a)))
         .collect())
 }

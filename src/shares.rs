@@ -428,6 +428,10 @@ pub struct Scope {
     pub user: Option<String>,
     /// A link's sharer (None for the owner's links and for accounts).
     pub link_by: Option<String>,
+    /// Password-locked folders (real paths) this request hasn't unlocked: nothing inside is served.
+    pub locked: Vec<String>,
+    /// Locked folders this browser has open, each with when it locks again (bumped on use).
+    pub open: Vec<crate::locks::Open>,
 }
 
 /// Roots of `sources`' items in order, labels deduplicated after `taken`;
@@ -470,7 +474,7 @@ impl Scope {
             r.incoming = true;
             r
         }));
-        Self { roots, person: None, label: String::new(), token: None, user: None, link_by: None }
+        Self { roots, person: None, label: String::new(), token: None, user: None, link_by: None, locked: Vec::new(), open: Vec::new() }
     }
 
     pub fn for_share(s: &Share) -> Self {
@@ -481,7 +485,7 @@ impl Scope {
         } else {
             vec![root(&s.path, s.is_dir, s.perm, String::new())]
         };
-        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None, link_by: s.by.clone() }
+        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None, link_by: s.by.clone(), locked: Vec::new(), open: Vec::new() }
     }
 
     /// A signed-in user: "My notes" (their space, edit and manage) first, then
@@ -501,7 +505,7 @@ impl Scope {
         // Nothing of the user's own space comes back as someone else's item.
         let theirs: Vec<Source> = sources.iter().filter(|s| s.by != Some(id)).map(|s| Source { by: s.by, from: s.from, items: s.items }).collect();
         roots.extend(source_roots(&[(space, crate::users::MY_NOTES)], &theirs));
-        Self { roots, person: Some(name.to_string()), label: name.to_string(), token: None, user: Some(id.to_string()), link_by: None }
+        Self { roots, person: Some(name.to_string()), label: name.to_string(), token: None, user: Some(id.to_string()), link_by: None, locked: Vec::new(), open: Vec::new() }
     }
 
     /// The owner: neither a share nor a user.
@@ -567,7 +571,44 @@ impl Scope {
     }
 
     /// Client path → real path.
+    /// Client path → real path, refusing what's inside a locked folder (423 `locked:<its client path>`).
+    /// Using something inside an open one keeps it open another 15 minutes.
     pub fn to_real(&self, client: &str) -> ApiResult<String> {
+        let real = self.to_real_unlocked(client)?;
+        self.lock_check(&real)?;
+        Ok(real)
+    }
+
+    pub fn lock_check(&self, real: &str) -> ApiResult<()> {
+        if let Some(l) = self.locked.iter().find(|l| crate::notes::is_at_or_under(real, l)) {
+            return Err(ApiError::new(axum::http::StatusCode::LOCKED, format!("locked:{}", self.to_client(l).unwrap_or_default())));
+        }
+        for (p, t) in &self.open {
+            if crate::notes::is_at_or_under(real, p) {
+                t.store(crate::locks::now_ms() + crate::locks::IDLE_MS, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Inside a folder still locked to this request: left out of listings.
+    pub fn hidden(&self, real: &str) -> bool {
+        self.locked.iter().any(|l| crate::notes::is_at_or_under(real, l))
+    }
+
+    /// A password-locked folder's state for this request: "locked" or "open" (None: not locked).
+    pub fn lock_state(&self, real: &str) -> Option<&'static str> {
+        if self.locked.iter().any(|l| l == real) {
+            Some("locked")
+        } else if self.open.iter().any(|(p, _)| p == real) {
+            Some("open")
+        } else {
+            None
+        }
+    }
+
+    /// Client path → real path without the lock check (for locking and unlocking themselves).
+    pub fn to_real_unlocked(&self, client: &str) -> ApiResult<String> {
         let shared = self.shared_rest(client);
         let c = clean(shared.unwrap_or(client))?;
         let (root, rest, virt) = match self.legacy() {

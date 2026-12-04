@@ -168,6 +168,7 @@ pub fn collect(root: &Path, scope: &Scope, under: Option<&str>) -> ApiResult<Vec
     if scope.legacy().is_some() && !scope.roots[i].incoming {
         let mut files = Vec::new();
         notes::md_files(&abs, &prefix, &mut files);
+        files.retain(|(c, _)| scope.to_real_unlocked(c).map_or(true, |r| !scope.hidden(&r)));
         return Ok(rows(files));
     }
     Ok(rows(crate::search::root_files(root, scope, i, Some(&real))?))

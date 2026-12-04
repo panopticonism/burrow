@@ -27,6 +27,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Version history:** every page keeps earlier versions; compare any of them with the current text and restore it (see **Version history**).
 - **Trash:** deleted pages, folders and files go to the Trash. Preview, restore (with their history) or delete them for good.
 - **Sidebar:** folder tree with drag & drop, rename, new page/folder and upload. What you share is marked, with who has access in its tooltip.
+- **Locked folders:** put a password on a folder from its ⋯ menu. Until it's unlocked in this browser, the folder shows without its pages, and nothing inside is served, searched or listed in tables, for anyone, you included (people you share it with need the password too). It locks again after 15 minutes without use, or with **Lock now**. Files on disk stay plain markdown, so Obsidian and Syncthing are unaffected.
 - **Favorites:** pin pages, folders and databases to the top of the sidebar (**Add to Favorites** in their ⋯ menus). Each account has its own, kept on the server. **Duplicate** copies a page beside it.
 - **Saving:** autosave. If someone else changed the page since you opened it, you're asked instead of silently overwriting their work.
 - **Print and export:** print a page, or export it as Markdown, a self-contained HTML file or a PDF; download a folder as a .zip.

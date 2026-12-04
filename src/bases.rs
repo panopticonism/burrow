@@ -2515,6 +2515,9 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
             links::vault_files(&st.root)?
         }
     };
+    // a shared page's tables never list what's in a password-locked folder
+    let locks = st.locks.all(st);
+    list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
     let notes: Vec<Note> = crate::props::rows(list).into_iter().map(to_note).collect();
     let fallback;
     let this = match notes.iter().find(|n| n.path == this_real) {

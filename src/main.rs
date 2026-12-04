@@ -10,6 +10,7 @@ mod favorites;
 mod files;
 mod history;
 mod links;
+mod locks;
 mod migrate;
 mod notes;
 mod props;
@@ -78,6 +79,8 @@ pub struct AppState {
     pub trash_days: u64,
     /// Parsed notes for `/api/search`.
     pub search_cache: search::Cache,
+    /// Password-locked folders and what each browser has unlocked.
+    pub locks: locks::Locks,
 }
 
 fn max_upload_from_env() -> u64 {
@@ -181,6 +184,8 @@ fn build_state() -> AppState {
         history_days: history_days_from_env(),
         trash_days: trash_days_from_env(),
         search_cache: search::Cache::default(),
+        // five wrong folder passwords a minute per client and folder
+        locks: locks::Locks::new(users::Limiter::new(5, 60)),
     }
 }
 
@@ -212,6 +217,7 @@ pub fn test_state(root: &Path) -> AppState {
         history_days: 365,
         trash_days: 0,
         search_cache: search::Cache::default(),
+        locks: locks::Locks::new(users::Limiter::new(1000, 60)),
     }
 }
 
@@ -259,6 +265,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/people/recent", get(api::recent))
         .route("/api/settings", get(users_api::get_settings).post(users_api::set_settings))
         .route("/api/favorites", get(favorites::get_favorites).put(favorites::put_favorites))
+        .route("/api/lock", post(locks::set_lock))
+        .route("/api/unlock", post(locks::unlock))
+        .route("/api/relock", post(locks::relock))
+        .route("/api/lock/touch", post(locks::touch))
         .route("/api/shares", get(api::list_shares).post(api::create_share))
         .route("/api/shares/delete", post(api::delete_share))
         .route("/api/shares/items", post(api::share_items))

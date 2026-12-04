@@ -364,6 +364,12 @@ pub fn zip_entries(st: &AppState, scope: &Scope, client: &str) -> ApiResult<(Vec
         entries.push(Entry { name: format!("{name}/"), abs: abs.to_path_buf(), dir: true, size: 0, mtime });
         let start = entries.len();
         collect(abs, name, entries)?;
+        // nothing from inside a folder still locked to this request
+        let locked: Vec<PathBuf> = scope.locked.iter().filter_map(|l| resolve(&st.root, l).ok()).collect();
+        if !locked.is_empty() {
+            let tail = entries.split_off(start);
+            entries.extend(tail.into_iter().filter(|e| !locked.iter().any(|l| e.abs.starts_with(l))));
+        }
         // Skip what belongs to a deeper item.
         if let Some(i) = scope.root_idx(real) {
             let nested: Vec<PathBuf> = scope.nested_in(i).into_iter().filter(|n| is_at_or_under(n, real)).filter_map(|n| resolve(&st.root, n).ok()).collect();

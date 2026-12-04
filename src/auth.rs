@@ -240,7 +240,14 @@ impl AppState {
     }
 
     /// Resolve the access scope of a request: share header first, else owner cookie.
+    /// The caller's scope, with the password-locked folders it hasn't unlocked (see locks.rs).
     pub fn scope(&self, h: &HeaderMap) -> ApiResult<Scope> {
+        let mut s = self.scope_unlocked(h)?;
+        (s.locked, s.open) = self.locks.split(self, h);
+        Ok(s)
+    }
+
+    fn scope_unlocked(&self, h: &HeaderMap) -> ApiResult<Scope> {
         if let Some(share) = self.header_share(h) {
             let share = share?;
             if !self.share_unlocked(h, &share) {
@@ -269,7 +276,9 @@ impl AppState {
         if !self.share_unlocked(h, &share) {
             return Err(ApiError::unauthorized("password"));
         }
-        Ok(Scope::for_share(&share))
+        let mut s = Scope::for_share(&share);
+        (s.locked, s.open) = self.locks.split(self, h);
+        Ok(s)
     }
 }
 

@@ -36,6 +36,8 @@ struct R {
     body: String,
     /// `burrow_session` value set by the response, if any.
     cookie: Option<String>,
+    /// The response's header block.
+    head: String,
 }
 
 type H = Vec<(String, String)>;
@@ -86,7 +88,7 @@ impl T {
             .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
             .filter_map(|(_, v)| v.trim().strip_prefix(&format!("{SESSION_COOKIE}=")).map(|r| r.split(';').next().unwrap_or("").to_string()))
             .find(|c| !c.is_empty());
-        R { s: status, v: serde_json::from_str(b).unwrap_or(Value::Null), body: b.to_string(), cookie }
+        R { s: status, v: serde_json::from_str(b).unwrap_or(Value::Null), body: b.to_string(), cookie, head: hd.to_string() }
     }
 
     async fn get(&self, path: &str, h: &H) -> R {
@@ -1006,4 +1008,71 @@ async fn empty_folders_skip_the_trash() {
     assert_eq!(t.post("/api/delete", &t.own(), json!({ "path": "Recipes" })).await.s, 200);
     assert!(!t.dir.join("Recipes").exists());
     assert!(trash() > before);
+}
+
+/// The value a response sets for cookie `name`.
+fn set_cookie(r: &R, name: &str) -> Option<String> {
+    r.head.lines().filter_map(|l| l.split_once(':')).filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).find_map(|(_, v)| v.trim().strip_prefix(&format!("{name}=")).map(|r| r.split(';').next().unwrap_or("").to_string()))
+}
+
+#[tokio::test]
+async fn locked_folders() {
+    let t = setup("locks").await;
+    let own = t.own();
+    let with = |h: &H, unlock: &str| -> H {
+        let mut h = h.clone();
+        match h.iter_mut().find(|(k, _)| k == "Cookie") {
+            Some((_, v)) => v.push_str(&format!("; burrow_unlock={unlock}")),
+            None => h.push(("Cookie".into(), format!("burrow_unlock={unlock}"))),
+        }
+        h
+    };
+    // set a password; too short is refused
+    assert_eq!(t.post("/api/lock", &own, json!({ "path": "Recipes", "password": "ab" })).await.s, 400);
+    assert_eq!(t.post("/api/lock", &own, json!({ "path": "Recipes", "password": "pancake" })).await.s, 200);
+    // the owner too: the folder shows, its contents don't, and nothing inside is served
+    let tree = t.get("/api/tree?all=1", &own).await.v;
+    let rec = tree.as_array().unwrap().iter().find(|n| n["path"] == "Recipes").unwrap().clone();
+    assert_eq!((&rec["lock"], &rec["children"]), (&json!("locked"), &json!([])));
+    let r = t.note("Recipes/Pancakes.md", &own).await;
+    assert_eq!((r.s, r.v["error"].as_str()), (423, Some("locked:Recipes")));
+    assert_eq!(t.get("/api/file?path=Recipes%2Fimg%2Fpic.png", &own).await.s, 423);
+    assert_eq!(t.put_note("Recipes/New.md", &own, "x").await, 423);
+    let found = t.get("/api/search?q=shared", &own).await.v;
+    assert!(!found.to_string().contains("Pancakes"), "search leaves locked notes out");
+    assert!(!t.get("/api/props", &own).await.body.contains("Pancakes"));
+    // a link to it: locked for its visitors as well
+    let tok = maja_share(&t).await;
+    assert_eq!(t.get(&format!("/api/note?path={}", enc("Recipes/Pancakes.md")), &sh(&tok)).await.s, 423);
+    // wrong password, then the right one: open for this browser only
+    assert_eq!(t.post("/api/unlock", &own, json!({ "path": "Recipes", "password": "nope" })).await.s, 403);
+    let r = t.post("/api/unlock", &own, json!({ "path": "Recipes", "password": "pancake" })).await;
+    assert_eq!(r.s, 200);
+    let id = set_cookie(&r, "burrow_unlock").expect("unlock cookie");
+    let open = with(&own, &id);
+    assert_eq!(t.note("Recipes/Pancakes.md", &open).await.s, 200);
+    let tree = t.get("/api/tree?all=1", &open).await.v;
+    let rec = tree.as_array().unwrap().iter().find(|n| n["path"] == "Recipes").unwrap().clone();
+    assert_eq!(rec["lock"], "open");
+    assert!(!rec["children"].as_array().unwrap().is_empty());
+    assert_eq!(t.note("Recipes/Pancakes.md", &own).await.s, 423, "another browser is still locked out");
+    assert_eq!(t.get(&format!("/api/note?path={}", enc("Recipes/Pancakes.md")), &sh(&tok)).await.s, 423);
+    // only the folder's owner sets or removes its password
+    let (_, maja) = maja(&t).await;
+    assert_eq!(t.post("/api/lock", &ck(&maja), json!({ "path": "Recipes", "old": "pancake" })).await.s, 403);
+    // a page on screen keeps it open; once locked, touching says so
+    assert_eq!(t.post("/api/lock/touch", &open, json!({ "path": "Recipes/Pancakes.md" })).await.s, 200);
+    assert_eq!(t.post("/api/lock/touch", &own, json!({ "path": "Recipes/Pancakes.md" })).await.s, 423);
+    // Lock now
+    assert_eq!(t.post("/api/relock", &open, json!({ "path": "Recipes" })).await.s, 200);
+    assert_eq!(t.note("Recipes/Pancakes.md", &open).await.s, 423);
+    // the lock follows the folder when it moves (moving needs it open)
+    assert_eq!(t.post("/api/move", &own, json!({ "from": "Recipes", "to": "Cooking" })).await.s, 423);
+    t.post("/api/unlock", &open, json!({ "path": "Recipes", "password": "pancake" })).await;
+    assert_eq!(t.post("/api/move", &open, json!({ "from": "Recipes", "to": "Cooking" })).await.s, 200);
+    assert_eq!(t.note("Cooking/Pancakes.md", &own).await.s, 423);
+    // removing it takes the current password
+    assert_eq!(t.post("/api/lock", &own, json!({ "path": "Cooking", "old": "wrong" })).await.s, 403);
+    assert_eq!(t.post("/api/lock", &own, json!({ "path": "Cooking", "old": "pancake" })).await.s, 200);
+    assert_eq!(t.note("Cooking/Pancakes.md", &own).await.s, 200);
 }
