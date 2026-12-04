@@ -1,7 +1,7 @@
 # --- build: static musl binary ---
 # The compiler always runs natively ($BUILDPLATFORM) and cross-compiles for the image's platform, so a
 # multi-arch release build never runs under emulation. Burrow's dependencies are pure Rust, and the
-# musl targets link with Rust's bundled linker, so no C cross-toolchain is needed.
+# other architecture's musl target links with Rust's bundled linker, so no C cross-toolchain is needed.
 FROM --platform=$BUILDPLATFORM rust:1-alpine AS build
 ARG TARGETARCH
 RUN apk add --no-cache musl-dev gzip
@@ -10,9 +10,10 @@ RUN case "${TARGETARCH:-$(uname -m)}" in \
       arm64|aarch64) t=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
     esac \
- && echo "$t" > /target && rustup target add "$t"
-ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+ && echo "$t" > /target && rustup target add "$t" \
+ && if [ "$t" != "$(rustc -vV | sed -n 's/^host: //p')" ]; then \
+      printf '[target.%s]\nlinker = "rust-lld"\n' "$t" >> "$CARGO_HOME/config.toml"; \
+    fi
 WORKDIR /src
 
 # Cache dependencies separately from the app code.
