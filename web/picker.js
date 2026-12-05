@@ -174,3 +174,59 @@ export function openPicker(anchor, cfg, onClose) {
   if (!coarse()) P.focus.focus({ preventScroll: true })
   return P
 }
+
+/**
+ * A small menu over `anchor` (a property's type): {label, note, items: [{label, icon (svg), checked, on}]}.
+ * A bottom sheet on phones. Arrow keys move, Enter picks, Escape closes.
+ */
+export function openMenu(anchor, { label, note, items }) {
+  open?.close(true)
+  const el = h('div', 'bv-pop bv-menu')
+  el.setAttribute('role', 'menu'); el.setAttribute('aria-label', label || 'Menu')
+  const P = { el, closed: false }
+  const place = () => {
+    if (asSheet(el)) return
+    const r = anchor.getBoundingClientRect(), vw = innerWidth, vh = innerHeight
+    const w = el.offsetWidth, ht = el.offsetHeight
+    let top = r.bottom + 4, left = r.left
+    if (top + ht > vh - 8) top = Math.max(8, r.top - 4 - ht)
+    left = Math.max(8, Math.min(left, vw - w - 8))
+    el.style.top = Math.round(top) + 'px'; el.style.left = Math.round(left) + 'px'
+  }
+  const outside = e => { if (!el.contains(e.target)) { if (anchor.contains(e.target)) e.preventDefault(); P.close() } }
+  P.close = (refocus = false) => {
+    if (P.closed) return
+    P.closed = true
+    if (open === P) open = null
+    document.removeEventListener('pointerdown', outside, true)
+    removeEventListener('scroll', place, true); removeEventListener('resize', place)
+    el.remove()
+    anchor.setAttribute('aria-expanded', 'false')
+    if (refocus && anchor.isConnected) anchor.focus({ preventScroll: true })
+  }
+  if (label) el.append(h('div', 'bv-pop-label', label))
+  const btns = items.map(it => {
+    const b = h('button', 'bv-mi')
+    b.type = 'button'; b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(!!it.checked))
+    if (it.icon) b.append(Object.assign(h('span', 'bv-mi-ic'), { innerHTML: it.icon }))
+    b.append(h('span', 'bv-mi-t', it.label))
+    if (it.checked) b.append(Object.assign(h('span', 'bv-mi-check'), { innerHTML: IC.check }))
+    b.onclick = () => { P.close(true); if (!it.checked) it.on() }
+    return b
+  })
+  el.append(...btns)
+  if (note) el.append(h('p', 'bv-pop-empty', note))
+  el.addEventListener('keydown', e => {
+    const i = btns.indexOf(document.activeElement)
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); btns[(i + (e.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length]?.focus() }
+    else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); P.close(true) }
+  })
+  open = P
+  anchor.setAttribute('aria-expanded', 'true')
+  document.body.append(el)
+  place()
+  document.addEventListener('pointerdown', outside, true)
+  addEventListener('scroll', place, true); addEventListener('resize', place)
+  ;(btns.find(b => b.getAttribute('aria-checked') === 'true') || btns[0])?.focus({ preventScroll: true })
+  return P
+}

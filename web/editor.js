@@ -13,7 +13,7 @@ import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
 import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
 import { editTable, tableCan, widthOf } from './tables.js'
 import { asSheet } from './touch.js'
-import { openPicker, pill } from './picker.js'
+import { openPicker, openMenu, pill } from './picker.js'
 import { attachKeyBar } from './kbbar.js'
 import { attachHandle } from './handle.js'
 const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
@@ -455,6 +455,9 @@ export class Editor {
     this.doc = { frontmatter: null }
     this.propsOpen = true
     this.propFields = new Map() // from the shell: key -> {type: select|multiselect, options} of the database this page is a row of
+    this.propDb = null // that database: {name, setType(key, type)} (setType null when it can't be changed here)
+    this.typeHint = new Map()
+    this.keptOpts = new Map()
     try { this.propsOpen = localStorage.getItem('burrow.props') !== 'closed' } catch {}
     this.els = new Map()
     this.mcache = new Map()
@@ -500,6 +503,8 @@ export class Editor {
     this.blocks = [...bs]
     if (!this.blocks.length) this.blocks.push(mk('p'))
     this.propDraft = null
+    this.typeHint = new Map() // key -> number | date: an empty property's chosen type, until it has a value
+    this.keptOpts = new Map() // key -> a select's options, kept while it's another type (switching back restores them)
     this.coOpen.clear()
     this.embOpen.clear()
     this.dropFresh()
@@ -1456,11 +1461,20 @@ export class Editor {
   propRow(p, all) {
     const ro = this.ro, r = h('div', 'bw-prop'), k = h('div', 'bw-prop-k'), v = h('div', 'bw-prop-v')
     r.dataset.key = p.key
-    const sel = this.selOf(p, all), shown = sel ? (sel.multi ? 'multi' : 'select') : p.type === 'text' && isUrl(p.value) ? 'url' : p.type
+    const sel = this.selOf(p, all), hint = p.type === 'empty' ? this.typeHint.get(p.key) : null
+    const shown = sel ? (sel.multi ? 'multi' : 'select') : hint || (p.type === 'text' && isUrl(p.value) ? 'url' : p.type)
     r.dataset.type = shown
-    const ic = h('span', 'bw-prop-ic')
+    const ic = h(ro ? 'span' : 'button', 'bw-prop-ic')
     ic.innerHTML = PICON[TYPE_ICON[shown] || 'text']
     ic.title = TYPE_NAME[shown] || 'Text'
+    if (!ro) {
+      ic.type = 'button'
+      ic.title += ' · change type'
+      ic.dataset.part = 'type'
+      ic.setAttribute('aria-haspopup', 'menu')
+      ic.setAttribute('aria-label', 'Type of ' + p.key + ': ' + (TYPE_NAME[shown] || 'Text'))
+      ic.onclick = () => this.typeMenu(ic, p, all, sel, shown)
+    }
     k.append(ic)
     if (ro) k.append(h('span', 'bw-prop-name', p.key))
     else {
@@ -1487,7 +1501,7 @@ export class Editor {
       k.append(ki)
     }
     if (sel) this.selValue(v, p, sel, all)
-    else this.propValue(v, p)
+    else this.propValue(v, hint === 'date' ? { ...p, type: 'date', value: '' } : p)
     r.append(k, v)
     if (!ro) {
       const del = h('button', 'bw-prop-del')
@@ -1502,6 +1516,56 @@ export class Editor {
       r.append(del)
     }
     return r
+  }
+
+  /** the type menu of a property: converting its value, and for a page in a database, the column's type */
+  typeMenu(btn, p, all, sel, shown) {
+    const now = { empty: 'text', url: 'text', link: 'text', datetime: 'date' }[shown] || shown
+    const db = this.propDb, col = db && this.propFields.has(p.key)
+    const types = [['text', 'Text'], ['number', 'Number'], ['select', 'Select'], ['multi', 'Multi-select'], ['list', 'List'], ['bool', 'Checkbox'], ['date', 'Date']]
+    openMenu(btn, {
+      label: 'Type',
+      note: db?.setType ? `Changes the column in ${db.name} too.` : col ? `${db.name}’s column decides this; it can’t be changed here.` : null,
+      items: types.map(([t, label]) => ({ label, icon: PICON[TYPE_ICON[t]], checked: t === now, on: () => this.changeType(p, t, all, sel) })),
+    })
+  }
+  changeType(p, to, all, sel) {
+    const key = p.key, db = this.propDb
+    if (db && !db.setType && this.propFields.has(key)) return
+    const vals = p.type === 'list' ? p.value.map(String) : p.type === 'empty' ? [] : [String(p.value)]
+    const items = p.type === 'list' ? vals : vals.flatMap(x => x.split(',')).map(x => x.trim()).filter(Boolean)
+    const first = vals[0]?.trim() || ''
+    let value, text = false
+    if (to === 'text') { value = vals.join(', '); text = true }
+    else if (to === 'number') { const n = Number(first.replace(/\s/g, '').replace(',', '.')); value = first && Number.isFinite(n) ? n : null }
+    else if (to === 'select') value = items[0] ?? null
+    else if (to === 'multi' || to === 'list') value = items
+    else if (to === 'bool') value = /^(true|yes|y|1|x|on|done|checked)$/i.test(first)
+    else if (to === 'date') {
+      const d = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}.*)?$/.test(first) ? first : first && !isNaN(Date.parse(first)) ? new Date(Date.parse(first)) : null
+      value = d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : d
+    }
+    let fm = fmSet(this.doc.frontmatter, key, value, { text })
+    const pick = to === 'select' || to === 'multi', ok = key + OPTS
+    if (db?.setType) {
+      // the database's column becomes this type (its other pages keep their values); its select
+      // columns hold their own options, so this page keeps none
+      const dbType = { text: 'text', list: 'text', number: 'number', select: 'select', multi: 'multiselect', bool: 'checkbox', date: 'date' }[to]
+      const f = new Map(this.propFields)
+      if (pick) f.set(key, { type: dbType, options: (this.propFields.get(key)?.options || []).concat(items.filter(x => !this.propFields.get(key)?.options.some(o => o.value === x)).map(x => ({ value: x, color: optionColor(x) }))) })
+      else f.delete(key)
+      this.propFields = f
+      if (all.some(x => x.key === ok)) fm = fmRemove(fm, ok)
+      db.setType(key, dbType)
+    } else if (pick) {
+      const had = sel?.own ? sel.options.map(o => o.value) : this.keptOpts.get(key) || []
+      fm = fmSet(fm, ok, [...had, ...items.filter(x => !had.includes(x))])
+    } else if (all.some(x => x.key === ok)) {
+      if (sel?.own) this.keptOpts.set(key, sel.options.map(o => o.value))
+      fm = fmRemove(fm, ok)
+    }
+    if ((to === 'number' || to === 'date') && value == null) this.typeHint.set(key, to); else this.typeHint.delete(key)
+    this.propStep(fm, [key, pick ? 'value' : 'type'])
   }
 
   /** `status.options` beside a `status` property: its options, not a property of its own */
@@ -1523,9 +1587,10 @@ export class Editor {
     return { multi: p.type === 'list', options: vals.map(value => ({ value, color: optionColor(value) })), own: true }
   }
   /** a database's select and multi-select columns, for a page that's one of its rows */
-  setPropFields(map) {
+  setPropFields(map, db = null) {
     const next = map instanceof Map ? map : new Map()
     const j = m => JSON.stringify([...m])
+    this.propDb = db
     if (j(next) === j(this.propFields)) return
     this.propFields = next
     if (this.doc.frontmatter != null && !this.propEditing && !this.propDraft) this.renderProps()
@@ -1685,7 +1750,7 @@ export class Editor {
     const ty = h('select', 'bw-prop-type')
     ty.dataset.part = 'type'
     ty.setAttribute('aria-label', 'New property type')
-    for (const [val, label] of [['text', 'Text'], ['select', 'Select'], ['multi', 'Multi-select'], ['list', 'List'], ['bool', 'Checkbox'], ['date', 'Date']]) {
+    for (const [val, label] of [['text', 'Text'], ['number', 'Number'], ['select', 'Select'], ['multi', 'Multi-select'], ['list', 'List'], ['bool', 'Checkbox'], ['date', 'Date']]) {
       const o = h('option', null, label)
       o.value = val
       o.selected = val === d.type
@@ -1700,7 +1765,8 @@ export class Editor {
       if (!nk) { cancel(); return true }
       const msg = all.some(x => x.key === nk) ? 'A property with this name already exists.' : !fmKeyOk(nk) ? 'This name can’t be used as a property name.' : ''
       if (msg) { ki.setCustomValidity(msg); ki.reportValidity(); return false }
-      const val = { text: null, select: null, multi: [], list: [], bool: false, date: new Date().toISOString().slice(0, 10) }[d.type]
+      const val = { text: null, number: null, select: null, multi: [], list: [], bool: false, date: new Date().toISOString().slice(0, 10) }[d.type]
+      if (d.type === 'number') this.typeHint.set(nk, 'number')
       const eol = this.doc.crlf ? '\r\n' : '\n', pick = d.type === 'select' || d.type === 'multi'
       this.propDraft = null
       let fm = fmAdd(this.doc.frontmatter, nk, val, eol)

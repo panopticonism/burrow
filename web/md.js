@@ -732,7 +732,7 @@ function entLines(e, P) {
 }
 // listInd: the item indent this file's lists use
 const listInd = P => P.ents.find(e => e.kind === 'list' && e.style === 'block')?.ind ?? '  '
-function setEnt(e, value, P) {
+function setEnt(e, value, P, opt) {
   const was = e.kind === 'list' ? e.items : []
   e.headKey ??= e.key
   e.wasBlock ??= e.kind === 'list' && e.style === 'block' || e.kind === 'empty'
@@ -756,7 +756,8 @@ function setEnt(e, value, P) {
     if (e.kind !== 'scalar') e.q = 'plain'
     e.kind = 'scalar'
     e.v = String(value)
-    if (typeof value === 'boolean') e.q = 'plain'
+    if (typeof value === 'boolean' || typeof value === 'number') e.q = 'plain'
+    else if (opt?.text) e.q = /^(true|false)$/i.test(e.v) || DATE.test(e.v) || DATETIME.test(e.v) || /^[-+]?\d+(\.\d+)?$/.test(e.v) ? 'dq' : 'plain'
   }
 }
 
@@ -792,23 +793,26 @@ export function fmParse(fm) {
 }
 /** a property name the subset can write */
 export const fmKeyOk = k => typeof k === 'string' && k === k.trim() && !!k && !/[\n\r]/.test(k) && YKEY.test(k + ':') && YKEY.exec(k + ':')[1] === k
-/** set key to value (string, boolean, string[] or null for empty); only that key's lines change */
-export function fmSet(fm, key, value) {
+/**
+ * set key to value (string, number, boolean, string[] or null for empty); only that key's lines change.
+ * opt.text: the value stays text when read back (quoted if it would read as a boolean, number or date).
+ */
+export function fmSet(fm, key, value, opt) {
   const P = fmModel(fm)
   if (!P.ok) return fm
   const e = P.ents.find(x => x.key === key)
-  if (!e) return fmAdd(fm, key, value)
-  setEnt(e, value, P)
+  if (!e) return fmAdd(fm, key, value, P.eol, opt)
+  setEnt(e, value, P, opt)
   return fmText(P)
 }
 /** add a property at the end (creates the front matter when fm is empty) */
-export function fmAdd(fm, key, value = null, eol = '\n') {
+export function fmAdd(fm, key, value = null, eol = '\n', opt) {
   if (!fmKeyOk(key)) return fm
   if (!fm) fm = '---' + eol + '---' + eol
   const P = fmModel(fm)
   if (!P.ok || P.ents.some(e => e.key === key)) return fm
   const e = { key, sep: ' ', kind: 'empty', items: [], lines: [] }
-  setEnt(e, value, P)
+  setEnt(e, value, P, opt)
   P.ents.push(e)
   return fmText(P)
 }

@@ -2259,7 +2259,7 @@ async function openNote(path, opt = {}) {
   U.page.hidden = false; U.empty.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren();
   if (S.person || S.inRoot) applyPerms(path); // before load: the editor draws once, in the right mode
   loading = true;
-  editor.propFields = new Map(); // this page's database columns come with refreshFields()
+  editor.propFields = new Map(); editor.propDb = null; // this page's database and its columns come with refreshFields()
   try { editor.load(r.content); cur.saved = editor.markdown(); } finally { loading = false; }
   refreshFields();
   updateHeader(); hideBanner(); setStatus('');
@@ -2761,12 +2761,9 @@ async function createBaseNote(folder, props, tpl) {
 // shows the database's select and multi-select columns as such in its properties.
 let fieldsSeq = 0;
 async function dbFields(path) {
-  const none = new Map();
-  if (S.fileShare || !/\.md$/i.test(path)) return none;
-  let dir = parentOf(path);
-  if (isLead(path)) dir = parentOf(dir);
-  const bp = dir && join(dir, base(dir) + '.base');
-  if (!bp || !S.nodes.get(bp)) return none;
+  const d = dbOf(path);
+  if (!d) return new Map();
+  const { bp, dir } = d;
   const [B, text, rows] = await Promise.all([import('./bases.js'), baseText(bp), propsRows()]);
   const config = B.parseBase(text || '').config || {};
   const notes = B.toNotes(rows.filter(r => r.path?.startsWith(dir + '/') && B.dbRow(bp, r.path)));
@@ -2779,12 +2776,35 @@ async function dbFields(path) {
   }
   return out;
 }
+// the database a page is a row of: its .base path and folder, or null
+function dbOf(path) {
+  if (S.fileShare || !/\.md$/i.test(path)) return null;
+  let dir = parentOf(path);
+  if (isLead(path)) dir = parentOf(dir);
+  const bp = dir && join(dir, base(dir) + '.base');
+  return bp && S.nodes.get(bp) ? { bp, dir } : null;
+}
+// a page's property type changed: so does its database's column (the other pages keep their values)
+async function setColumnType(bp, key, type) {
+  try {
+    const { editBase } = await import('./bases.js');
+    for (let i = 0; ; i++) {
+      const text = await baseText(bp), next = editBase(text, { type: 'property', id: key, key: 'type', value: type });
+      if (next === text) break;
+      try { const r = await api('PUT', '/api/text', { path: bp, content: next, version: textVer.get(bp) ?? null }); textVer.set(bp, r.version); break; }
+      catch (e) { if (e.status !== 409 || i >= 2) throw e; }
+    }
+  } catch (e) { toastErr(e); }
+  propsChanged();
+}
 async function refreshFields() {
   const seq = ++fieldsSeq, path = cur && !cur.file ? cur.path : null;
   if (!path || !editor) return;
   let m = new Map();
   try { m = await dbFields(path); } catch {}
-  if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m);
+  const d = dbOf(path);
+  const db = d && { name: base(d.dir), setType: editAt(d.bp) ? (k, t) => setColumnType(d.bp, k, t) : null };
+  if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m, db);
 }
 PROPS.subs.add(() => { if (cur && !cur.file) refreshFields(); });
 const BASE_DATA = {
