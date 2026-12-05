@@ -144,6 +144,22 @@ const TYPE_NAME = { text: 'Text', empty: 'Text', number: 'Number', link: 'Page l
 const OPTS = '.options'
 const isUrl = v => /^(https?:\/\/|www\.)\S+$/i.test(String(v ?? '').trim())
 const urlHref = v => /^www\./i.test(v.trim()) ? 'https://' + v.trim() : v.trim()
+let measureCtx = null
+/** the rendered width of text in an element's font */
+function textWidth(text, el) {
+  measureCtx ??= document.createElement('canvas').getContext('2d')
+  const cs = getComputedStyle(el)
+  measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+  return Math.ceil(measureCtx.measureText(text).width)
+}
+/** a date input's width: the longest date in this locale's format, plus room for the picker button */
+function dateWidth(el, withTime) {
+  const sample = new Date(2026, 11, 28, 23, 58, 58)
+  const t = withTime ? sample.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', ...(el.step === '1' ? { second: '2-digit' } : {}) })
+    : sample.toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' })
+  const cs = getComputedStyle(el)
+  return textWidth(t, el) + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + 36
+}
 function fmtDate(v) {
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + 'T00:00' : v.replace(' ', 'T'))
   if (isNaN(d)) return v
@@ -1602,7 +1618,6 @@ export class Editor {
     const box = h(this.ro ? 'div' : 'button', 'bw-sel')
     if (!this.ro) { box.type = 'button'; box.dataset.part = 'value'; box.setAttribute('aria-haspopup', 'dialog'); box.setAttribute('aria-label', key + (chosen.length ? ': ' + chosen.join(', ') : ': empty')) }
     if (chosen.length) for (const x of chosen) box.append(pill(x, colorOf(x)))
-    else box.append(h('span', 'bw-prop-empty', 'Empty'))
     v.append(box)
     if (this.ro) return
     box.onclick = () => {
@@ -1650,18 +1665,27 @@ export class Editor {
       const box = h('div', 'bw-chips')
       p.value.forEach((it, i) => box.append(chip(it, () => set(p.value.filter((_, j) => j !== i), 'item'), 'Remove ' + it)))
       if (!ro) {
-        const inp = h('input', 'bw-chip-in')
-        Object.assign(inp, { type: 'text', placeholder: p.value.length ? 'Add…' : 'Empty', spellcheck: false, autocomplete: 'off' })
+        // a compact input that shows only while adding: + (or a click beside the chips) opens it
+        const inp = h('input', 'bw-chip-in'), plus = h('button', 'bw-chip-add')
+        Object.assign(inp, { type: 'text', spellcheck: false, autocomplete: 'off' })
         inp.dataset.part = 'item'
         inp.setAttribute('aria-label', 'Add to ' + key)
+        plus.type = 'button'
+        plus.tabIndex = -1
+        plus.innerHTML = PICON.plus
+        plus.title = 'Add'
+        plus.setAttribute('aria-label', 'Add to ' + key)
+        plus.onpointerdown = e => e.preventDefault()
+        plus.onclick = () => inp.focus()
+        box.onclick = e => { if (e.target === box) inp.focus() }
         const add = () => { const x = inp.value.trim(); if (x) set([...p.value, x], 'item') }
         inp.onkeydown = e => {
           if (e.key === 'Enter' || (e.key === ',' && inp.value.trim())) { e.preventDefault(); add() }
           else if (e.key === 'Backspace' && !inp.value && p.value.length) { e.preventDefault(); set(p.value.slice(0, -1), 'item') }
         }
         inp.onblur = e => { if (!this.propBusy && inp.value.trim() && !v.contains(e.relatedTarget)) add() }
-        box.append(inp)
-      } else if (!p.value.length) box.append(h('span', 'bw-prop-empty', 'Empty'))
+        box.append(inp, plus)
+      }
       v.append(box)
     } else if (p.type === 'link') {
       const box = h('div', 'bw-chips')
@@ -1684,6 +1708,8 @@ export class Editor {
       d.value = val.replace(/\.\d+$/, '')
       d.dataset.part = 'value'
       d.setAttribute('aria-label', key)
+      // as wide as the date it shows, so the calendar button sits right after it
+      requestAnimationFrame(() => { if (d.isConnected) d.style.width = dateWidth(d, dt) + 'px' })
       d.onchange = () => {
         if (!d.value) return set('', 'value')
         let out = d.value
@@ -1693,8 +1719,7 @@ export class Editor {
       v.append(d)
     } else if (ro) {
       const val = String(p.value ?? '')
-      if (!val) v.append(h('span', 'bw-prop-empty', 'Empty'))
-      else if (isUrl(val) && sanitizeHref(urlHref(val))) v.append(this.urlLink(val))
+      if (!val) { /* nothing to show */ } else if (isUrl(val) && sanitizeHref(urlHref(val))) v.append(this.urlLink(val))
       else v.append(h('span', 'bw-prop-val', p.type === 'date' || p.type === 'datetime' ? fmtDate(val) : val))
     } else if (p.type === 'text' && isUrl(p.value) && sanitizeHref(urlHref(p.value)) && this.urlEditing !== key) {
       // a web address: a link to open; the pencil (or a click beside it) edits the text
@@ -1713,7 +1738,6 @@ export class Editor {
       const ta = h('textarea', 'bw-prop-text')
       ta.value = p.value
       ta.rows = 1
-      ta.placeholder = 'Empty'
       ta.dataset.part = 'value'
       ta.setAttribute('aria-label', key)
       ta.oninput = () => {

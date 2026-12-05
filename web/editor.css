@@ -408,8 +408,18 @@ div.bw-sel { cursor: auto; }
   background: none; color: var(--muted); cursor: pointer; }
 .bw-chip-x svg { width: 12px; height: 12px; }
 .bw-chip-x:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--fg); }
-.bw-props .bw-chip-in { flex: 1 0 6rem; padding: 2px 6px; }
-.bw-props .bw-chip-in:first-child { padding-left: 2px; }
+.bw-chips { position: relative; cursor: text; }
+.bw-ro .bw-chips { cursor: auto; }
+/* the rest of the line, so opening it never moves anything */
+.bw-props .bw-chip-in { flex: 1 1 0; min-width: 22px; height: 22px; margin-left: 3px; padding: 0; font-size: 13px; caret-color: var(--accent); }
+.bw-props .bw-chip-in:not(:focus) { position: absolute; left: 0; width: 1px !important; margin: 0; border: 0; opacity: 0; pointer-events: none; }
+.bw-props .bw-chip-in:focus { border: 0; background: transparent; box-shadow: none; }
+.bw-chips:focus-within .bw-chips-empty { display: none; }
+.bw-chip-add { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; opacity: 0; }
+.bw-chip-add svg { width: 13px; height: 13px; }
+.bw-prop:hover .bw-chip-add { opacity: 1; }
+.bw-chip-add:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
+.bw-chips:focus-within .bw-chip-add { display: none; }
 .bw-prop-del { width: 26px; height: 26px; margin-top: 2px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px;
   background: none; color: var(--muted); cursor: pointer; opacity: 0; transition: opacity .12s; }
 .bw-prop:hover .bw-prop-del, .bw-prop:focus-within .bw-prop-del, .bw-prop-del:focus-visible { opacity: 1; }
@@ -583,6 +593,7 @@ div.bw-sel { cursor: auto; }
   .bw-check { width: 1.25em; height: 1.25em; margin: .18em .3em 0 .15em; }
   .bw-prop-check { width: 22px; height: 22px; }
   .bw-prop-urledit { opacity: 1; width: 32px; height: 32px; }
+  .bw-chip-add { opacity: 1; width: 28px; height: 28px; }
   button.bw-prop-ic { position: relative; }
   button.bw-prop-ic::after { content: ''; position: absolute; inset: -5px; }
   .bw-tog, .bw-chip-x, .bw-co-icon, .bw-co-fold { position: relative; }
@@ -598,7 +609,8 @@ div.bw-sel { cursor: auto; }
   .bw-prop-del { width: 32px; height: 32px; margin-top: 0; }
   .bw-prop { grid-template-columns: minmax(7rem, 11.5rem) minmax(0, 1fr) 32px; }
   .bw-prop-k, .bw-prop-v { min-height: 36px; }
-  .bw-props :is(.bw-prop-key, .bw-chip-in, .bw-prop-type, .bw-prop-date) { min-height: 34px; }
+  .bw-props :is(.bw-prop-key, .bw-prop-type, .bw-prop-date) { min-height: 34px; }
+  .bw-props .bw-chip-in, .bw-chip-add { height: 28px; min-width: 28px; }
   .bw-emb-btn { min-height: 32px; padding-inline: 10px; }
   .bw-code-head, .bw-tmenu-btn, .bw-co-head button, .bw-mark { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 }
