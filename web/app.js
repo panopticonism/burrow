@@ -2259,7 +2259,9 @@ async function openNote(path, opt = {}) {
   U.page.hidden = false; U.empty.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren();
   if (S.person || S.inRoot) applyPerms(path); // before load: the editor draws once, in the right mode
   loading = true;
+  editor.propFields = new Map(); // this page's database columns come with refreshFields()
   try { editor.load(r.content); cur.saved = editor.markdown(); } finally { loading = false; }
+  refreshFields();
   updateHeader(); hideBanner(); setStatus('');
   setHash(path, opt.replace); lsSet('last', path); addRecent(path);
   expandTo(path); markActive(); revealActive(); closeSide();
@@ -2755,6 +2757,36 @@ async function createBaseNote(folder, props, tpl) {
   propsChanged();
   return r.path;
 }
+// A page that's a row of a database (Projects/X.md, or Projects/X/X.md, with Projects/Projects.base)
+// shows the database's select and multi-select columns as such in its properties.
+let fieldsSeq = 0;
+async function dbFields(path) {
+  const none = new Map();
+  if (S.fileShare || !/\.md$/i.test(path)) return none;
+  let dir = parentOf(path);
+  if (isLead(path)) dir = parentOf(dir);
+  const bp = dir && join(dir, base(dir) + '.base');
+  if (!bp || !S.nodes.get(bp)) return none;
+  const [B, text, rows] = await Promise.all([import('./bases.js'), baseText(bp), propsRows()]);
+  const config = B.parseBase(text || '').config || {};
+  const notes = B.toNotes(rows.filter(r => r.path?.startsWith(dir + '/') && B.dbRow(bp, r.path)));
+  const keys = new Set(notes.flatMap(n => Object.keys(n.props || {})));
+  for (const id of Object.keys(config.properties || {})) if (/^note\./.test(id) || !/^(file|formula)\./.test(id)) keys.add(id.replace(/^note\./, ''));
+  const out = new Map();
+  for (const k of keys) {
+    const f = B.propertyField(config, notes, 'note.' + k);
+    if (f.type === 'select' || f.type === 'multiselect') out.set(k, { type: f.type, options: f.options.map(o => ({ value: o.value, color: o.color })) });
+  }
+  return out;
+}
+async function refreshFields() {
+  const seq = ++fieldsSeq, path = cur && !cur.file ? cur.path : null;
+  if (!path || !editor) return;
+  let m = new Map();
+  try { m = await dbFields(path); } catch {}
+  if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m);
+}
+PROPS.subs.add(() => { if (cur && !cur.file) refreshFields(); });
 const BASE_DATA = {
   props: propsRows,
   paths: allPaths,

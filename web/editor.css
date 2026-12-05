@@ -379,6 +379,19 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-prop-text::placeholder, .bw-chip-in::placeholder, .bw-prop-key::placeholder { color: var(--faint); }
 .bw-prop-val, .bw-prop-url, .bw-prop-empty { padding: 4px 6px; overflow-wrap: anywhere; }
 .bw-prop-empty { color: var(--faint); }
+.bw-sel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; width: 100%; min-height: 30px; padding: 3px 6px; border: 1px solid transparent; border-radius: 4px;
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.bw-sel .bw-prop-empty { padding: 0; }
+.bw-sel .bv-pill { margin: 0 4px 0 0; }
+button.bw-sel:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+button.bw-sel:focus-visible { outline: none; border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: 0 0 0 3px var(--accent-tint, transparent); }
+button.bw-sel[aria-expanded="true"] { visibility: hidden; }
+div.bw-sel { cursor: auto; }
+.bw-prop-urlbox { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 30px; cursor: text; }
+.bw-prop-urlbox .bw-prop-url { min-width: 0; }
+.bw-prop-urledit { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; opacity: 0; }
+.bw-prop:hover .bw-prop-urledit, .bw-prop-urledit:focus-visible { opacity: 1; }
+.bw-prop-urledit:hover { background: var(--hover); color: var(--fg); }
 .bw-prop-check { width: 16px; height: 16px; margin: 0 6px; accent-color: var(--accent); cursor: pointer; }
 .bw-prop-check:disabled { cursor: auto; }
 .bw-props .bw-prop-date { padding: 3px 6px; color-scheme: light dark; font-variant-numeric: tabular-nums; }
@@ -566,6 +579,7 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 @media (hover: none) and (pointer: coarse) {
   .bw-check { width: 1.25em; height: 1.25em; margin: .18em .3em 0 .15em; }
   .bw-prop-check { width: 22px; height: 22px; }
+  .bw-prop-urledit { opacity: 1; width: 32px; height: 32px; }
   .bw-tog, .bw-chip-x, .bw-co-icon, .bw-co-fold { position: relative; }
   .bw-tog::after, .bw-chip-x::after { content: ''; position: absolute; inset: -7px; }
   .bw-chip { min-height: 28px; }

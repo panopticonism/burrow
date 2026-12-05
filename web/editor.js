@@ -4,7 +4,7 @@
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
-  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, optionColor, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
 import { loadKatex, katexReady, mathHtml } from './math.js'
 import { propPairs, printUrl } from './print.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
@@ -13,6 +13,7 @@ import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
 import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
 import { editTable, tableCan, widthOf } from './tables.js'
 import { asSheet } from './touch.js'
+import { openPicker, pill } from './picker.js'
 import { attachKeyBar } from './kbbar.js'
 import { attachHandle } from './handle.js'
 const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
@@ -130,11 +131,19 @@ const PICON = {
   check: pi('<rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M5.5 8.2l1.8 1.8 3.3-3.6"/>'),
   date: pi('<rect x="2.5" y="3.5" width="11" height="10" rx="2"/><path d="M2.5 6.75h11M5.5 2v3M10.5 2v3"/>'),
   num: pi('<path d="M6 2.5l-1.5 11M11.5 2.5L10 13.5M3 5.75h10M2.5 10.25h10"/>'),
+  select: pi('<circle cx="8" cy="8" r="5.75"/><path d="M5.75 7l2.25 2.25L10.25 7"/>'),
+  multi: pi('<path d="M2.5 4h1M2.5 8h1M2.5 12h1M6 4h7.5M6 8h7.5M6 12h7.5"/>'),
+  url: pi('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
+  edit: pi('<path d="M10.5 2.75l2.75 2.75L6 12.75H3.25V10z"/>'),
   plus: pi('<path d="M8 3.5v9M3.5 8h9"/>'),
   x: pi('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
 }
-const TYPE_ICON = { text: 'text', empty: 'text', number: 'num', link: 'link', bool: 'check', date: 'date', datetime: 'date', list: 'list' }
-const TYPE_NAME = { text: 'Text', empty: 'Text', number: 'Number', link: 'Page link', bool: 'Checkbox', date: 'Date', datetime: 'Date and time', list: 'List' }
+const TYPE_ICON = { text: 'text', empty: 'text', number: 'num', link: 'link', bool: 'check', date: 'date', datetime: 'date', list: 'list', select: 'select', multi: 'multi', url: 'url' }
+const TYPE_NAME = { text: 'Text', empty: 'Text', number: 'Number', link: 'Page link', bool: 'Checkbox', date: 'Date', datetime: 'Date and time', list: 'List', select: 'Select', multi: 'Multi-select', url: 'Link' }
+// A select's options, for a page outside a database: a list beside it in the front matter (`status.options`)
+const OPTS = '.options'
+const isUrl = v => /^(https?:\/\/|www\.)\S+$/i.test(String(v ?? '').trim())
+const urlHref = v => /^www\./i.test(v.trim()) ? 'https://' + v.trim() : v.trim()
 function fmtDate(v) {
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + 'T00:00' : v.replace(' ', 'T'))
   if (isNaN(d)) return v
@@ -445,6 +454,7 @@ export class Editor {
     this.blocks = [mk('p')]
     this.doc = { frontmatter: null }
     this.propsOpen = true
+    this.propFields = new Map() // from the shell: key -> {type: select|multiselect, options} of the database this page is a row of
     try { this.propsOpen = localStorage.getItem('burrow.props') !== 'closed' } catch {}
     this.els = new Map()
     this.mcache = new Map()
@@ -1402,7 +1412,8 @@ export class Editor {
     head.setAttribute('aria-expanded', String(this.propsOpen))
     head.setAttribute('aria-controls', body.id)
     head.innerHTML = CHEV + '<span>Properties</span>'
-    if (P.ok) head.append(h('span', 'bw-props-count', String(P.props.length)))
+    const shown = P.ok ? P.props.filter(p => !this.isOptsList(p, P.props)) : []
+    if (P.ok) head.append(h('span', 'bw-props-count', String(shown.length)))
     head.onclick = () => {
       this.propsOpen = !this.propsOpen
       try { localStorage.setItem('burrow.props', this.propsOpen ? 'open' : 'closed') } catch {}
@@ -1429,7 +1440,7 @@ export class Editor {
       requestAnimationFrame(() => autosize(ta))
       return w
     }
-    for (const p of P.props) body.append(this.propRow(p, P.props))
+    for (const p of shown) body.append(this.propRow(p, P.props))
     if (this.propDraft && !ro) body.append(this.draftRow(P.props))
     if (!ro && !this.propDraft) {
       const add = h('button', 'bw-prop-add')
@@ -1445,10 +1456,11 @@ export class Editor {
   propRow(p, all) {
     const ro = this.ro, r = h('div', 'bw-prop'), k = h('div', 'bw-prop-k'), v = h('div', 'bw-prop-v')
     r.dataset.key = p.key
-    r.dataset.type = p.type
+    const sel = this.selOf(p, all), shown = sel ? (sel.multi ? 'multi' : 'select') : p.type === 'text' && isUrl(p.value) ? 'url' : p.type
+    r.dataset.type = shown
     const ic = h('span', 'bw-prop-ic')
-    ic.innerHTML = PICON[TYPE_ICON[p.type] || 'text']
-    ic.title = TYPE_NAME[p.type] || 'Text'
+    ic.innerHTML = PICON[TYPE_ICON[shown] || 'text']
+    ic.title = TYPE_NAME[shown] || 'Text'
     k.append(ic)
     if (ro) k.append(h('span', 'bw-prop-name', p.key))
     else {
@@ -1461,7 +1473,9 @@ export class Editor {
         if (nk === p.key) { ki.value = p.key; return true }
         const msg = !nk ? 'Name the property.' : all.some(x => x.key === nk) ? 'A property with this name already exists.' : !fmKeyOk(nk) ? 'This name can’t be used as a property name.' : ''
         if (msg) { ki.setCustomValidity(msg); ki.reportValidity(); return false }
-        this.propStep(fmRename(this.doc.frontmatter, p.key, nk), [nk, 'key'])
+        let fm = fmRename(this.doc.frontmatter, p.key, nk)
+        if (all.some(x => x.key === p.key + OPTS) && !all.some(x => x.key === nk + OPTS)) fm = fmRename(fm, p.key + OPTS, nk + OPTS)
+        this.propStep(fm, [nk, 'key'])
         return true
       }
       ki.oninput = () => { ki.setCustomValidity(''); ki.removeAttribute('aria-invalid') }
@@ -1472,7 +1486,8 @@ export class Editor {
       ki.onblur = () => { if (!this.propBusy && !commit()) { ki.value = p.key; ki.setCustomValidity('') } }
       k.append(ki)
     }
-    this.propValue(v, p)
+    if (sel) this.selValue(v, p, sel, all)
+    else this.propValue(v, p)
     r.append(k, v)
     if (!ro) {
       const del = h('button', 'bw-prop-del')
@@ -1481,12 +1496,70 @@ export class Editor {
       del.title = 'Remove property'
       del.setAttribute('aria-label', 'Remove property ' + p.key)
       del.onclick = () => {
-        const i = all.indexOf(p), next = all[i + 1] || all[i - 1]
-        this.propStep(fmRemove(this.doc.frontmatter, p.key), next ? [next.key, 'key'] : [null, 'add'])
+        const rest = all.filter(x => !this.isOptsList(x, all)), i = rest.indexOf(p), next = rest[i + 1] || rest[i - 1]
+        this.propStep(fmRemove(fmRemove(this.doc.frontmatter, p.key), p.key + OPTS), next ? [next.key, 'key'] : [null, 'add'])
       }
       r.append(del)
     }
     return r
+  }
+
+  /** `status.options` beside a `status` property: its options, not a property of its own */
+  isOptsList(p, all) {
+    return p.key.endsWith(OPTS) && p.type !== 'link' && (p.type === 'list' || p.type === 'empty') && all.some(x => x.key === p.key.slice(0, -OPTS.length))
+  }
+  /** a select or multi-select: {multi, options: [{value, color}], own} (own: options kept in this page), else null */
+  selOf(p, all) {
+    if (!['text', 'empty', 'list', 'number'].includes(p.type)) return null
+    if (p.type === 'list' && p.value.some(x => wikiTarget(x) != null)) return null
+    if (p.type === 'text' && isUrl(p.value)) return null
+    const db = this.propFields.get(p.key)
+    if (db && (db.type === 'select' || db.type === 'multiselect')) {
+      return { multi: p.type === 'list' || (p.type === 'empty' && db.type === 'multiselect'), options: db.options.map(o => ({ value: o.value, color: o.color })), own: false }
+    }
+    const o = all.find(x => x.key === p.key + OPTS)
+    if (!o || !this.isOptsList(o, all)) return null
+    const vals = o.type === 'list' ? o.value.map(String).filter(Boolean) : []
+    return { multi: p.type === 'list', options: vals.map(value => ({ value, color: optionColor(value) })), own: true }
+  }
+  /** a database's select and multi-select columns, for a page that's one of its rows */
+  setPropFields(map) {
+    const next = map instanceof Map ? map : new Map()
+    const j = m => JSON.stringify([...m])
+    if (j(next) === j(this.propFields)) return
+    this.propFields = next
+    if (this.doc.frontmatter != null && !this.propEditing && !this.propDraft) this.renderProps()
+  }
+
+  selValue(v, p, sel, all) {
+    const key = p.key, chosen = (p.type === 'list' ? p.value : [p.value]).map(x => String(x ?? '').trim()).filter(Boolean)
+    const colorOf = x => sel.options.find(o => o.value === x)?.color || optionColor(x)
+    const box = h(this.ro ? 'div' : 'button', 'bw-sel')
+    if (!this.ro) { box.type = 'button'; box.dataset.part = 'value'; box.setAttribute('aria-haspopup', 'dialog'); box.setAttribute('aria-label', key + (chosen.length ? ': ' + chosen.join(', ') : ': empty')) }
+    if (chosen.length) for (const x of chosen) box.append(pill(x, colorOf(x)))
+    else box.append(h('span', 'bw-prop-empty', 'Empty'))
+    v.append(box)
+    if (this.ro) return
+    box.onclick = () => {
+      box.setAttribute('aria-expanded', 'true')
+      openPicker(box, { label: key, multi: sel.multi, options: sel.options, chosen, canColor: false }, picked => {
+        box.setAttribute('aria-expanded', 'false')
+        if (!picked || JSON.stringify(picked) === JSON.stringify(chosen)) return
+        let fm = fmSet(this.doc.frontmatter, key, sel.multi ? [...picked] : picked[0] ?? null)
+        // a page's own options grow with what it picks; a database's come from its rows
+        const known = sel.options.map(o => o.value), add = picked.filter(x => !known.includes(x))
+        if (sel.own && add.length) fm = fmSet(fm, key + OPTS, [...known, ...add])
+        this.propStep(fm, [key, 'value'])
+      })
+    }
+  }
+
+  urlLink(val) {
+    const a = h('a', 'bw-prop-url', val)
+    a.href = urlHref(val)
+    a.target = '_blank'
+    a.rel = 'noopener noreferrer'
+    return a
   }
 
   propValue(v, p) {
@@ -1556,13 +1629,21 @@ export class Editor {
     } else if (ro) {
       const val = String(p.value ?? '')
       if (!val) v.append(h('span', 'bw-prop-empty', 'Empty'))
-      else if (/^https?:\/\/\S+$/i.test(val) && sanitizeHref(val)) {
-        const a = h('a', 'bw-prop-url', val)
-        a.href = val
-        a.target = '_blank'
-        a.rel = 'noopener noreferrer'
-        v.append(a)
-      } else v.append(h('span', 'bw-prop-val', p.type === 'date' || p.type === 'datetime' ? fmtDate(val) : val))
+      else if (isUrl(val) && sanitizeHref(urlHref(val))) v.append(this.urlLink(val))
+      else v.append(h('span', 'bw-prop-val', p.type === 'date' || p.type === 'datetime' ? fmtDate(val) : val))
+    } else if (p.type === 'text' && isUrl(p.value) && sanitizeHref(urlHref(p.value)) && this.urlEditing !== key) {
+      // a web address: a link to open; the pencil (or a click beside it) edits the text
+      const box = h('div', 'bw-prop-urlbox'), ed = h('button', 'bw-prop-urledit')
+      ed.type = 'button'
+      ed.innerHTML = PICON.edit
+      ed.title = 'Edit link'
+      ed.dataset.part = 'value'
+      ed.setAttribute('aria-label', 'Edit ' + key)
+      const edit = () => { this.urlEditing = key; this.renderProps([key, 'value']) }
+      ed.onclick = edit
+      box.onclick = e => { if (e.target === box) edit() }
+      box.append(this.urlLink(p.value), ed)
+      v.append(box)
     } else {
       const ta = h('textarea', 'bw-prop-text')
       ta.value = p.value
@@ -1581,10 +1662,12 @@ export class Editor {
       }
       ta.onblur = () => {
         if (this.propBusy) return
-        const was = this.propEditing === ta
+        const was = this.propEditing === ta, editingUrl = this.urlEditing === key
+        this.urlEditing = null
         this.propDone()
-        // its type may have changed (e.g. a [[link]] was typed)
-        if (was && fmParse(this.doc.frontmatter).props.find(x => x.key === key)?.type !== p.type) this.renderProps()
+        // its type may have changed (e.g. a [[link]] or a web address was typed)
+        const now = fmParse(this.doc.frontmatter).props.find(x => x.key === key)
+        if (editingUrl || (was && (now?.type !== p.type || (now?.type === 'text' && isUrl(now.value))))) this.renderProps()
       }
       v.append(ta)
       requestAnimationFrame(() => autosize(ta))
@@ -1602,7 +1685,7 @@ export class Editor {
     const ty = h('select', 'bw-prop-type')
     ty.dataset.part = 'type'
     ty.setAttribute('aria-label', 'New property type')
-    for (const [val, label] of [['text', 'Text'], ['list', 'List'], ['bool', 'Checkbox'], ['date', 'Date']]) {
+    for (const [val, label] of [['text', 'Text'], ['select', 'Select'], ['multi', 'Multi-select'], ['list', 'List'], ['bool', 'Checkbox'], ['date', 'Date']]) {
       const o = h('option', null, label)
       o.value = val
       o.selected = val === d.type
@@ -1617,9 +1700,14 @@ export class Editor {
       if (!nk) { cancel(); return true }
       const msg = all.some(x => x.key === nk) ? 'A property with this name already exists.' : !fmKeyOk(nk) ? 'This name can’t be used as a property name.' : ''
       if (msg) { ki.setCustomValidity(msg); ki.reportValidity(); return false }
-      const val = { text: null, list: [], bool: false, date: new Date().toISOString().slice(0, 10) }[d.type]
+      const val = { text: null, select: null, multi: [], list: [], bool: false, date: new Date().toISOString().slice(0, 10) }[d.type]
+      const eol = this.doc.crlf ? '\r\n' : '\n', pick = d.type === 'select' || d.type === 'multi'
       this.propDraft = null
-      this.propStep(fmAdd(this.doc.frontmatter, nk, val, this.doc.crlf ? '\r\n' : '\n'), [nk, d.type === 'list' ? 'item' : 'value'])
+      let fm = fmAdd(this.doc.frontmatter, nk, val, eol)
+      // a database's column already says which options there are; elsewhere the page keeps its own
+      if (pick && !this.propFields.has(nk) && !all.some(x => x.key === nk + OPTS)) fm = fmAdd(fm, nk + OPTS, [], eol)
+      this.propStep(fm, [nk, d.type === 'list' ? 'item' : 'value'])
+      if (pick) requestAnimationFrame(() => this.root.querySelector(`:scope > .bw-props .bw-prop[data-key="${CSS.escape(nk)}"] .bw-sel`)?.click())
       return true
     }
     ki.oninput = () => ki.setCustomValidity('')

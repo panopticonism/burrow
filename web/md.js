@@ -1398,3 +1398,14 @@ function toMd(pieces, hints, escOn) {
 
 /** Plain text -> inline markdown with everything escaped. */
 export const escapeInline = text => toMd([{ t: String(text ?? ''), m: {} }], false, () => true).md
+
+// ------------------------------------------------------------ option colours
+// (select and multi-select options: tables and a page's properties)
+export const COLORS = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red']
+const HASHED = COLORS.slice(1)
+/** a stable colour for an option value (FNV-1a of the trimmed, lowercased text) */
+export function optionColor(value) {
+  let h = 0x811c9dc5
+  for (const c of String(value ?? '').trim().toLowerCase()) { h ^= c.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0 }
+  return HASHED[h % HASHED.length]
+}

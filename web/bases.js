@@ -1,6 +1,7 @@
 // Bases engine: Obsidian-style .base files (YAML subset), the filter/formula
 // expression language, and view evaluation. Pure ES module, no DOM.
-import { fmParse } from './md.js'
+import { fmParse, optionColor, COLORS } from './md.js'
+export { optionColor, COLORS }
 
 const own = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k)
 const isObj = v => v != null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date) && !(v instanceof Link) && !(v instanceof Dur)
@@ -576,14 +577,6 @@ export function makeResolver(paths) {
 
 // ------------------------------------------------------------ property types and options
 // A burrow extension Obsidian ignores: properties: {id: {type, options: [{value, color}]}}.
-export const COLORS = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red']
-const HASHED = COLORS.slice(1)
-/** a stable colour for an option value (FNV-1a of the trimmed, lowercased text) */
-export function optionColor(value) {
-  let h = 0x811c9dc5
-  for (const c of String(value ?? '').trim().toLowerCase()) { h ^= c.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0 }
-  return HASHED[h % HASHED.length]
-}
 export const PROP_TYPES = ['text', 'select', 'multiselect', 'checkbox', 'date', 'number']
 export function normType(t) {
   const s = String(t ?? '').toLowerCase().replace(/[-_\s]/g, '')

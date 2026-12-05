@@ -4,6 +4,7 @@
 import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, optionColor, COLORS, PROP_TYPES } from './bases.js'
 import { fmParse } from './md.js'
 import { asSheet } from './touch.js'
+import { buildPicker } from './picker.js'
 const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
 
 const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
@@ -47,7 +48,6 @@ const TYPE_IC = {
   formula: svg('<path d="M10.75 2.75c-1.5 0-2 .75-2.25 2l-1.5 7c-.25 1.25-.75 1.75-2.25 1.75M5.5 6.5h5"/>'),
 }
 const TYPE_LABEL = { text: 'Text', select: 'Select', multiselect: 'Multi-select', checkbox: 'Checkbox', date: 'Date', number: 'Number', link: 'Link' }
-const COLOR_LABEL = { gray: 'Gray', brown: 'Brown', orange: 'Orange', yellow: 'Yellow', green: 'Green', blue: 'Blue', purple: 'Purple', pink: 'Pink', red: 'Red' }
 // card sizes: the minimum card width in px, saved to the view as cardSize (a number, as Obsidian does)
 const SIZES = { s: 180, m: 240, l: 320 }
 const sizeOf = v => {
@@ -1118,122 +1118,29 @@ export function renderBase(host, o) {
     const pv = p ? p.value : null
     let chosen = [pv].flat().map(optStr).filter(Boolean)
     if (!multi) chosen = chosen.slice(0, 1)
-    const start = JSON.stringify(chosen), options = c.field.options.map(x => ({ ...x }))
-    for (const x of chosen) if (!options.some(y => y.value === x)) options.push({ value: x, color: optionColor(x), count: 0 })
-    let q = '', act = -1, coloring = null, recolored = false
-    const canColor = canSave()
+    const start = JSON.stringify(chosen)
+    let S = null
     const P = openPop(td, `[data-path="${CSS.escape(row.path)}"] [data-col="${CSS.escape(id)}"]`, (el, P) => {
-      el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', lab)
-      const field = h('div', 'bv-sel-field'), inp = h('input', 'bv-sel-input'), hint = h('div', 'bv-pop-label'), list = h('div', 'bv-sel-list')
-      const lid = 'bv-l' + Math.random().toString(36).slice(2, 8)
-      list.id = lid; list.setAttribute('role', 'listbox'); if (multi) list.setAttribute('aria-multiselectable', 'true')
-      inp.setAttribute('role', 'combobox'); inp.setAttribute('aria-controls', lid); inp.setAttribute('aria-expanded', 'true'); inp.setAttribute('aria-label', lab)
-      inp.autocomplete = 'off'; inp.spellcheck = false
-      el.append(field, hint, list)
-      let items = []
-      field.append(inp)
-      // pills go before the input; moving the input itself would drop its focus
-      const paintField = () => {
-        while (field.firstChild !== inp) field.firstChild.remove()
-        inp.before(...chosen.map((x, i) => {
-          const t = pill(x, colorIn({ options }, x)), b = h('button', 'bv-pill-x'); b.type = 'button'; b.tabIndex = -1; b.innerHTML = IC.x; b.setAttribute('aria-label', 'Remove ' + x)
-          b.onpointerdown = e => e.preventDefault(); b.onclick = () => { chosen.splice(i, 1); if (!multi) return P.close(true, true); paintField(); paintList(); if (!coarse()) inp.focus() }
-          t.append(b); return t
-        }))
-        inp.placeholder = chosen.length ? '' : multi ? 'Search or add options…' : 'Search or create an option…'
-      }
-      const rowEl = (i, main, on, opt) => {
-        const r = h('div', 'bv-opt'); r.id = lid + '-' + i; r.setAttribute('role', 'option')
-        r.append(main)
-        if (opt) {
-          const sel = chosen.includes(opt.value); r.setAttribute('aria-selected', String(sel))
-          if (sel) r.append(Object.assign(h('span', 'bv-opt-check'), { innerHTML: IC.check }))
-          if (canColor) {
-            const m = h('button', 'bv-opt-more'); m.type = 'button'; m.tabIndex = -1; m.innerHTML = IC.more; m.setAttribute('aria-label', 'Colour for ' + opt.value); m.title = 'Colour'
-            m.onpointerdown = e => e.preventDefault(); m.onclick = e => { e.stopPropagation(); coloring = opt; act = COLORS.indexOf(opt.color); paintList(); if (!coarse()) inp.focus() }
-            r.append(m)
-          }
-        }
-        r.onpointerdown = e => e.preventDefault()
-        r.onpointermove = () => { if (act !== i) { act = i; mark() } }
-        r.onclick = on
-        return r
-      }
-      const mark = () => {
-        list.querySelectorAll('.bv-opt').forEach((r, i) => r.classList.toggle('is-act', i === act))
-        const a = list.children[act]; if (a?.classList.contains('bv-opt')) { inp.setAttribute('aria-activedescendant', a.id); a.scrollIntoView({ block: 'nearest' }) } else inp.removeAttribute('aria-activedescendant')
-      }
-      const paintList = () => {
-        list.replaceChildren()
-        if (coloring) {
-          hint.replaceChildren()
-          const bk = h('button', 'bv-pop-back'); bk.type = 'button'; bk.innerHTML = IC.back; bk.setAttribute('aria-label', 'Back to options'); bk.tabIndex = -1
-          bk.onpointerdown = e => e.preventDefault(); bk.onclick = () => { coloring = null; act = -1; paintList(); if (!coarse()) inp.focus() }
-          hint.append(bk, 'Colour for ', pill(coloring.value, coloring.color))
-          items = COLORS.map(col => ({ col }))
-          COLORS.forEach((col, i) => {
-            const main = h('span', 'bv-swatch-row'); main.append(h('span', 'bv-swatch bv-c-' + col), COLOR_LABEL[col])
-            const r = rowEl(i, main, () => recolor(coloring, col))
-            r.setAttribute('aria-selected', String(col === coloring.color))
-            if (col === coloring.color) r.append(Object.assign(h('span', 'bv-opt-check'), { innerHTML: IC.check }))
-            list.append(r)
-          })
-          return mark()
-        }
-        const t = q.trim(), lq = t.toLowerCase()
-        const hits = options.filter(x => !lq || x.value.toLowerCase().includes(lq))
-        items = hits.map(opt => ({ opt }))
-        if (t && !options.some(x => x.value.toLowerCase() === lq)) items.push({ create: t })
-        hint.textContent = !options.length && !t ? 'Type to create the first option' : multi ? 'Select options or create one' : 'Select an option or create one'
-        items.forEach((it, i) => {
-          if (it.opt) list.append(rowEl(i, pill(it.opt.value, it.opt.color), () => choose(it), it.opt))
-          else { const m = h('span', 'bv-opt-create'); m.append('Create ', pill(it.create, optionColor(it.create))); list.append(rowEl(i, m, () => choose(it))) }
-        })
-        if (!items.length) list.append(h('p', 'bv-pop-empty', 'No matching options.'))
-        mark()
-      }
-      const choose = it => {
-        let opt = it.opt
-        if (it.create) { opt = { value: it.create, color: optionColor(it.create), count: 0 }; options.push(opt) }
-        if (!multi) { chosen = [opt.value]; return P.close(true, true) }
-        chosen = chosen.includes(opt.value) ? chosen.filter(x => x !== opt.value) : [...chosen, opt.value]
-        q = ''; inp.value = ''
-        paintField(); paintList(); act = options.indexOf(opt); mark(); if (!coarse()) inp.focus()
-      }
-      async function recolor(opt, col) {
-        coloring = null; act = options.indexOf(opt)
-        if (col !== opt.color) {
-          const prev = opt.color; opt.color = col
+      S = buildPicker(el, P, {
+        label: lab, multi, chosen, options: c.field.options, canColor: canSave(),
+        async recolor(opt, col, options) {
           const keep = options.filter(x => x.configured || x === opt).map(x => ({ value: x.value, color: x.color }))
-          try { await saveText(t => editBase(t, { type: 'property', id, key: 'options', value: keep })); opt.configured = true; recolored = true; c.field.options = options.map(x => ({ ...x })) }
-          catch (e) { opt.color = prev; toast(e) }
-        }
-        if (!P.closed) { paintField(); paintList(); if (!coarse()) inp.focus() }
-      }
-      inp.oninput = () => { q = inp.value; coloring = null; paintList(); act = q.trim() ? 0 : -1; mark() }
-      inp.onkeydown = e => {
-        if (e.isComposing) return
-        const n = items.length
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (n) { act = act < 0 ? (e.key === 'ArrowDown' ? 0 : n - 1) : (act + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; mark() } }
-        else if (e.key === 'Enter') { e.preventDefault(); if (act >= 0 && items[act]) list.children[act].click(); else P.close(true, true) }
-        else if (e.key === 'Escape') { e.preventDefault(); if (coloring) { coloring = null; act = -1; paintList() } else P.close(true, true) }
-        else if (e.key === 'Tab') { e.preventDefault(); P.close(true, true) }
-        else if (e.key === 'Backspace' && !inp.value && chosen.length && !coloring) { e.preventDefault(); chosen.pop(); paintField(); paintList(); if (!multi) mark() }
-        else if (e.key === 'ArrowRight' && canColor && !coloring && items[act]?.opt && inp.selectionStart === inp.value.length) { e.preventDefault(); coloring = items[act].opt; act = COLORS.indexOf(coloring.color); paintList() }
-        else if (e.key === 'ArrowLeft' && coloring) { e.preventDefault(); act = options.indexOf(coloring); coloring = null; paintList(); mark() }
-      }
-      paintField(); paintList()
-      P.focus = inp
+          try { await saveText(t => editBase(t, { type: 'property', id, key: 'options', value: keep })) }
+          catch (e) { toast(e); throw e }
+          c.field.options = options.map(x => x === opt ? { ...x, configured: true } : { ...x })
+        },
+      })
     }, {
       cover: true, cls: 'bv-sel',
       onClose: commit => {
         td.classList.remove('bv-open')
-        const changed = commit && JSON.stringify(chosen) !== start
+        const now = S.chosen
+        const changed = commit && JSON.stringify(now) !== start
         if (changed) {
-          row.cells[id] = multi ? [...chosen] : chosen[0] ?? null
+          row.cells[id] = multi ? [...now] : now[0] ?? null
           td.replaceChildren(value(v, id, row))
-          save(row.path, k, multi ? [...chosen] : chosen[0] ?? null)
-        } else if (recolored) draw()
+          save(row.path, k, multi ? [...now] : now[0] ?? null)
+        } else if (S.recolored) draw()
       },
     })
     td.classList.add('bv-open')
