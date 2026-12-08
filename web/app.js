@@ -45,6 +45,7 @@ const I = {
   page: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/>'),
   folder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/>'),
   chev: svg('<path d="M6 4l4 4-4 4"/>'),
+  chevDown: svg('<path d="M4 6l4 4 4-4"/>'),
   more: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
   plus: svg('<path d="M8 3v10M3 8h10"/>'),
   newFolder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/><path d="M8 7.5v3.5M6.25 9.25h3.5"/>'),
@@ -660,14 +661,15 @@ function buildShell() {
       manageIn(S.home) && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => pickUpload(S.home) })),
     // a user's New page / folder / Upload go into My notes (S.home); the owner's into the top level ('')
     manageIn(S.home) && el('div.side-actions', {},
-      el('button.side-btn.side-new', { type: 'button', 'aria-haspopup': 'menu',
-        // beside the row, as its › says (a phone: a sheet along the bottom)
-        onclick: e => {
-          const b = e.currentTarget, r = b.getBoundingClientRect();
-          if (pop && pop.anchor === b) return closePop();
-          openMenu([['Page', () => createNote(S.home)], ['Folder', () => createFolder(S.home)], ['Database', () => createDatabase(S.home)], ['Journal', () => createJournal(S.home)]], b, { x: r.right + 4, y: r.top });
-        } },
-        el('span', { html: I.plus }), 'New', el('span.side-chev', { html: I.chev }))),
+      // New page, and at its end ▾ for the rest (its menu drops from the ▾)
+      el('div.side-split', {},
+        el('button.side-new', { type: 'button', onclick: () => createNote(S.home) }, el('span', { html: I.plus }), 'New page'),
+        el('button.side-more', { type: 'button', title: 'New folder, database or journal', 'aria-label': 'New folder, database or journal', 'aria-haspopup': 'menu', html: I.chevDown,
+          onclick: e => {
+            const b = e.currentTarget;
+            if (pop && pop.anchor === b) return closePop();
+            openMenu([['Folder', () => createFolder(S.home)], ['Database', () => createDatabase(S.home)], ['Journal', () => createJournal(S.home)]], b);
+          } }))),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
       el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.people }), 'Sharing'),
