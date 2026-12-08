@@ -348,7 +348,8 @@ function ev(n, cx) {
   switch (n.t) {
     case 'lit': return n.v
     case 'arr': return n.items.map(x => ev(x, cx))
-    case 'id': return n.name === 'note' || n.name === 'file' || n.name === 'formula' ? new NS(n.name, cx.note) : n.name === 'this' ? new NS('this', cx.self) : prop(cx.note, n.name)
+    case 'id': if (cx.vars && own(cx.vars, n.name)) return cx.vars[n.name]
+      return n.name === 'note' || n.name === 'file' || n.name === 'formula' ? new NS(n.name, cx.note) : n.name === 'this' ? new NS('this', cx.self) : prop(cx.note, n.name)
     case 'un': { const a = ev(n.a, cx); return n.op === '!' ? !truthy(a) : typeof a === 'number' ? -a : a instanceof Dur ? new Dur(-a.ms, -a.mo) : null }
     case 'mem': return member(ev(n.o, cx), n.name, cx)
     case 'idx': {
@@ -384,7 +385,8 @@ function member(o, k, cx) {
   }
   if (o instanceof Dur) { const U = { days: DAY, hours: 36e5, minutes: 6e4, seconds: 1e3, milliseconds: 1 }; if (own(U, k)) return Math.trunc(o.total / U[k]) }
   if (o instanceof Link && (k === 'path' || k === 'display')) return k === 'path' ? o.path ?? linkPath(o, cx) : o.text
-  if (isObj(o) && own(o, k)) return o[k]
+  // an object's key (a page's properties): empty when that page doesn't have it, any case as a fallback
+  if (isObj(o)) { if (own(o, k)) return o[k]; const lk = String(k).toLowerCase(), hit = Object.keys(o).find(x => x.toLowerCase() === lk); return hit ? o[hit] : null }
   err(cx, `Unknown property "${k}" on ${typeName(o)}`)
   return null
 }
@@ -413,6 +415,20 @@ function call(n, cx) {
     return null
   }
   if (f.t !== 'mem') { err(cx, 'That is not a function'); return null }
+  // list.map(…), filter(…), reduce(…, start): the expression runs for each item, with value, index (and acc)
+  if (f.name === 'map' || f.name === 'filter' || f.name === 'reduce') {
+    const o = ev(f.o, cx)
+    if (o == null) return null
+    if (!Array.isArray(o)) { err(cx, `Unknown method "${f.name}()" on ${typeName(o)}`); return null }
+    const x = n.args[0]
+    if (!x) { err(cx, `${f.name}() needs an expression`); return null }
+    const at = (value, index, acc) => ev(x, { ...cx, vars: { ...cx.vars, value, index, ...(f.name === 'reduce' ? { acc } : {}) } })
+    if (f.name === 'map') return o.map((v, i) => at(v, i))
+    if (f.name === 'filter') return o.filter((v, i) => truthy(at(v, i)))
+    let acc = n.args[1] ? ev(n.args[1], cx) : null
+    o.forEach((v, i) => { acc = at(v, i, acc) })
+    return acc
+  }
   return method(ev(f.o, cx), f.name, A(), cx)
 }
 const tagNorm = t => String(t).replace(/^#/, '').toLowerCase()
@@ -429,10 +445,19 @@ function method(o, k, a, cx) {
     if (k === 'hasProperty') return prop(note, str(a[0])) != null || own(note.props, str(a[0]))
     if (k === 'asLink') { const l = new Link(note.path, a[0] == null ? note.file.basename : str(a[0])); l.path = note.path; return l }
   }
+  // the note a link points at (a relation's pages: rel.map(value.asFile().properties.Hours))
+  if (o instanceof Link && (k === 'asFile' || k === 'linksTo')) {
+    const p = linkPath(o, cx), note = p ? cx.byPath?.get(p) ?? null : null
+    if (k === 'asFile') return note ? new NS('file', note) : null
+    const other = a[0] instanceof NS ? a[0].note?.path : a[0] instanceof Link ? linkPath(a[0], cx) : a[0] == null ? null : cx.resolve?.(str(a[0]), cx.note?.path) ?? null
+    return !!(note && other && fileLinks(note).some(l => linkPath(l, cx) === other))
+  }
   if (Array.isArray(o)) {
     const has = x => o.some(y => eq(y, x, cx))
     const L = { contains: () => has(a[0]), containsAll: () => a.flat().every(has), containsAny: () => a.flat().some(has), join: () => o.map(str).join(a[0] == null ? ', ' : str(a[0])),
-      unique: () => o.filter((x, i) => o.findIndex(y => eq(x, y, cx)) === i) }
+      unique: () => o.filter((x, i) => o.findIndex(y => eq(x, y, cx)) === i),
+      sort: () => [...o].sort((x, y) => sortCmp(x, y, 1)), reverse: () => [...o].reverse(), flat: () => o.flat(),
+      slice: () => o.slice(a[0] ?? 0, a[1] ?? undefined) }
     if (own(L, k)) return L[k]()
   }
   if (o instanceof Date) {
@@ -440,7 +465,7 @@ function method(o, k, a, cx) {
     if (k === 'date') return mkDate(new Date(o.getFullYear(), o.getMonth(), o.getDate()), true)
   }
   if (typeof o === 'number') {
-    const N = { toFixed: () => o.toFixed(a[0] ?? 0), round: () => { const m = 10 ** (a[0] ?? 0); return Math.round(o * m) / m } }
+    const N = { toFixed: () => o.toFixed(a[0] ?? 0), round: () => { const m = 10 ** (a[0] ?? 0); return Math.round(o * m) / m }, abs: () => Math.abs(o), ceil: () => Math.ceil(o), floor: () => Math.floor(o) }
     if (own(N, k)) return N[k]()
   }
   if (typeof o === 'string' || o instanceof Link) {
@@ -495,13 +520,14 @@ function arith(op, a, b) {
 
 /** evaluate one expression for one note (handy for tests and previews) */
 export function evaluate(src, note = null, opts = {}) {
-  const cx = context({ formulas: opts.formulas }, [], opts)
+  const cx = context({ formulas: opts.formulas }, arr(opts.notes), opts)
   const v = evalSrc(String(src), { ...cx, note, fc: new Map(), fs: [] }, 'expression')
   return { value: v, errors: [...cx.errs] }
 }
 function context(config, notes, o) {
   const self = notes.find(n => n.path === o.thisPath) || (o.thisPath ? { path: o.thisPath, props: {}, file: fileInfo(o.thisPath, {}) } : null)
-  return { self, now: o.now != null ? new Date(o.now) : new Date(), resolve: o.resolve, errs: new Set(), F: new Map(pairs(config.formulas)), basePath: o.basePath ?? o.thisPath ?? null }
+  // byPath: every note by path, for links to them (link.asFile())
+  return { self, now: o.now != null ? new Date(o.now) : new Date(), resolve: o.resolve, errs: new Set(), F: new Map(pairs(config.formulas)), basePath: o.basePath ?? o.thisPath ?? null, byPath: new Map(notes.map(n => [n.path, n])) }
 }
 
 // ------------------------------------------------------------ notes
@@ -577,11 +603,11 @@ export function makeResolver(paths) {
 
 // ------------------------------------------------------------ property types and options
 // A burrow extension Obsidian ignores: properties: {id: {type, options: [{value, color}]}}.
-export const PROP_TYPES = ['text', 'select', 'multiselect', 'checkbox', 'date', 'number']
+export const PROP_TYPES = ['text', 'select', 'multiselect', 'checkbox', 'date', 'number', 'relation']
 export function normType(t) {
   const s = String(t ?? '').toLowerCase().replace(/[-_\s]/g, '')
   return s === 'multiselect' || s === 'multi' ? 'multiselect' : s === 'select' ? 'select' : s === 'checkbox' || s === 'bool' || s === 'boolean' ? 'checkbox'
-    : s === 'date' || s === 'datetime' ? 'date' : s === 'number' ? 'number' : s === 'text' || s === 'string' ? 'text' : null
+    : s === 'date' || s === 'datetime' ? 'date' : s === 'number' ? 'number' : s === 'text' || s === 'string' ? 'text' : s === 'relation' ? 'relation' : null
 }
 function propConfig(P, id) {
   if (!isObj(P)) return null
@@ -642,7 +668,50 @@ export function propertyField(config, notes, id) {
     const rest = [...counts.values()].filter(c => !seen.has(c.value)).sort((a, b) => b.count - a.count || coll.compare(a.value, b.value))
     for (const c of rest) opts.push({ value: c.value, color: optionColor(c.value), count: c.count, configured: false })
   }
-  return { type, inferred, configured: !!cfg, options: opts }
+  return { type, inferred, configured: !!cfg, options: opts, ...(type === 'relation' ? { database: pc?.database != null ? String(pc.database) : null } : {}) }
+}
+
+// ------------------------------------------------------------ relations and rollups
+// A relation is a property holding links to pages of another database (Tasks: ["[[Write copy]]", "[[Design]]"]);
+// its column's config says which database: properties: {note.Tasks: {type: relation, database: Tasks/Tasks.base}}.
+// A rollup is a formula column over a relation, written in Obsidian's formula language so Obsidian computes
+// it too; its config keeps what it was made from (properties: {formula.Hours: {rollup: {…}}}) for editing.
+export const ROLLUPS = [
+  ['show', 'Show values'], ['count', 'COUNT', 'pages'], ['counta', 'COUNTA', 'values'], ['unique', 'COUNTUNIQUE', 'different values'],
+  ['sum', 'SUM'], ['average', 'AVERAGE'], ['min', 'MIN'], ['max', 'MAX'], ['checked', 'Checked'], ['percent', 'Percent checked'],
+]
+const ident = k => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !['note', 'file', 'formula', 'this', 'true', 'false', 'null', 'value', 'index', 'acc'].includes(k)
+const jsq = k => '"' + String(k).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+/** the formula of a rollup {relation, property, fn}: property null means the related pages themselves */
+export function rollupFormula({ relation, property, fn }) {
+  const rel = 'list(' + (ident(relation) ? relation : 'note[' + jsq(relation) + ']') + ')'
+  if (fn === 'count') return rel + '.length'
+  const vals = property == null || property === '' ? rel
+    : rel + '.map(value.asFile().properties' + (ident(property) ? '.' + property : '[' + jsq(property) + ']') + ')'
+  const has = vals + '.filter(!value.isEmpty())', sum = has + '.reduce(acc + number(value), 0)'
+  switch (fn) {
+    case 'counta': return has + '.length'
+    case 'unique': return has + '.unique().length'
+    case 'sum': return sum
+    case 'average': return 'if(' + has + '.length > 0, ' + sum + ' / ' + has + '.length)'
+    case 'min': return has + '.sort()[0]'
+    case 'max': return has + '.sort().reverse()[0]'
+    case 'checked': return vals + '.filter(value == true).length'
+    case 'percent': return 'if(' + rel + '.length > 0, (' + vals + '.filter(value == true).length / ' + rel + '.length * 100).round() + "%")'
+    default: return has
+  }
+}
+/** a formula column's rollup, when its formula is still the one made from it */
+export function rollupOf(config, id) {
+  const pc = propConfig(config?.properties, id), r = pc?.rollup, name = String(id).replace(/^formula\./, '')
+  if (!isObj(r) || r.relation == null) return null
+  const ru = { relation: String(r.relation), property: r.property == null ? null : String(r.property), fn: String(r.function ?? r.fn ?? 'show') }
+  return String(config?.formulas?.[name] ?? '') === rollupFormula(ru) ? ru : null
+}
+/** the pages a relation to `base` can point at: the database's rows */
+export const relationRows = (base, notes) => {
+  const dir = String(base || '').includes('/') ? base.slice(0, base.lastIndexOf('/')) : ''
+  return arr(notes).filter(n => /\.md$/i.test(n.path) && (!dir || n.path.startsWith(dir + '/')) && dbRow(base, n.path))
 }
 
 // ------------------------------------------------------------ views
@@ -851,6 +920,7 @@ export function editBase(text, edit) {
   if (!edit || (doc && doc.k !== 'map')) return text
   const ve = doc?.entries.find(e => e.key === 'views'), items = ve?.node?.k === 'list' ? ve.node.items : null
   if (edit.type === 'property') return editProperty(text, doc, ve, splice, edit, L)
+  if (edit.type === 'formula') return editFormula(doc, ve, splice, edit, L)
   if (edit.type === 'view-delete' || edit.type === 'view-move' || edit.type === 'view-duplicate') return editViews(text, edit)
   if (edit.type === 'view-add') {
     const v = isObj(edit.view) ? { type: 'table', ...edit.view } : { type: edit.viewType || 'table', name: String(edit.name ?? 'View') }
@@ -914,6 +984,30 @@ function editProperty(text, doc, ve, splice, edit, L) {
   if (same(M.v[key], value)) return text
   if (value == null && M.entries.length === 1 && P.entries.length > 1) return splice(ie.line, ie.end - ie.line, [])
   return splice(ke.line, ke.end - ke.line, value == null ? [] : emit(key, value, ke.ind, ke.node?.k === 'list' ? ke.node.ind - ke.ind : 2))
+}
+// formulas[name] = value (null removes it). Only that formula's lines change; a flow map is rewritten as a block.
+function editFormula(doc, ve, splice, edit, L) {
+  const name = String(edit.name ?? ''), value = edit.value == null ? null : String(edit.value)
+  const text = L.join('\n')
+  if (!name) return text
+  const fe = doc?.entries.find(e => e.key === 'formulas')
+  if (!fe) {
+    if (value == null) return text
+    const add = emit('formulas', { [name]: value }, 0)
+    const pe = doc?.entries.find(e => e.key === 'properties')
+    return pe ? splice(pe.line, 0, add) : ve ? splice(ve.line, 0, add) : splice(L.at(-1) === '' ? L.length - 1 : L.length, 0, add)
+  }
+  if (fe.node?.k !== 'map') {
+    const F = isObj(doc.v.formulas) ? { ...doc.v.formulas } : {}
+    if ((F[name] ?? null) === value) return text
+    if (value == null) delete F[name]; else F[name] = value
+    return splice(fe.line, fe.end - fe.line, emit('formulas', Object.keys(F).length ? F : null, fe.ind))
+  }
+  const M = fe.node, e = M.entries.find(x => x.key === name)
+  if (!e) return value == null ? text : splice(M.entries.at(-1).end, 0, emit(name, value, M.ind))
+  if (String(M.v[name] ?? '') === (value ?? '') && value != null) return text
+  if (value == null && M.entries.length === 1) return splice(fe.line, fe.end - fe.line, [])
+  return splice(e.line, e.end - e.line, value == null ? [] : emit(name, value, e.ind))
 }
 // Whole views as blocks of lines: delete, move or copy one. The view's own lines (comments inside it
 // included) move byte for byte; nothing else changes. Only block-style `views:` lists are handled.

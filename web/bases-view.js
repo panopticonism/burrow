@@ -1,7 +1,7 @@
 // Bases: renders a .base file's views (table, cards, list) from the notes' front matter.
 // renderBase(host, {text, path, thisPath, viewName, readOnly, embed, data}); `data` is the shell's
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, optionColor, COLORS, PROP_TYPES } from './bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows } from './bases.js'
 import { fmParse } from './md.js'
 import { asSheet } from './touch.js'
 import { buildPicker } from './picker.js'
@@ -46,8 +46,10 @@ const TYPE_IC = {
   link: svg('<path d="M7 9.25a2.5 2.5 0 0 0 3.5 0l2-2A2.5 2.5 0 0 0 9 3.75l-.5.5M9 6.75a2.5 2.5 0 0 0-3.5 0l-2 2A2.5 2.5 0 0 0 7 12.25l.5-.5"/>'),
   file: svg('<path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/>'),
   formula: svg('<path d="M10.75 2.75c-1.5 0-2 .75-2.25 2l-1.5 7c-.25 1.25-.75 1.75-2.25 1.75M5.5 6.5h5"/>'),
+  relation: svg('<path d="M3 5.5h7.5M8.25 3.25l2.25 2.25-2.25 2.25M13 10.5H5.5M7.75 8.25L5.5 10.5l2.25 2.25"/>'),
+  rollup: svg('<path d="M11.5 3H4.5l4 5-4 5h7"/>'),
 }
-const TYPE_LABEL = { text: 'Text', select: 'Select', multiselect: 'Multi-select', checkbox: 'Checkbox', date: 'Date', number: 'Number', link: 'Link' }
+const TYPE_LABEL = { text: 'Text', select: 'Select', multiselect: 'Multi-select', checkbox: 'Checkbox', date: 'Date', number: 'Number', link: 'Link', relation: 'Relation', rollup: 'Rollup', formula: 'Formula' }
 // card sizes: the minimum card width in px, saved to the view as cardSize (a number, as Obsidian does)
 const SIZES = { s: 180, m: 240, l: 320 }
 const sizeOf = v => {
@@ -492,7 +494,8 @@ export function renderBase(host, o) {
   function headMenu(b, v, c) {
     if (pop && pop.anchor === b) return pop.close(false)
     const s = st.sort && st.sort.view === v.name && st.sort.id === c.id ? st.sort.dir : null
-    openPop(b, `[data-col-head="${CSS.escape(c.id)}"] .bv-th`, (el, P) => {
+    const sel = `[data-col-head="${CSS.escape(c.id)}"] .bv-th`
+    openPop(b, sel, (el, P) => {
       menuKeys(el, P)
       const sort = dir => () => { st.sort = dir ? { view: v.name, id: c.id, dir } : null; P.close(false, true); draw() }
       el.append(mi('Sort ascending', IC.up, sort('ASC'), s === 'ASC'), mi('Sort descending', IC.down, sort('DESC'), s === 'DESC'))
@@ -500,7 +503,7 @@ export function renderBase(host, o) {
       if (canSave()) {
         const ids = colIds(v), i = ids.indexOf(c.id)
         el.append(h('hr'), mi('Rename…', IC.rename, () => renameCol(el, P, v, c)))
-        const sel = `[data-col-head="${CSS.escape(c.id)}"] .bv-th`, at = i < 0 ? ids.length : i
+        const at = i < 0 ? ids.length : i
         el.append(mi('Insert column left', IC.plus, () => { P.close(false); addColMenu(b, v, at, sel) }))
         el.append(mi('Insert column right', IC.plus, () => { P.close(false); addColMenu(b, v, at + 1, sel) }))
         if (i > 0) el.append(mi('Move left', IC.left, () => { P.close(false, true); moveCol(v, c.id, i - 1) }))
@@ -516,8 +519,19 @@ export function renderBase(host, o) {
         const set = ty => () => { P.close(false, true); change(t => editBase(t, { type: 'property', id: c.id, key: 'type', value: ty })) }
         const auto = h('span'); auto.append('Automatic', h('span', 'bv-mi-note', TYPE_LABEL[c.field.inferred] || 'Text'))
         el.append(mi(auto, TYPE_IC[c.field.inferred] || TYPE_IC.text, set(null), !c.field.configured))
-        for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], set(t), c.field.configured && c.field.type === t))
+        // the database list takes this menu's place (no closing and reopening)
+        const pickDb = () => { el.replaceChildren(); dbList(el, P, c.field.database, d => relink(c, d, v)); P.place(); focusFirst(el) }
+        for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], t === 'relation' ? (c.field.type === 'relation' ? () => P.close(false, true) : pickDb) : set(t), c.field.configured && c.field.type === t))
+        if (c.field.type === 'relation') {
+          // which database it points at, and a way to change it
+          el.append(h('hr'), h('div', 'bv-pop-label', 'Related database'))
+          const db = c.field.database, it = mi(db ? dbName(db) : 'Choose a database…', IC.base, pickDb)
+          if (db) it.append(h('span', 'bv-mi-note', 'Change…'))
+          el.append(it)
+        }
       }
+      const ru = /^formula\./.test(c.id) && canSave() ? rollupOf(parsed.config, c.id) : null
+      if (ru) el.append(h('hr'), mi('Edit rollup…', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, id: c.id, ru }) }))
       // Delete column: out of every view of this table (Hide is this view only). The pages keep their
       // values, which other tables and Obsidian may use, so Insert column can bring it back.
       if (canSave() && colIds(v).length > 1) {
@@ -612,12 +626,15 @@ export function renderBase(host, o) {
       const taken = new Set([...allCols(v).flatMap(c => [c.id, c.label]), ...shown].map(x => String(x).toLowerCase()))
       const free = base => { let n = base; for (let k = 2; taken.has(n.toLowerCase()); k++) n = base + ' ' + k; return n }
       const focusCol = id => host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true })
-      const add = (id, ty) => {
+      const add = (id, ty, db) => {
+        if (ty === 'relation' && db === undefined) { el.replaceChildren(); dbList(el, P, null, d => add(id, ty, d)); P.place(); return focusFirst(el) }
+        // a relation without a typed name is named after its database
+        if (id == null) id = free(ty === 'relation' && db ? dbName(db) : TYPE_LABEL[ty] || 'Property')
         P.close(false, true)
         const ids = colIds(v); ids.splice(Math.min(at, ids.length), 0, id)
         change(t => {
           const x = editBase(t, { type: 'order', view: v.name, order: ids })
-          return ty ? editBase(x, { type: 'property', id, key: 'type', value: ty }) : x
+          return ty === 'relation' ? setRelation(x, id, db) : ty ? editBase(x, { type: 'property', id, key: 'type', value: ty }) : x
         }).then(() => focusCol(id))
       }
       const exItem = c => { const it = mi(c.label, colIcon(c), () => add(c.id)); if (c.label !== c.id) it.append(h('span', 'bv-mi-note', c.id)); return it }
@@ -681,7 +698,8 @@ export function renderBase(host, o) {
         else if (!same && !/^(file|formula|this)\./.test(q)) {
           if (hits.length) list.append(h('hr'))
           list.append(h('div', 'bv-pop-label', q ? 'New property “' + q + '” as' : 'New property'))
-          for (const ty of PROP_TYPES) list.append(mi(TYPE_LABEL[ty], TYPE_IC[ty], () => add(q || free(TYPE_LABEL[ty]), ty)))
+          for (const ty of PROP_TYPES) list.append(mi(TYPE_LABEL[ty], TYPE_IC[ty], () => add(q || (ty === 'relation' ? null : free(TYPE_LABEL[ty])), ty)))
+          list.append(mi('Rollup', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, at, name: q }) }))
         }
       }
       inp.oninput = paint
@@ -699,6 +717,147 @@ export function renderBase(host, o) {
       P.focus = inp
     }, { cls: 'bv-menu bv-addmenu' })
     if (!coarse()) pop.focus.focus()
+  }
+
+  // ---- relations and rollups
+  // databases a relation can point at: bases in a folder of their own name
+  const databases = () => (data.paths?.() || []).filter(p => /\.base$/i.test(p) && p.includes('/') && stemOf(p) === p.split('/').slice(-2, -1)[0]).sort((a, b) => dbName(a).localeCompare(dbName(b)))
+  const dbName = p => stemOf(p)
+  const setRelation = (t, id, db) => editBase(editBase(t, { type: 'property', id, key: 'type', value: 'relation' }), { type: 'property', id, key: 'database', value: db })
+  // the relation columns of this base: [{name, database}]
+  const relations = () => Object.entries(parsed.config?.properties || {}).filter(([id, pc]) => pc && normType(pc.type) === 'relation' && propKey(id)).map(([id, pc]) => ({ name: propKey(id), database: pc.database != null ? String(pc.database) : null }))
+  // the databases a relation can point at, the current one ticked; each with the folder it's in
+  function dbMenu(anchor, sel, current, pick) {
+    openPop(anchor, sel, (el, P) => { menuKeys(el, P); dbList(el, P, current, pick) }, { cls: 'bv-menu' })
+    focusFirst(pop.el)
+  }
+  function dbList(el, P, current, pick) {
+    const dbs = databases()
+    el.append(h('div', 'bv-pop-label', 'Relate to pages of'))
+    if (!dbs.length) el.append(h('p', 'bv-pop-empty', 'There are no databases yet.'))
+    for (const d of dbs) {
+      const where = d === o.path ? 'this database' : d.split('/').slice(0, -2).join(' › ') || 'top level'
+      const it = mi(dbName(d), IC.base, () => { P.close(false, true); if (d !== current) pick(d) }, d === current)
+      it.insertBefore(h('span', 'bv-mi-note', where), it.querySelector('.bv-mi-check'))
+      el.append(it)
+    }
+  }
+  // a relation pointed at another database: its links (to pages of the old one) are emptied in this database's
+  // pages, after asking when there are any, and then the column points at the new one
+  async function relink(c, db, v) {
+    const k = propKey(c.id), had = new Map()
+    for (const n of [...relationRows(o.path, notes), ...v.groups.flatMap(g => g.rows).map(r => ({ path: r.path, props: notes.find(n => n.path === r.path)?.props || {} }))])
+      if (k && !had.has(n.path)) { const x = Object.keys(n.props).find(key => key.toLowerCase() === k.toLowerCase()); if (x && [n.props[x]].flat().some(y => y != null && y !== '')) had.set(n.path, x) }
+    const name = c.label || c.id
+    if (had.size) {
+      const ok = await confirmDlg({ title: `Relate ${name} to ${dbName(db)}?`, body: `In this column, ${had.size === 1 ? 'one page links' : had.size + ' pages link'} to pages of ${c.field.database ? dbName(c.field.database) : 'another database'}. Changing the database removes those links.`, ok: 'Change database' })
+      if (!ok) return
+    }
+    // a column named after its database (or not named at all) takes the new database's name
+    const old = c.field.database ? dbName(c.field.database) : null, k0 = propKey(c.id) || c.id
+    const follow = name.toLowerCase() === k0.toLowerCase() || (old && name.toLowerCase() === old.toLowerCase())
+    if (!(await change(x => {
+      x = setRelation(x, c.id, db)
+      return follow ? editBase(x, { type: 'property', id: c.id, key: 'displayName', value: dbName(db) === k0 ? null : dbName(db) }) : x
+    }))) return
+    let failed = 0
+    for (const [path, key] of had) { try { await data.updateProp(path, key, null) } catch { failed++ } }
+    const now = follow ? dbName(db) : name
+    data.notify?.(failed ? `${now} now relates to ${dbName(db)}, but ${failed} page${failed === 1 ? '' : 's'} couldn’t be cleared.` : follow ? `${name} is now ${now}, related to pages of ${dbName(db)}.` : `${name} now relates to pages of ${dbName(db)}.`)
+  }
+  // a rollup: a relation, a property of its pages and what to do with them, saved as an Obsidian formula.
+  // e: {sel, at, name} for a new column, {sel, id, ru} to edit one
+  function rollupMenu(anchor, v, e) {
+    const rels = relations()
+    openPop(anchor, e.sel, (el, P) => {
+      const form = h('form', 'bv-pop-form bv-rollup')
+      el.append(h('div', 'bv-pop-label', e.id ? 'Rollup' : 'New rollup'))
+      if (!rels.length) {
+        el.append(h('p', 'bv-pop-empty', 'A rollup sums, counts or shows what related pages have. Add a Relation column first.'))
+        return
+      }
+      const field = (lab, ctl) => { const l = h('label', 'bv-rf'); l.append(h('span', 'bv-rf-l', lab), ctl); return l }
+      const sel = (opts, cur) => { const x = h('select', 'bv-input'); for (const [val, text] of opts) { const op = h('option', null, text); op.value = val; if (val === cur) op.selected = true; x.append(op) } return x }
+      const name = h('input', 'bv-input'); name.value = e.id ? e.id.slice(8) : e.name || ''; name.placeholder = 'Rollup'; name.autocomplete = 'off'
+      const rel = sel(rels.map(r => [r.name, r.name + (r.database ? ' → ' + dbName(r.database) : '')]), e.ru?.relation ?? rels[0].name)
+      const prop = h('select', 'bv-input'), fn = sel(ROLLUPS.map(([k, n, w]) => [k, w ? n + ' · ' + w : n]), e.ru?.fn ?? 'sum')
+      const fillProps = keep => {
+        const r = rels.find(x => x.name === rel.value), keys = new Map()
+        for (const n of relationRows(r?.database, notes)) for (const k of Object.keys(n.props)) keys.set(k, (keys.get(k) || 0) + 1)
+        const ks = [...keys].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(x => x[0])
+        prop.replaceChildren()
+        for (const [val, text] of [['', 'The pages themselves'], ...ks.map(k => [k, k])]) { const op = h('option', null, text); op.value = val; prop.append(op) }
+        prop.value = keep != null && [...prop.options].some(x => x.value === keep) ? keep : ks.includes('Hours') ? 'Hours' : ks[0] ?? ''
+      }
+      fillProps(e.ru ? e.ru.property ?? '' : null)
+      rel.onchange = () => fillProps(prop.value)
+      const ok = h('button', 'bv-btn bv-primary', e.id ? 'Save' : 'Add rollup'); ok.type = 'submit'
+      form.append(...(e.id ? [] : [field('Name', name)]), field('Relation', rel), field('Property', prop), field('Calculate', fn), ok)
+      form.onsubmit = ev => {
+        ev.preventDefault()
+        const ru = { relation: rel.value, property: prop.value || null, fn: fn.value }
+        const taken = new Set(Object.keys(parsed.config?.formulas || {}).map(x => x.toLowerCase()))
+        let nm = e.id ? e.id.slice(8) : (name.value.trim().replace(/[.:#[\]]/g, ' ').trim() || (ROLLUPS.find(x => x[0] === ru.fn)?.[1] ?? 'Rollup') + ' ' + (ru.property || ru.relation))
+        if (!e.id) for (let k = 2, b0 = nm; taken.has(nm.toLowerCase()); k++) nm = b0 + ' ' + k
+        const id = 'formula.' + nm
+        P.close(false, true)
+        change(t => {
+          let x = editBase(t, { type: 'formula', name: nm, value: rollupFormula(ru) })
+          x = editBase(x, { type: 'property', id, key: 'rollup', value: { relation: ru.relation, property: ru.property, function: ru.fn } })
+          if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
+          return x
+        })
+      }
+      form.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); P.close(false, true) } })
+      el.append(form)
+      P.focus = e.id ? rel : name
+    }, { cls: 'bv-menu bv-addmenu' })
+    if (!coarse()) pop.focus?.focus()
+  }
+  // the pages of a relation cell: the related database's rows, searchable, ticked when linked.
+  // Saved once, when it closes, as a list of [[links]]; links it can't place are kept as they were.
+  function relPick(td, v, id, row, p, field) {
+    if (pop && pop.anchor === td) return
+    if (!field.database) return toast(new Error('Choose this relation’s database first: open the column’s menu and pick Relation.'))
+    const k = keyOf(v, id), res = resolverFor(data)
+    const raw = p ? [p.value].flat().filter(x => x != null && x !== '').map(String) : []
+    const cands = relationRows(field.database, notes).filter(n => n.path !== row.path).sort((a, b) => stemOf(a.path).localeCompare(stemOf(b.path)))
+    const at = x => { const m = /^\[\[([^\]|#]+)/.exec(x.trim()); return m ? res(m[1], row.path) : null }
+    const chosen = new Set(raw.map(at).filter(Boolean)), start = [...chosen].sort().join('\n')
+    const others = raw.filter(x => !at(x) || !cands.some(n => n.path === at(x)))
+    const md = (data.paths?.() || []).filter(x => /\.md$/i.test(x)), base = x => stemOf(x).toLowerCase()
+    const linkFor = path => { const b = base(path), one = md.filter(x => base(x) === b).length <= 1; return '[[' + (one ? stemOf(path) : path.replace(/\.md$/i, '')) + ']]' }
+    openPop(td, `[data-path="${CSS.escape(row.path)}"] [data-col="${CSS.escape(id)}"]`, (el, P) => {
+      menuKeys(el, P)
+      const inp = h('input', 'bv-pop-input'), list = h('div', 'bv-pop-list')
+      inp.placeholder = 'Find a page in ' + dbName(field.database); inp.autocomplete = 'off'; inp.spellcheck = false
+      const head = h('div', 'bv-pop-form'); head.append(inp); el.append(head, list)
+      const paint = () => {
+        const q = inp.value.trim().toLowerCase()
+        const hits = cands.filter(n => !q || stemOf(n.path).toLowerCase().includes(q)).sort((a, b) => (chosen.has(b.path) - chosen.has(a.path)) || 0).slice(0, 60)
+        list.replaceChildren(...hits.map(n => mi(stemOf(n.path), TYPE_IC.file, () => { chosen.has(n.path) ? chosen.delete(n.path) : chosen.add(n.path); const f = document.activeElement === inp; paint(); f && inp.focus() }, chosen.has(n.path))))
+        if (!hits.length) list.append(h('p', 'bv-pop-empty', cands.length ? 'No page matches.' : dbName(field.database) + ' has no pages yet.'))
+      }
+      inp.oninput = paint
+      inp.onkeydown = ev => {
+        if (ev.key === 'ArrowDown') { ev.preventDefault(); list.querySelector('.bv-mi')?.focus() }
+        else if (ev.key === 'Enter') { ev.preventDefault(); list.querySelector('.bv-mi')?.click() }
+        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); P.close(true, true) }
+      }
+      paint()
+      P.focus = inp
+    }, {
+      cover: true, cls: 'bv-sel bv-relpick',
+      onClose: () => {
+        td.classList.remove('bv-open')
+        if ([...chosen].sort().join('\n') === start) return
+        const keep = cands.filter(n => chosen.has(n.path)).map(n => raw.find(x => at(x) === n.path) ?? linkFor(n.path))
+        const val = [...keep, ...others]
+        save(row.path, k, val.length ? val : null)
+      },
+    })
+    td.classList.add('bv-open')
+    if (!coarse()) pop.focus.focus({ preventScroll: true })
   }
 
   // ---- views: add, rename, duplicate, change type, move, delete. Names are unique; the last view stays.
@@ -1076,6 +1235,7 @@ export function renderBase(host, o) {
     if (p === undefined) return toast(new Error('This note’s properties use YAML that can’t be edited here.'))
     const field = colOf(v, id)?.field
     if (isPick(field)) return pick(td, v, id, row, p, field.type === 'multiselect')
+    if (field?.type === 'relation') return relPick(td, v, id, row, p, field)
     const type = field?.configured ? { checkbox: 'bool', date: 'date', number: 'number', text: p?.type === 'list' ? 'list' : 'text' }[field.type] : p && p.type !== 'empty' ? p.type : colType(v, k)
     if (type === 'bool') return
     td.classList.add('bv-editing')
@@ -1233,7 +1393,7 @@ export function renderBase(host, o) {
       const th = h('th'), b = h('button', 'bv-th'), s = st.sort && st.sort.view === v.name && st.sort.id === c.id ? st.sort.dir : null
       th.dataset.colHead = c.id
       b.type = 'button'; b.setAttribute('aria-haspopup', 'menu')
-      const ty = isTitle(c.id) ? null : c.kind === 'formula' ? 'formula' : c.kind === 'file' ? 'file' : c.field?.type
+      const ty = isTitle(c.id) ? null : c.kind === 'formula' ? (rollupOf(parsed.config, c.id) ? 'rollup' : 'formula') : c.kind === 'file' ? 'file' : c.field?.type
       if (ty && TYPE_IC[ty]) b.append(Object.assign(h('span', 'bv-th-ic'), { innerHTML: TYPE_IC[ty] }))
       b.append(h('span', 'bv-th-t', c.label || c.id))
       b.title = (c.label || c.id) + (ty && TYPE_LABEL[ty] ? ' · ' + TYPE_LABEL[ty] : '')

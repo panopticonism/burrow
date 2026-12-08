@@ -414,3 +414,14 @@
 .bv-row-more svg { width: 15px; height: 15px; }
 @media (hover: none) { .bv-table td .bv-row-more { opacity: .7; width: 32px; height: 32px; } }
 .bv-mi.bv-danger { color: var(--danger); }
+/* the rollup form: name, relation, property, calculation */
+.bv-rollup { gap: 8px; padding: 6px 8px 8px; min-width: 260px; }
+.bv-rf { display: flex; flex-direction: column; gap: 3px; }
+.bv-rf-l { font-size: 12px; color: var(--muted); }
+.bv-rollup select.bv-input, .bv-rollup input.bv-input { width: 100%; box-sizing: border-box; }
+.bv-rollup .bv-primary { align-self: flex-end; margin-top: 2px; background: var(--accent); color: var(--accent-fg, #fff); border-color: transparent; }
+.bv-rollup .bv-primary:hover { filter: brightness(1.06); }
+.bv-rollup .bv-input { border-color: var(--border); box-shadow: none; }
+.bv-rollup .bv-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint); }
+.bv-rollup select.bv-input { appearance: none; padding-right: 24px; cursor: pointer;
+  background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5L8 10l3.5-3.5'/%3E%3C/svg%3E") right 6px center / 14px no-repeat; }

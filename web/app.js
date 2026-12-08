@@ -3096,6 +3096,7 @@ const BASE_DATA = {
   open: p => setHash(p),
   updateProp,
   toast: e => toastErr(e),
+  notify: m => toast(m),
   subscribe(f) { PROPS.subs.add(f); return () => PROPS.subs.delete(f); },
 };
 function baseData(path) {

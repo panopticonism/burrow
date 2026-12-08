@@ -876,3 +876,49 @@ views:
   assert.deepEqual(r.errors, [])
   assert.deepEqual(r.view.propKeys, ['rating', 'status', 'tags'])
 })
+
+test('relations and rollups: list lambdas, link.asFile() and the rollup formulas', async () => {
+  const { rollupFormula, rollupOf, relationRows, ROLLUPS } = await import('../web/bases.js')
+  const P = ['T/T.base', 'T/A.md', 'T/B.md', 'T/C.md', 'P/X.md'], R = makeResolver(P)
+  const notes = toNotes([
+    { path: 'T/A.md', fm: 'Hours: 3\nDone: true\n' }, { path: 'T/B.md', fm: 'Hours: 4.5\nDone: false\n' }, { path: 'T/C.md', fm: 'Done: true\n' },
+    { path: 'P/X.md', fm: 'My tasks:\n  - "[[A]]"\n  - "[[B]]"\n  - "[[C]]"\n  - "[[Gone]]"\n' },
+  ], R)
+  const x = notes[3], run = (fn, property) => {
+    const r = evaluate(rollupFormula({ relation: 'My tasks', property, fn }), x, { resolve: R, notes })
+    assert.deepEqual(r.errors, [], fn)
+    return r.value
+  }
+  assert.equal(run('count', 'Hours'), 4)
+  assert.equal(run('counta', 'Hours'), 2)
+  assert.equal(run('sum', 'Hours'), 7.5)
+  assert.equal(run('average', 'Hours'), 3.75)
+  assert.equal(run('min', 'Hours'), 3)
+  assert.equal(run('max', 'Hours'), 4.5)
+  assert.equal(run('unique', 'Done'), 2)
+  assert.equal(run('checked', 'Done'), 2)
+  assert.equal(run('percent', 'Done'), '50%')
+  assert.deepEqual(run('show', 'Hours'), [3, 4.5])
+  assert.equal(ROLLUPS.length, 10)
+  // the lambdas on their own
+  const ev = s => evaluate(s, x, { resolve: R, notes }).value
+  assert.deepEqual(ev('[1, 2, 3].map(value * 10 + index)'), [10, 21, 32])
+  assert.deepEqual(ev('[1, 2, 3, 4].filter(value > 2)'), [3, 4])
+  assert.equal(ev('[1, 2, 3].reduce(acc + value, 10)'), 16)
+  assert.deepEqual(ev('[3, 1, 2].sort().reverse()'), [3, 2, 1])
+  assert.equal(ev('(-2.5).abs().ceil()'), 3)
+  // a rollup's config counts only while its formula is the one made from it
+  const ru = { relation: 'tasks', property: 'hours', function: 'sum' }
+  const cfg = { formulas: { H: rollupFormula({ relation: 'tasks', property: 'hours', fn: 'sum' }) }, properties: { 'formula.H': { rollup: ru } } }
+  assert.deepEqual(rollupOf(cfg, 'formula.H'), { relation: 'tasks', property: 'hours', fn: 'sum' })
+  assert.equal(rollupOf({ ...cfg, formulas: { H: '1' } }, 'formula.H'), null)
+  assert.deepEqual(relationRows('T/T.base', notes).map(n => n.path), ['T/A.md', 'T/B.md', 'T/C.md'])
+  // a relation column's type and database
+  const f = propertyField({ properties: { tasks: { type: 'relation', database: 'T/T.base' } } }, notes, 'tasks')
+  assert.equal(f.type, 'relation'); assert.equal(f.database, 'T/T.base')
+  // formulas written into a .base and removed again, the rest byte for byte
+  const t0 = 'filters:\n  and:\n    - file.ext == "md"\nviews:\n  - type: table\n    name: T\n'
+  const t1 = editBase(t0, { type: 'formula', name: 'H', value: 'a + "b"' })
+  assert.equal(parseBase(t1).config.formulas.H, 'a + "b"')
+  assert.equal(editBase(t1, { type: 'formula', name: 'H', value: null }), t0)
+})
