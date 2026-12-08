@@ -76,12 +76,12 @@ git pull && docker compose up -d --build
 
 ### Prebuilt image
 
-Every release is also published as a ready-made image for x86_64 and arm64, so the server doesn't have to build anything: `ghcr.io/panopticonism/burrow` with tags `0.3.2` (exact), `0.3` (latest patch) and `latest`. To use it, replace `build: .` with the image in `docker-compose.yml`:
+Every release is also published as a ready-made image for x86_64 and arm64, so the server doesn't have to build anything: `ghcr.io/panopticonism/burrow` with tags `0.4.0` (exact), `0.4` (latest patch) and `latest`. To use it, replace `build: .` with the image in `docker-compose.yml`:
 
 ```yaml
 services:
   burrow:
-    image: ghcr.io/panopticonism/burrow:0.3   # instead of build: .
+    image: ghcr.io/panopticonism/burrow:0.4   # instead of build: .
 ```
 
 Then update with `docker compose pull && docker compose up -d`.
