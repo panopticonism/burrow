@@ -928,3 +928,23 @@ test('formula cells round-trip: =, \\= and a | inside a formula string', () => {
   assert.equal(inlineToText('\\=5'), '=5')
   assert.equal(viaDom('\\=5'), '\\=5')
 })
+
+test('text colour and highlight: written as Obsidian does, read back exactly', () => {
+  for (const md of ['a ==hi== b', 'x <mark style="background: #e5484d40;">red</mark> y', '<span style="color: #d44c47">red **b**</span>',
+    '<mark>plain</mark>', '<span style="color: tomato">custom</span>', '**==bold hl==**', '==a <span style="color: #337ea9">blue</span> b==',
+    'a == b == c', '<span style="x">kept</span>', '<span style="color: #d44c47"><span style="color: #337ea9">in</span> out</span>']) {
+    assert.equal(viaDom(md), md, md)
+  }
+  // typed text that looks like a highlight is escaped
+  const t = s => htmlToInline(el('div', {}, [txt(s)]))
+  assert.equal(inlineToText(t('==not==')), '==not==')
+  assert.equal(inlineToText(t('<mark>x</mark>')), '<mark>x</mark>')
+  // marks applied in the editor (data-fg / data-hl), and "" taking a colour off
+  const D = (...k) => el('div', {}, k), T = txt
+  assert.equal(htmlToInline(D(T('a '), el('span', { 'data-fg': 'red' }, [T('b')]))), 'a <span style="color: #d44c47">b</span>')
+  assert.equal(htmlToInline(D(el('mark', { 'data-hl': 'yellow' }, [T('x')]))), '==x==')
+  assert.equal(htmlToInline(D(el('mark', { 'data-hl': 'blue' }, [T('x')]))), '<mark style="background: #2e8fd940;">x</mark>')
+  assert.equal(htmlToInline(D(el('span', { 'data-fg': 'red' }, [T('a '), el('span', { 'data-fg': '' }, [T('b')])]))), '<span style="color: #d44c47">a </span>b')
+  // recolouring drops the old way of writing it
+  assert.equal(htmlToInline(D(el('span', { 'data-fg': 'tomato', 'data-md': '<span style="color: tomato">|</span>' }, [el('span', { 'data-fg': 'green' }, [T('c')])]))), '<span style="color: #448361">c</span>')
+})

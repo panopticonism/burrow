@@ -663,3 +663,53 @@ div.bw-sel { cursor: auto; }
 .bw-hm-sub { display: grid; color: var(--faint); }
 .bw-hmenu .menu-item.is-current { font-weight: 600; }
 .bw-hmenu .bw-hm-back { color: var(--muted); }
+
+/* Text colour and highlight (md.js: ==text==, <mark style>, <span style="color">). Highlights are soft tints
+   (a little stronger than the option colours'); text colours their own, so both read in light and dark. Colours from elsewhere keep their
+   own inline style. */
+:root {
+  --tc-gray: #787774; --tc-brown: #9f6b53; --tc-orange: #c4620a; --tc-yellow: #a77b16; --tc-green: #3d7a55;
+  --tc-blue: #2f74a3; --tc-purple: #8358ab; --tc-pink: #b8437f; --tc-red: #c8413b;
+  --mk-gray: #ebe9e4; --mk-brown: #f1e5da; --mk-orange: #fbe2cc; --mk-yellow: #f7ebbe; --mk-green: #dcede0;
+  --mk-blue: #dae7f5; --mk-purple: #e9e0f5; --mk-pink: #f6deea; --mk-red: #f8dbd6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tc-gray: #a3a29e; --tc-brown: #c9a183; --tc-orange: #f0a35e; --tc-yellow: #e3c262; --tc-green: #7dc49a;
+    --tc-blue: #7ab8e6; --tc-purple: #bf9ee6; --tc-pink: #ec8fbf; --tc-red: #f2847b;
+    --mk-gray: #45433e; --mk-brown: #4f3d30; --mk-orange: #5a3a22; --mk-yellow: #54481f; --mk-green: #2a4733;
+    --mk-blue: #243d55; --mk-purple: #413353; --mk-pink: #542f42; --mk-red: #582f2a;
+  }
+}
+mark.md-hl { color: inherit; border-radius: 3px; padding: 0 .1em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+mark.md-hl:not([class*="md-hl-"]) { background: none; }
+.md-hl-gray { background: var(--mk-gray); } .md-hl-brown { background: var(--mk-brown); }
+.md-hl-orange { background: var(--mk-orange); } .md-hl-yellow { background: var(--mk-yellow); }
+.md-hl-green { background: var(--mk-green); } .md-hl-blue { background: var(--mk-blue); }
+.md-hl-purple { background: var(--mk-purple); } .md-hl-pink { background: var(--mk-pink); }
+.md-hl-red { background: var(--mk-red); }
+.md-fg-gray { color: var(--tc-gray); } .md-fg-brown { color: var(--tc-brown); } .md-fg-orange { color: var(--tc-orange); }
+.md-fg-yellow { color: var(--tc-yellow); } .md-fg-green { color: var(--tc-green); } .md-fg-blue { color: var(--tc-blue); }
+.md-fg-purple { color: var(--tc-purple); } .md-fg-pink { color: var(--tc-pink); } .md-fg-red { color: var(--tc-red); }
+
+/* The format bar over selected text (fmtbar.js) and its colour menu */
+.fmtbar { position: fixed; z-index: 60; display: flex; align-items: center; gap: 1px; padding: 3px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--bg); box-shadow: 0 6px 20px -6px rgba(30, 25, 15, .22), 0 1px 3px rgba(30, 25, 15, .08); }
+.fmtbar[hidden] { display: none; }
+.fmtbar-btn { display: grid; place-items: center; height: 28px; min-width: 28px; padding: 0 5px; border: 0; border-radius: 5px;
+  background: none; color: var(--muted); cursor: pointer; }
+.fmtbar-btn:hover, .fmtbar-btn.pressed { background: var(--hover); color: var(--fg); }
+.fmtbar-color { display: flex; gap: 1px; padding: 0 4px 0 6px; }
+.fmtbar-color svg { width: 12px; height: 12px; }
+.fmtbar-a { font-size: 14px; font-weight: 600; line-height: 1; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.fmtbar-sep { width: 1px; align-self: stretch; margin: 4px 3px; background: var(--border); }
+.fmtbar-menu { position: fixed; z-index: 61; padding: 6px 8px 8px; }
+.fmtbar-label { padding: 4px 2px 6px; font-size: 12px; color: var(--muted); }
+.fmtbar-swatches { display: grid; grid-template-columns: repeat(10, 24px); gap: 4px; }
+.fmtbar-swatches + .fmtbar-label { margin-top: 6px; }
+.fmtbar-sw { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 5px;
+  background: var(--bg); color: var(--fg); font-size: 13px; font-weight: 600; cursor: pointer; }
+.fmtbar-sw:hover { border-color: color-mix(in srgb, var(--fg) 35%, var(--border)); }
+.fmtbar-sw[aria-checked="true"] { box-shadow: 0 0 0 2px var(--accent); border-color: transparent; }
+.fmtbar-sw-hl.fmtbar-sw-none { background: linear-gradient(135deg, transparent 46%, var(--muted) 47%, var(--muted) 53%, transparent 54%), var(--bg); }
+@media print { .fmtbar, .fmtbar-menu { display: none !important; } }

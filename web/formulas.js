@@ -27,7 +27,8 @@
 
 import { parse, serialize, inlineToText, fmtSpec } from './md.js'
 
-export const isFormula = s => typeof s === 'string' && s[0] === '='
+// a cell starting with = is a formula; one starting with == is a highlight (==text==), never a formula
+export const isFormula = s => typeof s === 'string' && s[0] === '=' && s[1] !== '='
 
 // ------------------------------------------------------------------ numbers
 

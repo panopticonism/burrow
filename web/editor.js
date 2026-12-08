@@ -15,6 +15,7 @@ import { editTable, tableCan, widthOf } from './tables.js'
 import { asSheet } from './touch.js'
 import { openPicker, openMenu, pill } from './picker.js'
 import { attachKeyBar } from './kbbar.js'
+import { attachFmtBar } from './fmtbar.js'
 import { attachHandle } from './handle.js'
 const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
 // an element that brings up the on-screen keyboard when focused
@@ -509,6 +510,7 @@ export class Editor {
     this.links = attachLinks(this, opts.links || {})
     this.kbar = attachKeyBar(this)
     if (!this.ro) this.handle = attachHandle(this)
+    if (!this.ro) this.fmtbar = attachFmtBar(this)
   }
 
   // ---------------------------------------------------------- public API
@@ -584,6 +586,7 @@ export class Editor {
   destroy() {
     this.slash?.destroy()
     this.kbar?.destroy()
+    this.fmtbar?.destroy()
     this.handle?.destroy()
     this.links?.destroy?.()
     this.kmenu?.()
@@ -2339,7 +2342,7 @@ export class Editor {
     const b = this.get(td.closest('.bw-b').dataset.id), r = +td.dataset.r, c = +td.dataset.c
     if ((td.classList.contains('bw-fx') && !td.classList.contains('bw-fx-edit')) || td.classList.contains('bw-nf')) return b.rows[r][c]
     const v = htmlToInline(td).replace(/\n/g, ' ')
-    if (v[0] === '=') return td.textContent.replace(/[\n ]/g, ' ')
+    if (isFormula(v)) return td.textContent.replace(/[\n ]/g, ' ')
     return v.startsWith('\\\\=') ? v.slice(1) : v
   }
   // the formula source with its references coloured; caret at plain offset `at`
@@ -3103,6 +3106,7 @@ export class Editor {
       const kk = k.toLowerCase()
       const cmd = kk === 'b' && !e.shiftKey ? 'bold' : kk === 'i' && !e.shiftKey ? 'italic' : kk === 'u' && !e.shiftKey ? 'underline' : kk === 's' && e.shiftKey ? 'strikeThrough' : null
       if (cmd) { e.preventDefault(); return this.formatMulti(cmd, R) }
+      if (kk === 'h' && e.shiftKey) { e.preventDefault(); return this.toggleHighlight() }
       if (kk === 'e' || kk === 'k' || k === 'Enter') e.preventDefault()
     }
   }
@@ -3185,6 +3189,7 @@ export class Editor {
     const k = e.key.toLowerCase()
     const cmd = k === 'b' && !e.shiftKey ? 'bold' : k === 'i' && !e.shiftKey ? 'italic' : k === 'u' && !e.shiftKey ? 'underline' : k === 's' && e.shiftKey ? 'strikeThrough' : null
     if (cmd) { e.preventDefault(); this.record(); this.exec(cmd); this.sync(t); return true }
+    if (k === 'h' && e.shiftKey) { e.preventDefault(); this.toggleHighlight(); return true }
     if (k === 'e') { e.preventDefault(); this.inlineCode(t); return true }
     if (k === 'k') {
       e.preventDefault()
@@ -3202,6 +3207,49 @@ export class Editor {
     else { b.text = htmlToInline(t); markEmpty(t) }
     this.changed()
   }
+
+  // Colour the selected text: k 'c' (text colour) or 'h' (highlight), v a colour name, or '' to take it off.
+  // Works across blocks, in table cells and callout titles; undoable. Returns whether anything changed.
+  applyColor(k, v) {
+    if (this.ro) return false
+    const s = sel()
+    if (!s.rangeCount || s.isCollapsed) return false
+    const r = s.getRangeAt(0)
+    if (!this.root.contains(r.commonAncestorContainer) && r.commonAncestorContainer !== this.root) return false
+    const hosts = [...this.root.querySelectorAll('.bw-t, .bw-cell, .bw-co-title')].filter(t => r.intersectsNode(t))
+    if (!hosts.length) return false
+    const st = this.selState()
+    this.record()
+    let any = false
+    for (const t of hosts) {
+      const x = document.createRange()
+      x.selectNodeContents(t)
+      if (t.contains(r.startContainer)) x.setStart(r.startContainer, r.startOffset)
+      if (t.contains(r.endContainer)) x.setEnd(r.endContainer, r.endOffset)
+      if (x.collapsed || !x.toString()) continue
+      const w = document.createElement(k === 'h' ? 'mark' : 'span')
+      w.setAttribute(k === 'h' ? 'data-hl' : 'data-fg', v)
+      w.append(x.extractContents())
+      x.insertNode(w)
+      const b = this.get(t.closest('.bw-b')?.dataset.id)
+      if (!b) continue
+      if (t.classList.contains('bw-cell')) b.rows[+t.dataset.r][+t.dataset.c] = this.cellText(t)
+      else if (t.classList.contains('bw-co-title')) b.title = htmlToInline(t).replace(/\n/g, ' ')
+      else b.text = htmlToInline(t)
+      any = true
+    }
+    this.render()
+    this.restoreSel(st)
+    if (any) this.changed()
+    return any
+  }
+  // the colour of the selection's start, as {c, h} (for the colour menu, and ⌘⇧H toggling)
+  selColor() {
+    const s = sel(), n = s.rangeCount && elOf(s.getRangeAt(0).startContainer)
+    // a selection starting at a text node's very end begins in what follows
+    return { c: n?.closest?.('[data-fg]')?.dataset.fg || '', h: n?.closest?.('[data-hl]')?.dataset.hl || '' }
+  }
+  toggleHighlight() { return this.applyColor('h', this.selColor().h === 'yellow' ? '' : 'yellow') }
 
   inlineCode(t) {
     const s = sel()

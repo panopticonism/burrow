@@ -1744,7 +1744,7 @@ const MD_SHORTCUTS = [
   ['```mermaid ↵', 'Diagram'], ['| a | b | ↵', 'Table'],
 ];
 const KEYS = [
-  [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], ['[[', 'Link to a page'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'],
+  [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], ['[[', 'Link to a page'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'], [MOD + (isMac ? '⇧H' : 'Shift+H'), 'Highlight'],
   [MOD + (isMac ? '↵' : 'Enter'), 'Toggle to-do'], ['Tab / ' + (isMac ? '⇧Tab' : 'Shift+Tab'), 'Indent / outdent'],
   [MOD + (isMac ? '⇧↑ / ⌘⇧↓' : 'Shift+↑ / ↓'), 'Table: insert a row above / below'], [isMac ? '⇧F10' : 'Shift+F10', 'Table menu (or right-click a cell)'],
   ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],

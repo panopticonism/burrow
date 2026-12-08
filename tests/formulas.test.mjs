@@ -365,3 +365,10 @@ test('column formats: display', () => {
   for (const r of [2, 3, 4]) assert.equal(formatCell(R.get(0, r, 1) && ['=TODAY()', '="t"', '=1/0'][r - 2], R.get(0, r, 1), 'kr', no), null)
   assert.equal(formatCell('=A2*100000', R.get(0, 5, 1), 'kr:0', no), '34.000 kr')
 })
+
+test('a cell starting with a highlight is not a formula', async () => {
+  const { isFormula } = await import('../web/formulas.js')
+  assert.equal(isFormula('==Checked twice=='), false)
+  assert.equal(isFormula('=A1+1'), true)
+  assert.equal(isFormula('='), true)
+})

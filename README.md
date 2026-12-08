@@ -16,7 +16,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Editor:** blocks with a `/` menu and markdown shortcuts: headings 1–6, bullet and numbered lists, checkboxes, toggles, quotes, callouts (`> [!NOTE]`, foldable `> [!tip]+ Title`), code blocks with highlighting, dividers, tables, [mermaid](https://mermaid.js.org) diagrams and LaTeX math (`$…$`, `$$…$$`, rendered with [KaTeX](https://katex.org)).
 - **Selection and undo:** select across blocks, copy as markdown, and undo/redo every change.
 - **Block handle:** hover a block for ⋮⋮ at its left: drag it to move the block with what's nested under it, or click it to turn it into another kind of block, duplicate it or delete it.
-- **Links:** inline **bold**, *italic*, ~~strike~~, `code` and links. Link to pages with `[[` or ⌘K; renaming or moving a page rewrites every link to it.
+- **Links:** inline **bold**, *italic*, ~~strike~~, `code`, links, text colours and highlights (from the bar over selected text, or ⌘⇧H; written `==text==` and `<span style="color: …">` as Obsidian reads them). Link to pages with `[[` or ⌘K; renaming or moving a page rewrites every link to it.
 - **Search:** ⌘P jumps to any page, file or folder by name; ⌘⇧F searches every note, with highlighted matches and filters (see **Search**).
 - **Tables:** fit, full width or extra wide; rows, columns, number formats and width from a menu above the table or a right-click; cells starting with `=` are spreadsheet formulas (see **Tables**).
 - **Images and files:** paste or drop files (or type `/file` to pick them) to upload them. `![[image.png]]` shows the image, PDFs get a preview, and every attachment opens in a viewer.

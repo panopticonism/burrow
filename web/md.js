@@ -1094,6 +1094,68 @@ function autolink(t) {
   return out + escapeHtml(t.slice(last))
 }
 
+// ------------------------------------------------------------ colours
+// Text colour and highlight, written so Obsidian shows them too: a yellow highlight is ==text==, another
+// colour <mark style="background: #…">text</mark> (as Obsidian's Highlightr writes it), a text colour
+// <span style="color: #…">text</span>. The palette is the option colours'; colours from elsewhere are kept
+// as written and shown as they are.
+export const FG_HEX = { gray: '#787774', brown: '#9f6b53', orange: '#d9730d', yellow: '#cb912f', green: '#448361', blue: '#337ea9', purple: '#9065b0', pink: '#c14c8a', red: '#d44c47' }
+export const BG_HEX = { gray: '#8c8b8840', brown: '#a2735a40', orange: '#f0890040', yellow: '#f5c40066', green: '#3ba55d40', blue: '#2e8fd940', purple: '#9b5fd640', pink: '#e0559e40', red: '#e5484d40' }
+const SAFE_COLOR = /^(#[0-9a-f]{3,8}|[a-z]{3,20}|rgba?\([\d\s.,%]{5,40}\))$/i
+const colorName = (v, map) => { const x = String(v).trim().toLowerCase(); return Object.keys(map).find(k => map[k] === x) || (SAFE_COLOR.test(x) ? x : null) }
+const isName = v => Object.hasOwn(FG_HEX, v)
+// how a mark is written: [open, close]
+function colorTags(k, v) {
+  if (k === 'h') return v === 'yellow' ? ['==', '=='] : [`<mark style="background: ${isName(v) ? BG_HEX[v] : v};">`, '</mark>']
+  return [`<span style="color: ${isName(v) ? FG_HEX[v] : v}">`, '</span>']
+}
+function colorEl(k, v, written, inner) {
+  const tag = k === 'h' ? 'mark' : 'span', cls = k === 'h' ? 'md-hl' : 'md-fg'
+  const look = isName(v) ? ` class="${cls} ${cls}-${v}"` : ` class="${cls}" style="${k === 'h' ? 'background' : 'color'}: ${escapeHtml(v)}"`
+  return `<${tag}${look} data-${k === 'h' ? 'hl' : 'fg'}="${escapeHtml(v)}" data-md="${escapeHtml(written)}">${inner}</${tag}>`
+}
+// ==text==: not around whitespace, and not part of a longer run of =
+function hlAt(s, i) {
+  if (s[i + 2] === '=' || !s[i + 2] || WS.test(s[i + 2]) || s[i - 1] === '=') return null
+  for (let j = s.indexOf('==', i + 3); j > 0; j = s.indexOf('==', j + 1)) {
+    if (s[j - 1] === '\\' || s[j - 1] === '\n') return null
+    if (WS.test(s[j - 1]) || s[j + 2] === '=') continue
+    if (s.slice(i + 2, j).includes('\n\n')) return null
+    const inner = inl(s.slice(i + 2, j))
+    // a highlight inside a highlight can't be told apart once read: left as written
+    if (inner.includes(' data-hl="')) return null
+    return { html: colorEl('h', 'yellow', '==|==', inner), end: j + 2 }
+  }
+  return null
+}
+// the matching close of a tag that may nest (<span> in <span>)
+function closeOf(s, from, name) {
+  const re = new RegExp(`<(/?)${name}\\b[^>]*>`, 'gi')
+  re.lastIndex = from
+  let d = 1, m
+  while ((m = re.exec(s))) { d += m[1] ? -1 : 1; if (!d) return { at: m.index, end: m.index + m[0].length } }
+  return null
+}
+function colorTagAt(s, i) {
+  const head = s.slice(i, i + 200)
+  let m = /^<mark(?:\s+style="([^"<>]*)")?\s*>/i.exec(head), k, v
+  if (m) {
+    k = 'h'
+    if (m[1] == null) v = 'yellow'
+    else { const d = /^\s*background(?:-color)?\s*:\s*([^;]+?)\s*;?\s*$/i.exec(m[1]); v = d && colorName(d[1], BG_HEX) }
+  } else if ((m = /^<span\s+style="([^"<>]*)"\s*>/i.exec(head))) {
+    k = 'c'
+    const d = /^\s*color\s*:\s*([^;]+?)\s*;?\s*$/i.exec(m[1]); v = d && colorName(d[1], FG_HEX)
+  }
+  if (!m || !v) return null
+  const c = closeOf(s, i + m[0].length, k === 'h' ? 'mark' : 'span')
+  if (!c || c.at === i + m[0].length) return null
+  const inner = inl(s.slice(i + m[0].length, c.at))
+  // a colour inside the same kind of colour can't be told apart once read: left as written
+  if (inner.includes(k === 'h' ? ' data-hl="' : ' data-fg="')) return null
+  return { html: colorEl(k, v, m[0] + '|' + s.slice(c.at, c.end), inner), end: c.end }
+}
+
 function inl(s) {
   let out = '', buf = '', i = 0
   const flush = () => { if (buf) { out += inLink ? escapeHtml(buf) : autolink(buf); buf = '' } }
@@ -1130,9 +1192,16 @@ function inl(s) {
       const r = link(s, c === '!' ? i + 1 : i, c === '!')
       if (r) { flush(); out += r.html; i = r.end; continue }
     }
+    if (c === '=' && s[i + 1] === '=') {
+      const r = hlAt(s, i)
+      if (r) { flush(); out += r.html; i = r.end; continue }
+      const L = run(s, i, '='); buf += s.slice(i, i + L); i += L; continue
+    }
     if (c === '<') {
       const m = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i.exec(s.slice(i, i + 2048))
       if (m) { flush(); out += aTag(m[1], escapeHtml(m[1]), ' data-md="angle"'); i += m[0].length; continue }
+      const r = colorTagAt(s, i)
+      if (r) { flush(); out += r.html; i = r.end; continue }
       if (/^<u>/i.test(s.slice(i, i + 3))) {
         const e = s.toLowerCase().indexOf('</u>', i + 3)
         if (e > i + 3) {
@@ -1236,6 +1305,13 @@ function collect(node, m, out) {
       if (n === 'S' || n === 'DEL' || n === 'STRIKE' || /line-through/.test(st)) k.s = 1
       if (n === 'U' || /text-decoration[^;]*underline/.test(st)) k.u = md && /^<u>\|<\/u>$/i.test(md) ? md : '<u>|</u>'
       if (n === 'CODE') { k.code = 1; if (md) k.ch = md; else delete k.ch }
+      // colours: ours carry data-fg / data-hl ("" takes the colour off what is inside)
+      for (const [key, attr] of [['c', 'data-fg'], ['h', 'data-hl']]) {
+        const v = at(attr)
+        if (v == null) continue
+        if (v && (isName(v) || SAFE_COLOR.test(v))) { k[key] = v; if (md && md.includes('|')) k[key + 'w'] = md; else delete k[key + 'w'] }
+        else { delete k[key]; delete k[key + 'w'] }
+      }
       if (n === 'A') {
         const h = at('href')
         if (h) {
@@ -1260,7 +1336,8 @@ function escapable(t, i) {
   if ('\\*`[]$'.includes(c)) return true
   if (c === '~') return t[i - 1] === '~' || t[i + 1] === '~'
   if (c === '_') return !(ALNUM.test(t[i - 1] || '') && ALNUM.test(t[i + 1] || ''))
-  if (c === '<') return /^<(https?:\/\/|mailto:|\/?u>)/i.test(t.slice(i, i + 9))
+  if (c === '<') return /^<(https?:\/\/|mailto:|\/?u>|mark[\s>]|span\s)/i.test(t.slice(i, i + 9))
+  if (c === '=') return t[i - 1] === '=' || t[i + 1] === '='
   return false
 }
 const escAll = t => { let o = ''; for (let i = 0; i < t.length; i++) o += (escapable(t, i) ? '\\' : '') + t[i]; return o }
@@ -1271,7 +1348,7 @@ function codeSpan(t) {
   return f + pad + t + pad + f
 }
 const EMPH = { b: '**', i: '*', s: '~~' }
-const MARKS = ['a', 'b', 'i', 's', 'u']
+const MARKS = ['a', 'b', 'i', 's', 'u', 'c', 'h']
 const sameMarks = (x, y) => [...MARKS, 'code'].every(k => (x[k] || 0) === (y[k] || 0))
 const bareOk = h => /^https?:\/\/[^\s*~`[\]\\<>]+$/i.test(h) && !TRAIL.test(h) && !/(^|[^\p{L}\p{N}])_|_($|[^\p{L}\p{N}])/u.test(h)
 const atom = p => p.img || p.raw != null || p.esc
@@ -1291,6 +1368,7 @@ function chunks(pieces) {
     const P = ch[a]?.m, N = ch[b]?.m, own = ch[i].m, m = {}
     for (const k of ['b', 'i', 's']) if (own[k] && P?.[k] && N?.[k]) { m[k] = own[k]; if (own[k + 'h']) m[k + 'h'] = own[k + 'h'] }
     if (own.u && (P?.u === own.u || N?.u === own.u)) m.u = own.u
+    for (const x of ['c', 'h']) if (own[x] && (P?.[x] === own[x] || N?.[x] === own[x])) { m[x] = own[x]; if (own[x + 'w']) m[x + 'w'] = own[x + 'w'] }
     if (own.a && (P?.a === own.a || N?.a === own.a)) Object.assign(m, { a: own.a, ah: own.ah, ak: own.ak })
     if (own.ord) m.ord = own.ord.filter(k => m[k])
     ch[i] = { t: ch[i].t, m }
@@ -1302,7 +1380,7 @@ function chunks(pieces) {
 function shape(pieces) {
   const out = []
   for (const c of chunks(pieces)) {
-    const m = c.m || {}, k = [m.a || '', m.b ? 1 : 0, m.i ? 1 : 0, m.s ? 1 : 0, m.u ? 1 : 0, m.code ? 1 : 0].join('|')
+    const m = c.m || {}, k = [m.a || '', m.b ? 1 : 0, m.i ? 1 : 0, m.s ? 1 : 0, m.u ? 1 : 0, m.code ? 1 : 0, m.c || '', m.h || ''].join('|')
     if (c.img) out.push(['I', c.img.src, c.img.alt, k])
     else if (c.raw != null) out.push(['R', c.raw, k])
     else { const l = out.at(-1); if (l && l[0] === 'T' && l[2] === k) l[1] += c.t; else out.push(['T', c.t, k]) }
@@ -1384,7 +1462,7 @@ function toMd(pieces, hints, escOn) {
         stack.push({ k, v: m.a, ah: hints ? m.ah ?? null : null, ak: hints ? m.ak : null, at: out.length, plain: '', nested: false })
         out.push('[')
       } else {
-        const [o, c] = k === 'u' ? m.u.split('|') : [(hints && m[k + 'h']) || EMPH[k], (hints && m[k + 'h']) || EMPH[k]]
+        const [o, c] = k === 'u' ? m.u.split('|') : k === 'c' || k === 'h' ? (hints && m[k + 'w'] ? m[k + 'w'].split('|') : colorTags(k, m[k])) : [(hints && m[k + 'h']) || EMPH[k], (hints && m[k + 'h']) || EMPH[k]]
         stack.push({ k, v: m[k], c })
         out.push(o)
       }
