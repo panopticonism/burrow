@@ -1575,7 +1575,7 @@ export class Editor {
       db.setType(key, dbType)
     } else if (pick) {
       const had = sel?.own ? sel.options.map(o => o.value) : this.keptOpts.get(key) || []
-      fm = fmSet(fm, ok, [...had, ...items.filter(x => !had.includes(x))])
+      fm = fmSet(fm, ok, [...had, ...items.filter(x => !had.includes(x))], { after: key })
     } else if (all.some(x => x.key === ok)) {
       if (sel?.own) this.keptOpts.set(key, sel.options.map(o => o.value))
       fm = fmRemove(fm, ok)
@@ -1628,7 +1628,7 @@ export class Editor {
         let fm = fmSet(this.doc.frontmatter, key, sel.multi ? [...picked] : picked[0] ?? null)
         // a page's own options grow with what it picks; a database's come from its rows
         const known = sel.options.map(o => o.value), add = picked.filter(x => !known.includes(x))
-        if (sel.own && add.length) fm = fmSet(fm, key + OPTS, [...known, ...add])
+        if (sel.own && add.length) fm = fmSet(fm, key + OPTS, [...known, ...add], { after: key })
         this.propStep(fm, [key, 'value'])
       })
     }
@@ -1795,7 +1795,7 @@ export class Editor {
       this.propDraft = null
       let fm = fmAdd(this.doc.frontmatter, nk, val, eol)
       // a database's column already says which options there are; elsewhere the page keeps its own
-      if (pick && !this.propFields.has(nk) && !all.some(x => x.key === nk + OPTS)) fm = fmAdd(fm, nk + OPTS, [], eol)
+      if (pick && !this.propFields.has(nk) && !all.some(x => x.key === nk + OPTS)) fm = fmAdd(fm, nk + OPTS, [], eol, { after: nk })
       this.propStep(fm, [nk, d.type === 'list' ? 'item' : 'value'])
       if (pick) requestAnimationFrame(() => this.root.querySelector(`:scope > .bw-props .bw-prop[data-key="${CSS.escape(nk)}"] .bw-sel`)?.click())
       return true

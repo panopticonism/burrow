@@ -55,6 +55,8 @@ const I = {
   noEdit: svg('<g transform="scale(.6667)" stroke-width="1.95"><path d="m10 10-6.157 6.162a2 2 0 0 0-.5.833l-1.322 4.36a.5.5 0 0 0 .622.624l4.358-1.323a2 2 0 0 0 .83-.5L14 13.982"/><path d="m12.829 7.172 4.359-4.346a1 1 0 1 1 3.986 3.986l-4.353 4.353"/><path d="m15 5 4 4"/><path d="m2 2 20 20"/></g>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   clock: svg('<circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/>'),
+  prev: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
+  next: svg('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
   back: svg('<path d="M10 4L6 8l4 4"/>'),
   link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
   upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
@@ -634,7 +636,8 @@ function buildShell() {
   U.status = el('span.status', { 'aria-live': 'polite' });
   U.banner = el('div.banner', { hidden: true, role: 'alert' });
   U.ptitle = el('h1.print-title', { 'aria-hidden': 'true' });
-  U.page = el('article.page', { hidden: true }, U.ptitle, U.title, U.host);
+  U.daybar = el('div.daybar', { hidden: true });
+  U.page = el('article.page', { hidden: true }, U.ptitle, U.daybar, U.title, U.host);
   U.empty = el('div.empty', { hidden: true });
   U.viewer = el('article.viewer', { hidden: true });
   U.trash = el('div.trash-host', { hidden: true });
@@ -653,13 +656,18 @@ function buildShell() {
 
   const side = el('aside.side', {},
     el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), U.rootBtn),
-    el('div.search-wrap', {}, U.search),
+    el('div.search-wrap', {}, U.search,
+      manageIn(S.home) && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => pickUpload(S.home) })),
     // a user's New page / folder / Upload go into My notes (S.home); the owner's into the top level ('')
     manageIn(S.home) && el('div.side-actions', {},
-      el('button.side-btn', { type: 'button', onclick: () => createNote(S.home) }, el('span', { html: I.plus }), 'New page'),
-      el('button.side-btn', { type: 'button', onclick: () => createFolder(S.home) }, el('span', { html: I.newFolder }), 'New folder'),
-      el('button.side-btn', { type: 'button', title: 'A table of the pages you add to it', onclick: () => createDatabase(S.home) }, el('span', { html: I.base }), 'New database'),
-      el('button.side-btn', { type: 'button', title: 'Upload files (or drop them on a folder)', onclick: () => pickUpload(S.home) }, el('span', { html: I.upload }), 'Upload')),
+      el('button.side-btn.side-new', { type: 'button', 'aria-haspopup': 'menu',
+        // beside the row, as its › says (a phone: a sheet along the bottom)
+        onclick: e => {
+          const b = e.currentTarget, r = b.getBoundingClientRect();
+          if (pop && pop.anchor === b) return closePop();
+          openMenu([['Page', () => createNote(S.home)], ['Folder', () => createFolder(S.home)], ['Database', () => createDatabase(S.home)], ['Journal', () => createJournal(S.home)]], b, { x: r.right + 4, y: r.top });
+        } },
+        el('span', { html: I.plus }), 'New', el('span.side-chev', { html: I.chev }))),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
       el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.people }), 'Sharing'),
@@ -1048,6 +1056,97 @@ function bindTree() {
 }
 
 // ---------- item actions ----------
+// ---------- journals ----------
+// A journal is a database whose pages are days: a folder with a base of its own name that says
+// `journal: true` (Diary/Diary.base, Diary/2026-12-08.md). New › Journal makes one anywhere. Its New
+// makes a page named for today from the journal's template (rename it for another day); a day's page
+// shows its date and steps to the days around it.
+const p2 = n => String(n).padStart(2, '0');
+const ymd = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+const DAY_RE = /^(\d{4}-\d{2}-\d{2})\.md$/;
+const dateOf = day => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d); };
+const dayLabel = (day, o = { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) => dateOf(day).toLocaleDateString(undefined, o);
+const journalBase = dir => { const n = S.nodes.get(dir), l = leadOf(n); return l && /\.base$/i.test(l.path) ? l.path : null; };
+const JOURNALS = new Map(); // base path -> Promise<boolean>, refreshed when bases change
+function isJournal(dir) {
+  const bp = journalBase(dir);
+  if (!bp) return Promise.resolve(false);
+  if (!JOURNALS.has(bp)) JOURNALS.set(bp, Promise.all([import('./bases.js'), baseText(bp)]).then(([B, t]) => B.parseBase(t || '').config?.journal === true, () => false));
+  return JOURNALS.get(bp);
+}
+const journalDays = dir => (S.nodes.get(dir)?.children || []).map(n => !n.dir && DAY_RE.exec(base(n.path))?.[1]).filter(Boolean).sort();
+function journalText(folder) {
+  const q = s => /:\s|\s#|^[\s'"]|[\s]$/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s;
+  return 'journal: true\nfilters:\n  and:\n    - ' + q('file.inFolder(' + JSON.stringify(folder) + ')') + '\n    - file.ext == "md"\n'
+    + 'views:\n  - type: table\n    name: Days\n    order:\n      - file.name\n    sort:\n      - property: file.name\n        direction: DESC\n';
+}
+async function createJournal(dir) {
+  try {
+    const f = await api('POST', '/api/folder', { path: join(dir, 'Journal'), unique: true });
+    const path = join(f.path, base(f.path) + '.base');
+    await api('PUT', '/api/text', { path, content: journalText(f.path), version: null });
+    if (dir) toggleDir(dir, true);
+    await loadTree();
+    const n = S.nodes.get(f.path), open = at => { const l = leadOf(S.nodes.get(at)); openPath(l ? l.path : path); };
+    n ? renameInline(n, open) : open(f.path);
+  } catch (e) { toastErr(e); }
+}
+// a journal's usual template: one named Daily (or Day, Journal, Entry), else the only one
+const dayTemplate = dir => { const ts = templatesIn(dir); return (ts.find(x => /^(daily|day|journal|entry)/i.test(x.name)) || (ts.length === 1 ? ts[0] : null))?.path || null; };
+// New in a journal: a page named for today ("2026-12-08 2" when today's exists), opened; rename it for
+// another day
+async function newDay(dir, tpl = null) {
+  try {
+    const day = ymd(new Date()), t = tpl || dayTemplate(dir);
+    const r = await api('POST', '/api/note', { path: join(dir, day + '.md'), unique: true });
+    if (t) {
+      const src = await api('GET', '/api/note?path=' + encodeURIComponent(t));
+      await api('PUT', '/api/note', { path: r.path, content: fromTemplate(src.content, stem(base(r.path))), version: null });
+    }
+    toggleDir(dir, true);
+    await loadTree();
+    propsChanged();
+    await openNote(r.path);
+  } catch (e) { toastErr(e); }
+}
+// a journal's day: open its page, making it first (Today on a day's page)
+async function openDay(dir, day = ymd(new Date())) {
+  closeSide();
+  const path = join(dir, day + '.md');
+  if (S.nodes.get(path)) return openPath(path);
+  if (!manageIn(dir)) return toast('There’s no page for ' + dayLabel(day) + '.', 'err');
+  try {
+    const t = dayTemplate(dir);
+    try { await api('POST', '/api/note', { path }); }
+    catch (e) { if (e.status !== 409) throw e; await loadTree(); return openPath(path); } // made elsewhere meanwhile
+    if (t) {
+      const r = await api('GET', '/api/note?path=' + encodeURIComponent(t));
+      await api('PUT', '/api/note', { path, content: fromTemplate(r.content, day), version: null });
+    }
+    toggleDir(dir, true);
+    await loadTree();
+    propsChanged();
+    await openNote(path);
+  } catch (e) { toastErr(e); }
+}
+let daySeq = 0;
+async function paintDaybar() {
+  const seq = ++daySeq, path = cur && !cur.file ? cur.path : null;
+  const day = path && DAY_RE.exec(base(path))?.[1], dir = path && parentOf(path);
+  const ok = day && await isJournal(dir);
+  if (seq !== daySeq) return;
+  U.daybar.hidden = !ok;
+  if (!ok) return U.daybar.replaceChildren();
+  const all = journalDays(dir), today = ymd(new Date());
+  const prev = all.filter(d => d < day).pop(), next = all.find(d => d > day);
+  const short = d => dayLabel(d, { weekday: 'short', day: 'numeric', month: 'short' });
+  const step = (d, icon, label) => el('button.day-step', { type: 'button', html: icon, disabled: !d, title: d ? label + ': ' + short(d) : 'No ' + label.toLowerCase() + ' page',
+    'aria-label': d ? label + ' page, ' + dayLabel(d) : 'No ' + label.toLowerCase() + ' page', onclick: () => d && openDay(dir, d) });
+  const toToday = day !== today && (manageIn(dir) || S.nodes.get(join(dir, today + '.md')));
+  U.daybar.replaceChildren(step(prev, I.prev, 'Earlier'), el('span.day-date', { text: dayLabel(day) }), step(next, I.next, 'Later'),
+    ...(toToday ? [el('button.day-today', { type: 'button', text: 'Today', onclick: () => openDay(dir) })] : []));
+}
+
 async function createNote(dir) {
   try {
     const r = await api('POST', '/api/note', { path: join(dir, 'Untitled.md'), unique: true });
@@ -1616,7 +1715,7 @@ function pageMenu(anchor) {
 }
 function rootItems() {
   const items = [];
-  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['Upload files…', () => pickUpload(S.home)], null);
+  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['New journal', () => createJournal(S.home)], ['Upload files…', () => pickUpload(S.home)], null);
   if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
   if (S.canShare) items.push(['Share all notes…', () => shareDialog('', true)]);
   return tidyItems(items);
@@ -1624,7 +1723,7 @@ function rootItems() {
 
 function itemMenu(n, anchor, at) {
   const items = [];
-  if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['New database inside', () => createDatabase(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
+  if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['New database inside', () => createDatabase(n.path)], ['New journal inside', () => createJournal(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
   else if (!n.dir && isNote(n) && alterAt(n.path) && manageIn(parentOf(n.path))) items.push(['New page inside', () => pageInside(n.path)], null);
   if (isFile(n)) items.push(['Download', () => download(n.path)]);
   if (n.dir && canZip()) items.push(['Export folder (.zip)', () => exportZip(n.path)], null);
@@ -2232,6 +2331,7 @@ async function openNote(path, opt = {}) {
   if (!S.started) return;
   if (cur && cur.path === path && !opt.force) { closeSide(); return; }
   const seq = ++openSeq;
+  if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
   if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
@@ -2273,7 +2373,9 @@ function updateHeader() {
   if (!cur) return;
   // a database (a base in its own folder) is called by its name, like its sidebar row
   const t = cur.file && !isLead(cur.path) ? base(cur.path) : base(cur.path).replace(/\.(md|base)$/i, '');
-  if (!cur.file && document.activeElement !== U.title) U.title.value = t;
+  // the title field belongs to one page: a new page replaces its text even while it has the cursor
+  if (!cur.file && (document.activeElement !== U.title || U.title.dataset.path !== cur.path)) { U.title.value = t; U.title.dataset.path = cur.path; }
+  paintDaybar();
   document.title = S.fileShare && (S.rootFile || !cur.file) ? t : t + ' · ' + (S.token ? shareTitle() : 'Burrow');
   if (U.shareBtn) U.shareBtn.disabled = false;
   if (U.histBtn) U.histBtn.hidden = !!cur.file || !histAt(cur.path);
@@ -2552,6 +2654,7 @@ async function openPath(path, opt = {}) {
 async function openFile(path, opt = {}) {
   if (cur && cur.path === path && !opt.force) { closeSide(); return; }
   const seq = ++openSeq;
+  if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
   if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
@@ -2691,6 +2794,7 @@ function propsRows() {
 // something changed on disk: refetch on next use, and redraw the views showing now (notify)
 function propsChanged() {
   PROPS.at = 0;
+  JOURNALS.clear(); // a base may have become (or stopped being) a journal
   for (const f of [...PROPS.subs]) f();
 }
 const allPaths = () => S.paths || (S.paths = [...S.nodes.values()].filter(n => !n.dir).map(n => n.path));
@@ -2821,6 +2925,7 @@ function baseData(path) {
     ...BASE_DATA,
     createNote: manageIn(parentOf(path)) ? (folder, props, tpl) => { if (!manageIn(folder)) throw new Error('You can’t add pages there.'); return createBaseNote(folder, props, tpl); } : null,
     templates: () => templatesIn(parentOf(path)),
+    newDay: manageIn(parentOf(path)) ? tpl => newDay(parentOf(path), tpl) : null,
     deleteRow: S.canManage ? p => deleteRow(p) : null,
     duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,
     newTemplate: manageIn(parentOf(path)) ? () => newTemplate(parentOf(path)) : null,
@@ -2992,13 +3097,16 @@ async function renameLead(p, v) {
 function commitTitle() {
   if (titleP) return titleP;
   titleP = (async () => {
-    if (!cur || U.title.readOnly) return;
+    // only ever the page the field was filled for: a blur after going to another page (Back, a link)
+    // must not rename that one
+    if (!cur || cur.file || U.title.readOnly || U.title.dataset.path !== cur.path) return;
     const old = stem(base(cur.path)), v = cleanName(U.title.value);
     if (!v) { U.title.value = old; return; }
     if (v === old) { U.title.value = old; return; }
     // a page with subpages: its folder and the page are renamed together
     const ok = isLead(cur.path) ? await renameLead(cur.path, v) : await move(cur.path, join(parentOf(cur.path), v + '.md'));
     U.title.value = ok ? v : old;
+    if (ok && cur) U.title.dataset.path = cur.path;
   })().finally(() => { titleP = null; });
   return titleP;
 }
@@ -3061,6 +3169,7 @@ async function trashCount(list) {
 async function openTrash(route) {
   if (!S.started || !owner()) return;
   const seq = ++openSeq;
+  if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
   if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
@@ -3139,6 +3248,7 @@ async function openSettings(tab, fromRoute) {
   if (!S.started || S.token) return;
   if (S.inSettings && setM) { setM.show(tab || 'profile', !fromRoute); closeSide(); return; }
   const seq = ++openSeq;
+  if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
   if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }

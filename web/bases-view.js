@@ -414,6 +414,8 @@ export function renderBase(host, o) {
     focusFirst(pop.el)
   }
   async function addRow(v, tpl) {
+    // a journal's new page is named for today, from its usual template
+    if (parsed.config?.journal === true && data.newDay) return data.newDay(tpl || null)
     try {
       const props = newNoteProps(parsed.config || {}, v.name, o.thisPath || o.path) || {}
       newPath = await data.createNote(parentOf(o.path), props, tpl)

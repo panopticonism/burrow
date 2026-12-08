@@ -796,6 +796,7 @@ export const fmKeyOk = k => typeof k === 'string' && k === k.trim() && !!k && !/
 /**
  * set key to value (string, number, boolean, string[] or null for empty); only that key's lines change.
  * opt.text: the value stays text when read back (quoted if it would read as a boolean, number or date).
+ * opt.after: a new key goes right after this one instead of at the end.
  */
 export function fmSet(fm, key, value, opt) {
   const P = fmModel(fm)
@@ -813,7 +814,10 @@ export function fmAdd(fm, key, value = null, eol = '\n', opt) {
   if (!P.ok || P.ents.some(e => e.key === key)) return fm
   const e = { key, sep: ' ', kind: 'empty', items: [], lines: [] }
   setEnt(e, value, P, opt)
-  P.ents.push(e)
+  // opt.after: right after that property (a select's options beside it), else at the end
+  const at = opt?.after != null ? P.ents.findIndex(x => x.key === opt.after) : -1
+  if (at >= 0) P.ents.splice(at + 1, 0, e)
+  else P.ents.push(e)
   return fmText(P)
 }
 export function fmRemove(fm, key) {
