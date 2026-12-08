@@ -948,3 +948,42 @@ test('text colour and highlight: written as Obsidian does, read back exactly', (
   // recolouring drops the old way of writing it
   assert.equal(htmlToInline(D(el('span', { 'data-fg': 'tomato', 'data-md': '<span style="color: tomato">|</span>' }, [el('span', { 'data-fg': 'green' }, [T('c')])]))), '<span style="color: #448361">c</span>')
 })
+
+test('block ids: kept as written, found, and replaced in place', async () => {
+  const { blockIdOf, withBlockId, partMarkdown, replacePart, headingRef } = await import('../web/md.js')
+  for (const md of ['Anna Berg · anna@example.org ^contact', '**b** ^x-1', 'not an id^x', 'a ^ b', '^own']) assert.equal(viaDom(md), md, md)
+  assert.equal(blockIdOf('a ^contact'), 'contact')
+  assert.equal(blockIdOf('a^contact'), null)
+  assert.equal(withBlockId('a ^old', 'new'), 'a ^new')
+  assert.equal(inlineToText('Anna ^contact'), 'Anna')
+  // typed after the id: the id moves back to the end
+  const d = dom(inlineToHtml('Anna ^contact')); d.childNodes.push({ nodeType: 3, nodeName: '#text', nodeValue: ' Berg' })
+  assert.equal(htmlToInline(d), 'Anna Berg ^contact')
+  const page = '---\ntags: [x]\n---\n# Trip\n\n- Call:\n  - **Anna** ^contact\n    - Office: Tue\n    - Phone: 1\n  - Bob\n\nEnd.\n'
+  assert.equal(partMarkdown(page, '^contact'), '- **Anna** ^contact\n  - Office: Tue\n  - Phone: 1\n')
+  assert.equal(partMarkdown(page, '^nope'), null)
+  assert.equal(replacePart(page, '^contact', '- **Anna B** ^contact\n  - Office: Wed\n').page, '---\ntags: [x]\n---\n# Trip\n\n- Call:\n  - **Anna B** ^contact\n    - Office: Wed\n  - Bob\n\nEnd.\n')
+  // the id comes back if the edit dropped it
+  assert.equal(replacePart('A ^p\n\nB\n', '^p', 'A changed\n').page, 'A changed ^p\n\nB\n')
+})
+
+test('block ids on a line of their own, and heading sections', async () => {
+  const { partMarkdown, replacePart, headingRef, sameHeading } = await import('../web/md.js')
+  const page = 'Intro\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n^budget\n\n> [!note] Hi\n> body\n\n^c1\n\n- one\n  - two\n- three\n\n^list\n\n# Plan\n\nText\n\n## Who to call\n\n- Anna\n\n### Detail\n\nd\n\n## Next\n\nn\n'
+  assert.equal(partMarkdown(page, '^budget'), '| a | b |\n| - | - |\n| 1 | 2 |\n')
+  assert.equal(partMarkdown(page, '^c1'), '> [!note] Hi\n> body\n')
+  assert.equal(partMarkdown(page, '^list'), '- one\n  - two\n- three\n')
+  assert.equal(partMarkdown(page, 'Who to call'), '## Who to call\n\n- Anna\n\n### Detail\n\nd\n')
+  assert.equal(partMarkdown(page, 'who TO call'), '## Who to call\n\n- Anna\n\n### Detail\n\nd\n')
+  assert.equal(partMarkdown(page, 'Plan#Detail'), '### Detail\n\nd\n')
+  assert.equal(partMarkdown(page, 'Nope'), null)
+  const t = replacePart(page, '^budget', '| a | b |\n| - | - |\n| 1 | 3 |\n')
+  assert.equal(t.page, page.replace('| 1 | 2 |', '| 1 | 3 |'))
+  const h = replacePart(page, 'Who to call', '## Who we call\n\n- Anna\n- Bob\n')
+  assert.equal(h.heading, 'Who we call')
+  assert.equal(h.page, page.replace('## Who to call\n\n- Anna\n\n### Detail\n\nd\n', '## Who we call\n\n- Anna\n- Bob\n'))
+  // a section keeps a heading
+  assert.equal(replacePart(page, 'Next', 'only text\n').page, page.replace('## Next\n\nn\n', '## Next\n\nonly text\n'))
+  assert.equal(headingRef('**Who** to [[call]]?'), 'Who to call?')
+  assert.ok(sameHeading('Who to call', 'who  to call'))
+})

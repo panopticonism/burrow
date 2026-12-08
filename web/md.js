@@ -1221,7 +1221,96 @@ function inl(s) {
 
 export function inlineToHtml(md) {
   md = String(md ?? '')
+  // an Obsidian block id at the very end (" ^contact"): a marker that keeps its markdown, not text
+  const id = BLOCK_ID.exec(md) || OWN_ID.exec(md)
+  if (id) return inl(md.slice(0, id.index)) + `<span class="md-bid" contenteditable="false" title="Synced block (^${escapeHtml(id[1])}): other pages show it" data-bid="${escapeHtml(id[1])}" data-md-raw="${escapeHtml(id[0])}"></span>`
   return inl(md) + (md.endsWith('\n') ? '<br>' : '')
+}
+
+// ------------------------------------------------------------ block ids
+// Obsidian marks a block with an id. A paragraph or list item takes it at the end of its line ("Anna Berg ^contact");
+// a table, quote, callout, code block, math block or whole list takes it on a line of its own right after it
+// ("^budget"); a heading has no id, it's referred to by its text and stands for its section. Another page shows
+// one with ![[Page#^contact]] or ![[Page#Heading]]. Burrow uses that for synced blocks: the original stays where it
+// was written, and every copy edits it there.
+const BLOCK_ID = /[ \t]\^([A-Za-z0-9-]{1,64})$/
+const OWN_ID = /^\^([A-Za-z0-9-]{1,64})$/
+// paragraphs and list items take an id on their line; these take one on the line after them
+export const ID_TYPES = new Set(['p', 'ul', 'ol', 'todo'])
+export const ID_AFTER = new Set(['table', 'quote', 'callout', 'code', 'math'])
+export const blockIdOf = text => BLOCK_ID.exec(String(text ?? ''))?.[1] ?? null
+/** the id of a paragraph that is only an id ("^budget": the block before it is the one marked) */
+export const ownLineId = b => (b?.type === 'p' && OWN_ID.exec(String(b.text ?? '').trim())?.[1]) || null
+export const withBlockId = (text, id) => String(text ?? '').replace(BLOCK_ID, '').replace(/[ \t]+$/, '') + ' ^' + id
+export const withoutBlockId = text => String(text ?? '').replace(BLOCK_ID, '')
+// how a heading is matched by a link to it: its text without formatting, the characters a link can't hold, case
+const headKey = s => String(s ?? '').replace(/[[\]#|^\\:]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+/** a heading's text as a link to it writes it ("Who to call" in ![[Plan#Who to call]]) */
+export const headingRef = text => inlineToText(String(text ?? '')).replace(/[[\]#|^\\]/g, ' ').replace(/\s+/g, ' ').trim()
+export const sameHeading = (a, b) => headKey(a) === headKey(b)
+/** where the part a link points at (`sub`: "^id" or "Heading", or "A#B" for B under A) is in parsed blocks:
+ *  {a, z} its blocks; `own` when it's marked by an id line (at z, not part of it); null if it isn't there */
+export function partRange(blocks, sub) {
+  sub = String(sub ?? '')
+  if (sub[0] === '^') {
+    const id = sub.slice(1)
+    const i = blocks.findIndex(b => ID_TYPES.has(b.type) && blockIdOf(b.text) === id)
+    if (i >= 0) {
+      // a list item's id covers what's nested under it
+      let z = i + 1
+      if (LIST.has(blocks[i].type)) while (z < blocks.length && blocks[z].indent > blocks[i].indent) z++
+      return { a: i, z }
+    }
+    const k = blocks.findIndex(b => ownLineId(b) === id)
+    if (k < 1) return null
+    const d = blocks[k].indent || 0, prev = blocks[k - 1]
+    if (ID_AFTER.has(prev.type) && (prev.indent || 0) === d) return { a: k - 1, z: k, own: true }
+    // a whole list: its items from the last one up
+    let a = k
+    while (a > 0 && LIST.has(blocks[a - 1].type) && (blocks[a - 1].indent || 0) >= d) a--
+    return a < k && (blocks[a].indent || 0) === d ? { a, z: k, own: true } : null
+  }
+  // a heading, through the headings above it when it's written A#B
+  const path = sub.split('#').map(x => x.trim()).filter(Boolean)
+  if (!path.length) return null
+  let from = 0, to = blocks.length, hit = null
+  for (const name of path) {
+    hit = null
+    for (let i = from; i < to; i++) if (HEADINGS.includes(blocks[i].type) && !(blocks[i].indent > 0) && sameHeading(inlineToText(blocks[i].text), name)) { hit = i; break }
+    if (hit == null) return null
+    const lv = +blocks[hit].type[1]
+    let z = hit + 1
+    while (z < to && !(HEADINGS.includes(blocks[z].type) && !(blocks[z].indent > 0) && +blocks[z].type[1] <= lv)) z++
+    from = hit + 1; to = z
+  }
+  return { a: hit, z: to, heading: true }
+}
+/** the part `sub` of a page's markdown, as markdown of its own (dedented); null if it isn't there */
+export function partMarkdown(md, sub) {
+  const bs = parse(md), r = partRange(bs, sub)
+  if (!r) return null
+  const part = bs.slice(r.a, r.z), d = part[0].indent || 0
+  return serialize(part.map(b => ({ ...b, indent: (b.indent || 0) - d })), {})
+}
+/** a page's markdown with part `sub` replaced by `md`; null if it isn't there. A paragraph's or list item's id is put
+ *  back if the edit lost it, and a section keeps a heading. `heading`: the section's heading text now */
+export function replacePart(page, sub, md) {
+  const bs = parse(page), r = partRange(bs, sub)
+  if (!r) return null
+  const d = bs[r.a].indent || 0
+  const nb = [...parse(md)].map(b => ({ ...b, indent: (b.indent || 0) + d }))
+  let heading = null
+  if (r.heading) {
+    if (!HEADINGS.includes(nb[0]?.type)) nb.unshift({ ...bs[r.a] })
+    heading = inlineToText(nb[0].text)
+  } else if (!r.own) {
+    if (!nb.length) nb.push(mk('p', '', d))
+    const id = String(sub).slice(1)
+    const first = nb.find(b => ID_TYPES.has(b.type)) || nb[0]
+    if (!ID_TYPES.has(first.type)) { first.type = 'p'; first.text = first.text || '' }
+    if (blockIdOf(first.text) !== id) first.text = withBlockId(first.text, id)
+  } else if (!nb.length) return null
+  return { page: serialize([...bs.slice(0, r.a), ...nb, ...bs.slice(r.z)], bs), heading }
 }
 
 /** Plain text of inline markdown (no DOM). */
@@ -1236,7 +1325,13 @@ export const inlineToText = md => unHtml(inlineToHtml(md).replace(/<br>/g, '\n')
 // render to the same pieces, else escaping is added until it does.
 
 export function htmlToInline(el) {
-  return piecesToInline(settle(read(el)))
+  const ps = settle(read(el))
+  // a block id stays at the end, whatever was typed after it
+  const k = ps.findIndex(p => p.bid)
+  if (k >= 0 && k < ps.length - 1) ps.push(...ps.splice(k, 1))
+  // typed in front of an id on a line of its own: it becomes that text's id ("text ^id")
+  if (k >= 0 && ps.length > 1 && /^\^/.test(ps[ps.length - 1].raw)) ps[ps.length - 1] = { ...ps[ps.length - 1], raw: ' ' + ps[ps.length - 1].raw }
+  return piecesToInline(ps)
 }
 
 function read(el) { const out = []; collect(el, {}, out); return out }
@@ -1287,6 +1382,8 @@ function collect(node, m, out) {
     } else if (/(^|\s)md-math-src(\s|$)/.test(at('class') || '')) {
       // a formula opened for editing: its text is markdown source (formulas, and plain text around them)
       for (const p of mathSplit(textOf(c))) out.push(p.raw != null ? { raw: p.raw, m } : { t: p.t, m })
+    } else if (at('data-bid') != null && at('data-md-raw') != null) {
+      out.push({ raw: at('data-md-raw'), m: {}, bid: true })
     } else if (at('data-embed') != null && at('data-md-raw') != null) {
       // a rendered embed is atomic: whatever it shows, it is the markdown it came from
       out.push({ raw: at('data-md-raw'), m })

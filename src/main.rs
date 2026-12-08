@@ -281,6 +281,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/note/version", get(api::note_version))
         .route("/api/folder", post(api::create_folder))
         .route("/api/move", post(api::move_item))
+        .route("/api/heading-renamed", post(api::heading_renamed))
         .route("/api/delete", post(api::delete_item))
         .route("/api/search", get(search::get_search))
         .route("/api/search/facets", get(search::get_facets))

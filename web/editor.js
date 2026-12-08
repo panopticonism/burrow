@@ -4,7 +4,7 @@
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
-  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, optionColor, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
+  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, blockIdOf, withBlockId, ID_TYPES, ID_AFTER, ownLineId, headingRef, embedInfo, HEADINGS, optionColor, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
 import { loadKatex, katexReady, mathHtml } from './math.js'
 import { propPairs, printUrl } from './print.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
@@ -275,6 +275,7 @@ function fmtSize(n) {
 const ei = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
 const DOC = '<path d="M5 2.75h6.5l3.5 3.5v11H5z"/><path d="M11.25 2.75V6.5H15"/>'
 const EICON = {
+  sync: ei('<path d="M15.75 8.5a6 6 0 0 0-10.9-2.6M4.25 11.5a6 6 0 0 0 10.9 2.6"/><path d="M4.5 2.75v3.5H8M15.5 17.25v-3.5H12"/>'),
   image: ei('<rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2"/><circle cx="7.25" cy="8" r="1.25"/><path d="M3 14l4.25-4 3 2.75 2.5-2.25L17 14"/>'),
   pdf: ei(DOC + '<path d="M7.5 10.25h5M7.5 13h3.5"/>'),
   audio: ei('<path d="M8 14.25V4.5l8-1.75v9.75"/><circle cx="6" cy="14.25" r="2"/><circle cx="14" cy="12.5" r="2"/>'),
@@ -753,7 +754,7 @@ export class Editor {
   // Only the embeds' insides change: text, caret, selection and history stay. Waits for an IME to finish.
   refreshEmbeds() {
     if (this.composing) { this.refreshAfterIme = true; return }
-    for (const x of this.root.querySelectorAll('.md-embed.bw-emb')) x.classList.remove('bw-emb')
+    for (const x of this.root.querySelectorAll('.md-embed.bw-emb')) if (this.own(x) && !x.classList.contains('bw-emb-sync')) x.classList.remove('bw-emb')
     this.hydrate()
   }
   dropFresh() { for (const f of this.fresh.values()) URL.revokeObjectURL(f.url); this.fresh.clear() }
@@ -765,7 +766,7 @@ export class Editor {
   }
   hydrate(scope = this.root) {
     this.hydrateMath(scope)
-    for (const x of scope.querySelectorAll('.md-embed[data-embed]:not(.bw-emb)')) this.buildEmbed(x)
+    for (const x of scope.querySelectorAll('.md-embed[data-embed]:not(.bw-emb)')) if (this.own(x)) this.buildEmbed(x)
   }
   // render an embed's contents from what its target resolves to; its markdown stays in data-md-raw
   buildEmbed(x) {
@@ -801,10 +802,97 @@ export class Editor {
       try { files.renderBase(host, { target: t, path: r.path, sub: d.sub || null, readOnly: this.ro }) } catch (e) { console.error(e) }
       return
     }
+    // on a line of its own, a block of another page (![[Trip#^contact]]), a section (![[Trip#Who to call]]) or a
+    // whole page (![[Trip]]) shows its content, editable in place: a synced block, edited where it was written
+    const sub = d.sub || null
+    if (r && type === 'note' && r.path && files.renderSynced && d.embed === 'wiki' && this.alone(x)) {
+      x.classList.add('bw-emb-sync')
+      const bar = h('span', 'bw-sync-bar'), host = h('div', 'bw-sync-host')
+      bar.contentEditable = 'false'
+      const label = h('span', 'bw-sync-label')
+      label.innerHTML = EICON.sync
+      label.append(h('span', null, 'Synced'), h('span', 'bw-sync-name', (sub ? 'from ' : '') + (r.name || baseName(t))))
+      const act = (name, title, run) => { const b = h('button', 'bw-sync-btn', name); b.type = 'button'; b.tabIndex = -1; b.title = title; b.onmousedown = e => e.preventDefault(); b.onclick = e => { e.preventDefault(); e.stopPropagation(); run(b) }; return b }
+      bar.append(label,
+        act('Open', sub ? 'Open the page it comes from' : 'Open the page', () => this.linkOpts.navigateWiki?.(sub ? t + '#' + sub : t)),
+        act('Copy', 'Copy this synced block, to paste it on other pages', b => {
+          navigator.clipboard?.writeText(d.mdRaw).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy' }, 1400) }, () => {})
+        }))
+      if (!this.ro) bar.append(act('Unsync', 'Turn this copy into ordinary blocks; the original and other copies stay', () => this.unsync(x, r.path, sub)))
+      x.append(bar, host)
+      try { files.renderSynced(host, { target: t, path: r.path, sub, readOnly: this.ro }) } catch (e) { console.error(e) }
+      return
+    }
     const meta = type === 'missing' ? 'Not found' : [KIND_LABEL[type] || (extOf(r?.name || t) || 'file').toUpperCase(), fmtSize(r?.size)].filter(Boolean).join(' · ')
     if (r && type === 'note') x.bwOpen = () => d.embed === 'href' ? this.linkOpts.navigate?.(t) : this.linkOpts.navigateWiki?.(t)
     else if (r && (r.path || r.url) && files.open) x.bwOpen = () => files.open(r.path ?? r.url, r)
     this.embedCard(x, type, name, meta, type === 'pdf' && r ? r.url + (/^page=\d+$/.test(d.sub || '') ? '#' + d.sub : '') : null)
+  }
+  // whether an embed is all there is in its block's text (a block of its own, not inside a sentence or a cell)
+  alone(x) {
+    const t = x.parentElement
+    if (!t || !t.classList.contains('bw-t')) return false
+    const b = this.get(t.closest('.bw-b')?.dataset.id)
+    return !!b && TEXT.has(b.type) && b.type === 'p' && String(b.text).trim() === x.dataset.mdRaw
+  }
+  // a synced block's copy becomes ordinary blocks with the synced page's current content
+  async unsync(x, path, sub) {
+    const id = x.closest('.bw-b')?.dataset.id, b = id && this.get(id)
+    if (!b || this.ro) return
+    let md
+    try { md = await this.files.syncedText?.(path, sub) } catch { return }
+    if (md == null || !this.get(id)) return
+    // the copy doesn't take the original's id: it would be a second block with the same one
+    const id0 = sub?.[0] === '^' ? sub.slice(1) : null
+    const bs = [...parse(md)].map(n => ({ ...n, indent: (n.indent || 0) + b.indent, ...(id0 && ID_TYPES.has(n.type) && blockIdOf(n.text) === id0 ? { text: n.text.replace(/[ \t]\^[A-Za-z0-9-]+$/, '') } : {}) }))
+    this.record()
+    this.blocks.splice(this.idx(b), 1, ...(bs.length ? bs : [mk('p', '', b.indent)]))
+    this.render()
+    this.focus(bs.length ? bs[bs.length - 1].id : id, 'end')
+    this.changed()
+  }
+  // "Copy as synced block": ![[Page#…]] for block i goes on the clipboard; pasted on another page, it shows the
+  // block there, edited here. A paragraph or list item gets an Obsidian id at its end, a table, quote, callout, code
+  // or math block one on the line after it; a heading needs none (its section is copied, by the heading's text).
+  // Returns the copied markdown.
+  async syncBlock(i) {
+    const b = this.blocks[i]
+    if (!b || this.ro || !this.linkOpts.syncRef) return null
+    let sub = null
+    if (HEADINGS.includes(b.type)) sub = headingRef(b.text)
+    else if (ID_TYPES.has(b.type) || ID_AFTER.has(b.type)) {
+      let z = i + 1
+      while (z < this.blocks.length && this.blocks[z].indent > b.indent) z++
+      let id = ID_TYPES.has(b.type) ? blockIdOf(b.text) : (this.blocks[z]?.indent === b.indent ? ownLineId(this.blocks[z]) : null)
+      if (!id) {
+        const taken = new Set(this.blocks.map(x => blockIdOf(x.text) || ownLineId(x)).filter(Boolean))
+        do id = Math.random().toString(36).slice(2, 8); while (taken.has(id) || /^\d+$/.test(id))
+        this.record()
+        if (ID_TYPES.has(b.type)) b.text = withBlockId(b.text, id)
+        else this.blocks.splice(z, 0, mk('p', '^' + id, b.indent))
+        this.render()
+        this.changed()
+      }
+      sub = '^' + id
+    }
+    const md = sub && this.linkOpts.syncRef(sub)
+    if (!md) return null
+    try { await navigator.clipboard.writeText(md) } catch { return null }
+    return md
+  }
+  // an embed of this editor written differently from now on (a synced section whose heading was renamed): its
+  // block's text changes, without drawing it again (what's in it stays as it is, being edited perhaps)
+  retarget(x, raw) {
+    const el = x.closest('.bw-b'), b = el && this.get(el.dataset.id), old = x.dataset.mdRaw
+    if (!b || !old || old === raw || !String(b.text).includes(old)) return false
+    const before = JSON.stringify(b)
+    b.text = String(b.text).split(old).join(raw)
+    x.dataset.mdRaw = raw
+    const info = embedInfo(raw)
+    if (info?.sub) x.dataset.sub = info.sub
+    if (el.bwKey?.startsWith(before)) el.bwKey = JSON.stringify(b) + el.bwKey.slice(before.length)
+    this.changed()
+    return true
   }
   embedCard(x, type, name, meta, pdf) {
     const card = h('span', 'bw-emb-card'), ic = h('span', 'bw-emb-ic'), tx = h('span', 'bw-emb-tx')
@@ -1282,6 +1370,8 @@ export class Editor {
     { const a = sel().anchorNode, el = a && (a.nodeType === 1 ? a : a.parentElement)
       if (el && sel().isCollapsed && this.root.contains(el) && baseChrome(el)) { sel().removeAllRanges(); return } }
     if (!this.root.isConnected) return
+    // a caret or selection in a synced block inside this page: its own editor's business
+    { const n = sel().anchorNode; if (n && this.root.contains(n) && !this.own(n)) { if (this.curW) { this.curW.classList.remove('bw-cur'); this.curW = null } return } }
     const s = sel(), root = this.root
     const inRoot = s.rangeCount && root.contains(s.anchorNode) && root.contains(s.focusNode)
     const cur = inRoot && !this.ro && document.activeElement === root && s.isCollapsed ? s.anchorNode : null
@@ -1290,7 +1380,7 @@ export class Editor {
     if (em && root.contains(em)) { const p = em.parentNode, k = [...p.childNodes].indexOf(em) + 1; return s.setBaseAndExtent(p, k, p, k) }
     // embeds covered by the selection are shown selected
     const rg = inRoot && !s.isCollapsed ? s.getRangeAt(0) : null
-    for (const x of root.querySelectorAll('.bw-emb')) x.classList.toggle('bw-emb-sel', !!rg && rg.intersectsNode(x) && !x.contains(rg.startContainer))
+    for (const x of root.querySelectorAll('.bw-emb')) if (this.own(x)) x.classList.toggle('bw-emb-sel', !!rg && rg.intersectsNode(x) && !x.contains(rg.startContainer))
     // keep a collapsed caret inside a block's text
     if (cur && !elOf(cur).closest('.bw-t')) {
       const p = this.point(cur, s.anchorOffset, false)
@@ -1318,6 +1408,11 @@ export class Editor {
   }
   exec(cmd, val = null) { this.cmd = true; try { document.execCommand(cmd, false, val) } finally { this.cmd = false } }
   get(id) { return this.blocks.find(b => b.id === id) }
+  // a block's element was changed in place (typing, a native format): it no longer shows what its key says,
+  // so the next render rebuilds it rather than keep it (an undo back to the key's state would show the edit)
+  stale(b) { const el = this.els.get(b.id); if (el) el.bwKey = null }
+  // whether a node is this editor's, not inside a synced block's own editor within it
+  own(n) { const e = elOf(n); return !!e && e.closest?.('.bw-editor') === this.root }
   idx(b) { return this.blocks.indexOf(b) }
   hiddenFlags() {
     let hide = -1
@@ -2697,7 +2792,7 @@ export class Editor {
   }
   // inline formulas render wherever their markup lands (text, table cells, callout titles)
   hydrateMath(scope = this.root) {
-    const xs = scope.querySelectorAll('.md-math:not(.bw-mk)')
+    const xs = [...scope.querySelectorAll('.md-math:not(.bw-mk)')].filter(x => this.own(x))
     if (!xs.length) return
     if (!katexReady()) {
       loadKatex().then(() => this.hydrateMath(), () => { for (const x of this.root.querySelectorAll('.md-math:not(.bw-mk)')) x.classList.add('bw-mk', 'bw-math-nok') })
@@ -2870,6 +2965,8 @@ export class Editor {
 
   // -------------------------------------------------------------- events
   handleEvent(e) {
+    // what happens inside a synced block is its own editor's (it sits inside this one)
+    if (e.target !== this.root && !this.own(e.target)) return
     // a selection inside a dashboard copies natively (plain text of the selected cells)
     if ((e.type === 'copy' || e.type === 'cut') && this.dashSel) return
     this['on' + e.type]?.(e)
@@ -2973,6 +3070,7 @@ export class Editor {
       if (!t.firstChild) { t.append(h('br')); setCaret(t, 0) }
       this.mathTyped(e, t)
       b.text = htmlToInline(t)
+      this.stale(b)
       markEmpty(t)
       this.afterInput()
       if ((b.type === 'p' || b.type === 'toggle') && this.shortcut(b, t)) return
@@ -2982,6 +3080,7 @@ export class Editor {
     const c = this.ctx(e)
     if (!c) return
     const { b } = c
+    this.stale(b)
     if ((tg.classList.contains('bw-cell') && tg.textContent[0] !== '=') || tg.classList.contains('bw-co-title')) this.mathTyped(e, tg)
     if (tg.classList.contains('bw-cell')) {
       const v = b.rows[+tg.dataset.r][+tg.dataset.c] = this.cellText(tg)
@@ -3202,6 +3301,7 @@ export class Editor {
   sync(t) {
     const w = t.closest('.bw-b'), b = w && this.get(w.dataset.id)
     if (!b) return
+    this.stale(b)
     if (t.classList.contains('bw-cell')) b.rows[+t.dataset.r][+t.dataset.c] = this.cellText(t)
     else if (t.classList.contains('bw-co-title')) { b.title = htmlToInline(t).replace(/\n/g, ' '); markEmpty(t) }
     else { b.text = htmlToInline(t); markEmpty(t) }
@@ -3216,7 +3316,7 @@ export class Editor {
     if (!s.rangeCount || s.isCollapsed) return false
     const r = s.getRangeAt(0)
     if (!this.root.contains(r.commonAncestorContainer) && r.commonAncestorContainer !== this.root) return false
-    const hosts = [...this.root.querySelectorAll('.bw-t, .bw-cell, .bw-co-title')].filter(t => r.intersectsNode(t))
+    const hosts = [...this.root.querySelectorAll('.bw-t, .bw-cell, .bw-co-title')].filter(t => this.own(t) && r.intersectsNode(t))
     if (!hosts.length) return false
     const st = this.selState()
     this.record()
@@ -3717,6 +3817,11 @@ export class Editor {
     const s = sel(), r = s.rangeCount ? s.getRangeAt(0) : null
     if (r && !r.collapsed && /^(https?:\/\/|mailto:)\S+$/i.test(text.trim())) {
       this.exec('createLink', text.trim())
+      return this.sync(t)
+    }
+    // exactly one [[link]] or ![[embed]] (a copied synced block, say): pasted as that, not as text
+    if (/^!?\[\[[^[\]\n]+\]\]$/.test(text.trim())) {
+      this.exec('insertHTML', inlineToHtml(text.trim()))
       return this.sync(t)
     }
     if (cell || !text.trim().includes('\n')) {

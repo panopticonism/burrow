@@ -1,7 +1,7 @@
 // burrow block handle: hover a block and a ⋮⋮ shows at its left. Drag it to move the block, with
-// whatever is nested under it; click it for Turn into, Duplicate and Delete. Pointers with hover only:
+// whatever is nested under it; click it for Turn into, Duplicate, Copy as synced block and Delete. Pointers with hover only:
 // a touch screen has no hover to show it. Talks to the editor through its block list and render.
-import { mk, TEXT } from './md.js'
+import { mk, TEXT, ID_TYPES, ID_AFTER, HEADINGS, inlineToText } from './md.js'
 import { filterItems } from './slash.js'
 import { coarse } from './touch.js'
 
@@ -23,7 +23,10 @@ export function attachHandle(ed) {
     const r = root.getBoundingClientRect()
     if (y < r.top || y > r.bottom || x < r.left - 48 || x > r.right) return null
     // the gutter left of the text counts too: look at the same height inside the editor
-    const el = document.elementFromPoint(Math.max(x, r.left + 4), y)?.closest?.('.bw-b')
+    const hit = document.elementFromPoint(Math.max(x, r.left + 4), y)
+    // inside a synced block: its own editor's handle, not this one's
+    if (hit?.closest?.('.bw-editor') && hit.closest('.bw-editor') !== root) return null
+    const el = hit?.closest?.('.bw-b')
     return el && root.contains(el) && !el.hidden ? el : null
   }
   // the handle sits level with the top of what the block shows first: its first line of text, a
@@ -172,7 +175,18 @@ export function attachHandle(ed) {
         const sub = document.createElement('span'); sub.className = 'bw-hm-sub'; sub.innerHTML = CHEV
         el.append(button('Turn into', turnInto, 'has-sub', null, sub))
       }
-      el.append(button('Duplicate', () => { closeMenu(); duplicate(id) }), hr(), button('Delete', () => { closeMenu(); remove(id) }, 'danger'))
+      el.append(button('Duplicate', () => { closeMenu(); duplicate(id) }))
+      // a synced copy of this block (with what's nested under a list item, or a heading's section), to paste on other pages
+      if (ed.linkOpts?.syncRef && (ID_TYPES.has(b.type) || ID_AFTER.has(b.type) || (HEADINGS.includes(b.type) && !(b.indent > 0) && inlineToText(b.text).trim()))) {
+        el.append(button('Copy as synced block', async e => {
+          const x = e.currentTarget
+          const md = await ed.syncBlock(ed.idx(b))
+          if (!md) return closeMenu()
+          x.querySelector('.bw-hm-l').textContent = 'Copied: paste it on another page'
+          setTimeout(() => closeMenu(), 1100)
+        }))
+      }
+      el.append(hr(), button('Delete', () => { closeMenu(); remove(id) }, 'danger'))
       el.querySelector('button')?.focus({ preventScroll: true })
     }
     const turnInto = () => {

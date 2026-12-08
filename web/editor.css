@@ -713,3 +713,37 @@ mark.md-hl:not([class*="md-hl-"]) { background: none; }
 .fmtbar-sw[aria-checked="true"] { box-shadow: 0 0 0 2px var(--accent); border-color: transparent; }
 .fmtbar-sw-hl.fmtbar-sw-none { background: linear-gradient(135deg, transparent 46%, var(--muted) 47%, var(--muted) 53%, transparent 54%), var(--bg); }
 @media print { .fmtbar, .fmtbar-menu { display: none !important; } }
+
+/* Synced blocks: a page of its own shown in place on a line of its own (![[Synced/Contact]]), editable here. A thin
+   accent rule at the left and a small bar on hover tell it apart from the page around it. */
+.md-embed.bw-emb-sync { display: block; position: relative; margin: 2px 0; padding: 2px 0 2px 12px; border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 0; background: none; }
+.bw-emb-sync:hover, .bw-emb-sync:focus-within { border-left-color: var(--accent); }
+.bw-sync-bar { position: absolute; top: -12px; right: 0; z-index: 2; display: flex; align-items: center; gap: 2px; padding: 2px 3px 2px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); font-size: 12px; line-height: 1;
+  opacity: 0; pointer-events: none; transition: opacity .12s ease-out; user-select: none; }
+.bw-emb-sync:hover > .bw-sync-bar, .bw-emb-sync:focus-within > .bw-sync-bar { opacity: 1; pointer-events: auto; }
+.bw-sync-label { display: flex; align-items: center; gap: 5px; margin-right: 4px; color: var(--accent); }
+.bw-sync-label svg { width: 13px; height: 13px; }
+.bw-sync-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.bw-sync-btn { height: 20px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 12px; cursor: pointer; }
+.bw-sync-btn:hover { background: var(--hover); color: var(--fg); }
+.bw-sync-host { display: block; min-height: 1.5em; }
+/* the synced page's editor sits flush with the page around it: no properties panel, no extra room */
+.bw-sync-host.bw-editor { padding: 0; margin: 0; }
+.bw-sync-host .bw-props, .bw-sync-host .bw-props-add { display: none !important; }
+.bw-sync-note { margin: 4px 0; color: var(--muted); font-size: 14px; }
+@media (hover: none) { .bw-sync-bar { opacity: 1; pointer-events: auto; position: static; display: inline-flex; margin-bottom: 4px; } }
+@media print { .bw-sync-bar { display: none !important; } .md-embed.bw-emb-sync { border-left: 0; padding-left: 0; } }
+.bw-emb-sync .bw-sync-host { user-select: text; -webkit-user-select: text; cursor: text; }
+.bw-emb-sync .bw-sync-host[contenteditable="false"], .bw-emb-sync .bw-sync-host:not([contenteditable]) { cursor: auto; }
+/* an Obsidian block id (" ^contact") at the end of a block: the original of a synced block. A small sync mark
+   where the id is; the id itself shows on hover */
+.md-bid { display: inline-block; width: 13px; height: 13px; margin-left: 6px; vertical-align: -1px; background: var(--accent); opacity: .55; cursor: default;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15.75 8.5a6 6 0 0 0-10.9-2.6M4.25 11.5a6 6 0 0 0 10.9 2.6'/%3E%3Cpath d='M4.5 2.75v3.5H8M15.5 17.25v-3.5H12'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15.75 8.5a6 6 0 0 0-10.9-2.6M4.25 11.5a6 6 0 0 0 10.9 2.6'/%3E%3Cpath d='M4.5 2.75v3.5H8M15.5 17.25v-3.5H12'/%3E%3C/svg%3E") center / contain no-repeat; }
+.md-bid:hover { opacity: .9; }
+@media print { .md-bid { display: none; } }
+/* an id on a line of its own (after a table, quote…): only the mark, on a short line */
+.bw-b:has(> .bw-t > .md-bid:only-child) { min-height: 0; }
+.bw-t:has(> .md-bid:only-child) { line-height: 1; padding-top: 0; padding-bottom: 0; font-size: 12px; }

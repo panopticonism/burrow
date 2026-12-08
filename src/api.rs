@@ -983,6 +983,44 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
 }
 
 #[derive(Deserialize)]
+pub struct HeadingRenamed {
+    path: String,
+    from: String,
+    to: String,
+    /// Notes open in the editor: they follow there (and would conflict if rewritten here).
+    #[serde(default)]
+    skip: Vec<String>,
+}
+
+/// A heading of a note was renamed: links to it (`[[Plan#Who to call]]`, synced
+/// sections `![[Plan#Who to call]]`) follow in the notes the caller may edit.
+pub async fn heading_renamed(State(st): St, headers: HeaderMap, J(b): J<HeadingRenamed>) -> ApiResult<Json<Value>> {
+    let scope = st.scope(&headers)?;
+    if !scope.any_edit() {
+        return Err(ApiError::forbidden("read only"));
+    }
+    let real = note_real(&scope, &b.path)?;
+    if !scope.can_edit_at(&real) {
+        return Err(ApiError::forbidden("read only"));
+    }
+    let clean = |s: &str| s.chars().map(|c| if matches!(c, '[' | ']' | '#' | '|' | '^' | '\\' | '\n' | '\r') { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    let (from, to) = (clean(&b.from), clean(&b.to));
+    if from.is_empty() || to.is_empty() || from.len() > 500 || to.len() > 500 {
+        return Err(ApiError::bad("invalid heading"));
+    }
+    let skip: Vec<String> = b.skip.iter().take(16).filter_map(|p| note_real(&scope, p).ok()).collect();
+    let spaces: Vec<String> = st.users.lock().unwrap().users.iter().map(|u| crate::users::space_of(&u.id)).collect();
+    let sc = scope.clone();
+    let updated = blocking(move || {
+        let _w = st.write_lock.lock().unwrap();
+        Ok(crate::links::after_heading_rename(&st.root, &real, &from, &to, &spaces, &skip, &|p| sc.can_edit_at(p)))
+    })
+    .await?;
+    let visible: Vec<String> = updated.iter().filter_map(|p| scope.to_client(p)).collect();
+    Ok(Json(json!({ "ok": true, "updated": visible })))
+}
+
+#[derive(Deserialize)]
 pub struct PathBody {
     path: String,
 }

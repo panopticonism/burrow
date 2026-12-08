@@ -926,6 +926,98 @@ fn after_move_in(root: &Path, space: Option<&str>, from: &str, to: &str) -> Vec<
     updated
 }
 
+// ---------- a heading renamed ----------
+
+/// How a link's `#heading` is matched to a heading: without the characters a
+/// link can't hold, spaces collapsed, case ignored (md.js `sameHeading`).
+pub fn heading_key(s: &str) -> String {
+    let t: String = s.chars().map(|c| if matches!(c, '[' | ']' | '#' | '|' | '^' | '\\' | ':') { ' ' } else { c }).collect();
+    t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Wikilinks in `text` (a note at `src`) to heading `from` of note `note`
+/// (`[[Plan#Who to call]]`, `![[Plan#Goals#Who to call|x]]`) written with `to`.
+/// None when nothing changed.
+fn rewrite_heading_links(text: &str, src: &str, note: &str, from: &str, to: &str, files: &Files) -> Option<String> {
+    let key = heading_key(from);
+    let mut edits: Vec<Edit> = Vec::new();
+    for sp in scan(text) {
+        if !sp.wiki || files.wiki(&text[sp.start..sp.end], src) != Some(note) {
+            continue;
+        }
+        let rest = &text[sp.end..];
+        let Some(close) = rest.find("]]") else { continue };
+        let inner = &rest[..close];
+        let mut stop = inner.find('|').unwrap_or(inner.len());
+        if stop > 0 && inner.as_bytes()[stop - 1] == b'\\' {
+            stop -= 1;
+        }
+        let frag = &inner[..stop];
+        if !frag.trim_start().starts_with('#') || frag.trim_start().starts_with("#^") {
+            continue;
+        }
+        let k = frag.rfind('#').unwrap_or(0);
+        if heading_key(&frag[k + 1..]) != key {
+            continue;
+        }
+        edits.push((sp.end + k + 1, sp.end + stop, to.to_string()));
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut last = 0;
+    for (a, z, rep) in edits {
+        out.push_str(&text[last..a]);
+        out.push_str(&rep);
+        last = z;
+    }
+    out.push_str(&text[last..]);
+    (out != text).then_some(out)
+}
+
+/// Heading `from` of note `note` (real path) was renamed `to`: links to it are
+/// rewritten in the notes `may_write` allows (not in `skip`, the ones open in
+/// the editor, which follow on their own). Returns the real paths rewritten.
+pub fn after_heading_rename(root: &Path, note: &str, from: &str, to: &str, spaces: &[String], skip: &[String], may_write: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let run = |space: Option<&str>| -> Vec<String> {
+        let items = match index_items(root, space) {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("heading rename: listing notes: {e}");
+                return Vec::new();
+            }
+        };
+        let files = Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d)));
+        let mut updated = Vec::new();
+        for (p, dir) in &items {
+            if *dir || !is_md(p) || skip.contains(p) || !may_write(p) || space.is_some_and(|sp| !notes::is_at_or_under(p, sp)) {
+                continue;
+            }
+            let abs = root.join(p);
+            let Ok(text) = fs::read_to_string(&abs) else { continue };
+            if !text.contains('#') {
+                continue;
+            }
+            if let Some(out) = rewrite_heading_links(&text, p, note, from, to, &files) {
+                match notes::atomic_write(&abs, out.as_bytes()) {
+                    Ok(()) => updated.push(p.clone()),
+                    Err(e) => eprintln!("heading rename: writing {p}: {e}"),
+                }
+            }
+        }
+        updated
+    };
+    if let Some(sp) = spaces.iter().find(|s| notes::is_at_or_under(note, s)) {
+        return run(Some(sp));
+    }
+    let mut updated = run(None);
+    for sp in spaces {
+        updated.extend(run(Some(sp)));
+    }
+    updated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1252,5 +1344,14 @@ mod tests {
         let (from, to) = ("Projects/A/Resources.base", "Projects/A/Old.base");
         assert_eq!(rw(&SIBS, from, to, "Projects/C/c.md", e), e);
         assert_eq!(rw(&SIBS, from, to, "n.md", e), "![[Old.base#Cards]]");
+    }
+
+    #[test]
+    fn heading_links_follow_a_rename() {
+        let files = Files::from_paths([("Projects", true), ("Projects/Plan.md", false), ("Other.md", false)]);
+        let t = "See [[Plan#Who to call]] and ![[Projects/Plan#Goals#who  TO call|them]].\n| [[Plan#Who to call\\|x]] |\n[[Other#Who to call]] [[Plan#^contact]] [[Plan#Who to call later]] `[[Plan#Who to call]]`\n";
+        let out = rewrite_heading_links(t, "Notes.md", "Projects/Plan.md", "Who to call", "Contacts", &files).unwrap();
+        assert_eq!(out, "See [[Plan#Contacts]] and ![[Projects/Plan#Goals#Contacts|them]].\n| [[Plan#Contacts\\|x]] |\n[[Other#Who to call]] [[Plan#^contact]] [[Plan#Who to call later]] `[[Plan#Who to call]]`\n");
+        assert_eq!(rewrite_heading_links("[[Plan#Else]]", "Notes.md", "Projects/Plan.md", "Who to call", "X", &files), None);
     }
 }
