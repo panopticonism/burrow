@@ -15,6 +15,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = { version = "0.9", default-features = false, features = ["std", "thread_rng"] }
 sha2 = "0.10"
+# Reminders: a person's local time ("9:00 in Oslo") to an instant, with the time-zone database built in.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+# Web Push (RFC 8030/8291/8292): TLS to the push services and the message encryption. Pure Rust (graviola is
+# Rust with inline assembly for x86-64 and arm64), so the multi-arch Docker build still needs no C toolchain.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-graviola = "0.4"
+graviola = "0.4"
+webpki-roots = "1"
 
 [profile.release]
 opt-level = 3

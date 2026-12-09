@@ -8,6 +8,7 @@ import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInlin
 import { loadKatex, katexReady, mathHtml } from './math.js'
 import { propPairs, printUrl } from './print.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
+import { attachMentions } from './mention.js'
 import { attachLinks } from './links.js'
 import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
 import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
@@ -43,8 +44,8 @@ const baseChrome = el => {
   return bv && !(f && bv.contains(f)) ? bv : null
 }
 const elOf = n => n && (n.nodeType === 1 ? n : n.parentNode)
-// an embed (![[x]], ![a](file)) or a formula ($x$): one atom, whatever it renders inside
-const isEmb = c => c.nodeType === 1 && (c.classList.contains('md-embed') || c.classList.contains('md-math'))
+// an embed (![[x]], ![a](file)), a formula ($x$) or a chip (@sam, a date): one atom, whatever it renders inside
+const isEmb = c => c.nodeType === 1 && (c.classList.contains('md-embed') || c.classList.contains('md-math') || c.classList.contains('md-chip'))
 const isMath = c => c?.nodeType === 1 && c.classList.contains('md-math')
 
 // ---- caret helpers: plain-text offset <-> DOM position (<br> and an embed count as 1)
@@ -87,7 +88,7 @@ function setCaret(el, off) {
   sel().setBaseAndExtent(n, p, n, p)
 }
 function removeLeading(el, n) {
-  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: t => t.parentElement.closest('.md-embed, .md-math') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT })
+  const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: t => t.parentElement.closest('.md-embed, .md-math, .md-chip') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT })
   let t
   while (n > 0 && (t = w.nextNode())) { const k = Math.min(n, t.nodeValue.length); t.nodeValue = t.nodeValue.slice(k); n -= k }
 }
@@ -243,7 +244,7 @@ function embedsOnly(t) {
   const rec = x => {
     for (const c of x.childNodes) {
       if (c.nodeType === 3) { if (/\S/.test(c.nodeValue)) return false } else if (c.nodeType !== 1 || c.nodeName === 'BR') continue
-      else if (isMath(c) || c.classList.contains('md-math-src')) return false
+      else if (isMath(c) || c.classList.contains('md-math-src') || c.classList.contains('md-chip')) return false
       else if (isEmb(c) || c.nodeName === 'IMG') n++
       else if (!/^(A|B|STRONG|I|EM|S|DEL|U|SPAN)$/.test(c.nodeName) || !rec(c)) return false
     }
@@ -508,6 +509,7 @@ export class Editor {
     matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', this.onscheme)
     this.render()
     this.slash = attachSlashMenu(this)
+    this.mention = attachMentions(this)
     this.links = attachLinks(this, opts.links || {})
     this.kbar = attachKeyBar(this)
     if (!this.ro) this.handle = attachHandle(this)
@@ -543,7 +545,7 @@ export class Editor {
     return serialize(blank ? [] : B, { ...this.doc, frontmatter: this.doc.frontmatter || '' })
   }
   get frontmatter() { return this.doc.frontmatter }
-  setReadOnly(v) { this.lmenu?.close(false); this.tmenu?.close(); this.fmenu?.close(); this.ro = !!v; this.pending = this.group = null; this.propDraft = null; this.coOpen.clear(); this.slash?.close(); this.render() }
+  setReadOnly(v) { this.lmenu?.close(false); this.tmenu?.close(); this.fmenu?.close(); this.ro = !!v; this.pending = this.group = null; this.propDraft = null; this.coOpen.clear(); this.slash?.close(); this.mention?.close(); this.render() }
   get readOnly() { return this.ro }
   focusStart() {
     const i = this.visible().find(() => true)
@@ -587,6 +589,7 @@ export class Editor {
   }
   destroy() {
     this.slash?.destroy()
+    this.mention?.destroy()
     this.kbar?.destroy()
     this.fmtbar?.destroy()
     this.handle?.destroy()
@@ -742,6 +745,7 @@ export class Editor {
   openKinds(b, anchor, active) {
     this.kmenu?.()
     this.slash?.close()
+    this.mention?.close()
     anchor.setAttribute('aria-expanded', 'true')
     const close = openKindMenu(anchor, b.kind, k => this.setCalloutKind(b.id, k), {
       foldable: b.fold === '+' || b.fold === '-', onFold: on => this.setFoldable(b.id, on), active,
@@ -925,7 +929,7 @@ export class Editor {
   }
   // the embed that starts at plain offset `at` of a text host
   embedAt(t, at) {
-    for (const x of t.querySelectorAll('.md-embed')) if (offsetIn(t, x.parentNode, [...x.parentNode.childNodes].indexOf(x)) === at) return x
+    for (const x of t.querySelectorAll('.md-embed, .md-chip')) if (offsetIn(t, x.parentNode, [...x.parentNode.childNodes].indexOf(x)) === at) return x
     return null
   }
   embedClick(e, x) {
@@ -1134,6 +1138,44 @@ export class Editor {
     this.commitHost(el, end)
     return true
   }
+  // insert inline markdown (a mention, a date) at a token, replacing its text; a space after it, caret after that
+  insertInline(tok, md) {
+    const el = !this.ro && this.linkHost(tok)
+    if (!el || !md) return false
+    this.record()
+    const len = plainLen(el), s = Math.min(tok.s, len), e = Math.min(Math.max(s, tok.e), len)
+    const r = document.createRange()
+    r.setStart(...edgeOut(...posAt(el, s), el))
+    r.setEnd(...(s === e ? [r.startContainer, r.startOffset] : posAt(el, e)))
+    r.deleteContents()
+    const frag = document.createDocumentFragment(), nodes = [...tmpDiv(inlineToHtml(md)).childNodes]
+    frag.append(...nodes)
+    // a space after it, unless one follows already
+    const next = r.endContainer.nodeType === 3 ? r.endContainer.nodeValue[r.endOffset] : null
+    const sp = next === ' ' ? null : document.createTextNode(' ')
+    if (sp) frag.append(sp)
+    r.insertNode(frag)
+    const last = sp || nodes.at(-1)
+    const end = offsetIn(el, last.parentNode, [...last.parentNode.childNodes].indexOf(last) + 1) + (sp ? 0 : 1)
+    this.commitHost(el, end)
+    return true
+  }
+  // an atom of the text (a date chip) written differently, or removed (raw ''): one step to undo
+  replaceAtom(x, raw) {
+    const el = !this.ro && x?.isConnected && x.closest('.bw-t, .bw-cell, .bw-co-title')
+    if (!el || !this.root.contains(el)) return false
+    this.record()
+    const at = offsetIn(el, x.parentNode, [...x.parentNode.childNodes].indexOf(x))
+    if (raw) x.replaceWith(...tmpDiv(inlineToHtml(raw)).childNodes)
+    else {
+      // with the space after it, when it had one
+      const n = x.nextSibling
+      if (n?.nodeType === 3 && n.nodeValue.startsWith(' ')) n.nodeValue = n.nodeValue.slice(1)
+      x.remove()
+    }
+    this.commitHost(el, at)
+    return true
+  }
   // write a text block's or cell's DOM back to the model, re-render it, caret at plain offset `at`
   commitHost(el, at) {
     const b = this.get(el.closest('.bw-b').dataset.id)
@@ -1226,6 +1268,7 @@ export class Editor {
     this.propDraft = null
     this.propEditing = null
     this.slash?.close()
+    this.mention?.close()
     this.kmenu?.()
     this.render()
     this.restoreSel(st.sel)
@@ -1377,7 +1420,7 @@ export class Editor {
     const inRoot = s.rangeCount && root.contains(s.anchorNode) && root.contains(s.focusNode)
     const cur = inRoot && !this.ro && document.activeElement === root && s.isCollapsed ? s.anchorNode : null
     // a caret never rests inside an embed: it goes after it
-    const em = cur && elOf(cur).closest('.md-embed, .md-math')
+    const em = cur && elOf(cur).closest('.md-embed, .md-math, .md-chip')
     if (em && root.contains(em)) { const p = em.parentNode, k = [...p.childNodes].indexOf(em) + 1; return s.setBaseAndExtent(p, k, p, k) }
     // embeds covered by the selection are shown selected
     const rg = inRoot && !s.isCollapsed ? s.getRangeAt(0) : null
@@ -3266,6 +3309,7 @@ export class Editor {
     if (R.collapsed && R.s.off == null) return
     this.record()
     this.slash?.close()
+    this.mention?.close()
     const pos = R.collapsed ? { id: this.blocks[R.s.i].id, at: R.s.off } : this.deleteRange(R)
     this.render(pos)
     if (kind === 'insertParagraph') { const c = this.textCtx(); if (c) return this.enter(c.b, c.i, c.t) }
@@ -3434,7 +3478,7 @@ export class Editor {
     if (this.keyFormat(e, t)) return
     const mod = e.metaKey || e.ctrlKey, coll = collapsed()
     // an embed is one unit: the arrows step over it, Backspace and Delete remove it whole
-    if (coll && !mod && !e.altKey && !e.shiftKey && /^(Backspace|Delete|ArrowLeft|ArrowRight)$/.test(e.key) && t.querySelector('.md-embed')) {
+    if (coll && !mod && !e.altKey && !e.shiftKey && /^(Backspace|Delete|ArrowLeft|ArrowRight)$/.test(e.key) && t.querySelector('.md-embed, .md-chip')) {
       const off = caretOffset(t), back = e.key === 'Backspace' || e.key === 'ArrowLeft', at = back ? off - 1 : off
       if (at >= 0 && this.embedAt(t, at)) {
         e.preventDefault()
@@ -3749,7 +3793,7 @@ export class Editor {
   embedSelMarkdown(R) {
     if (!R || !R.native || R.collapsed || R.cross || R.s.off == null) return null
     const rg = sel().getRangeAt(0), t = this.textEl(R.s.i)
-    if (!t || ![...t.querySelectorAll('.md-embed, .md-math')].some(x => rg.intersectsNode(x))) return null
+    if (!t || ![...t.querySelectorAll('.md-embed, .md-math, .md-chip')].some(x => rg.intersectsNode(x))) return null
     return sliceInline(this.blocks[R.s.i].text, R.s.off, R.e.off)
   }
   oncopy(e) {
@@ -3809,6 +3853,7 @@ export class Editor {
     if (!text) return
     this.record()
     this.slash?.close()
+    this.mention?.close()
     if (R && !R.native) {
       if (R.collapsed && R.s.off == null) return
       this.render(R.collapsed ? { id: this.blocks[R.s.i].id, at: R.s.off } : this.deleteRange(R))
@@ -3887,7 +3932,7 @@ export class Editor {
     const emb = tgt.closest?.('.bw-emb')
     if (emb && this.root.contains(emb) && !tgt.closest('a[href], a[data-wikilink]')) return this.embedClick(e, emb)
     // links: clicks and hover belong to the links module
-    if (tgt.closest?.('a[href], a[data-wikilink], .md-embed')) return
+    if (tgt.closest?.('a[href], a[data-wikilink], .md-embed, .md-chip')) return
     const hint = tgt.closest?.('.bw-hint')
     if (hint && !this.ro) {
       this.record()

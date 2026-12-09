@@ -513,6 +513,8 @@ pub async fn delete(State(st): St, headers: HeaderMap, J(b): J<IdBody>) -> ApiRe
             v.retain(|g| g.by.as_deref() != Some(b.id.as_str()) && g.to != b.id);
             v.len() != n
         })?;
+        // their devices get no more notifications
+        crate::push::forget(&st2, &b.id);
         Ok(())
     })
     .await?;

@@ -987,3 +987,31 @@ test('block ids on a line of their own, and heading sections', async () => {
   assert.equal(headingRef('**Who** to [[call]]?'), 'Who to call?')
   assert.ok(sameHeading('Who to call', 'who  to call'))
 })
+
+test('mentions, dates and reminders: atoms that keep their markdown', async () => {
+  const { setPeople, parseWhen, dateLabel } = await import('../web/md.js')
+  setPeople([{ username: 'sam', name: 'Sam Lee' }, { username: 'owner', name: 'Owner' }, { username: 'a.b', name: 'AB' }])
+  for (const md of [
+    'Hi @sam. and a@b.org, @nobody',
+    '- [ ] Call ⏰ 2026-12-10 09:00 @owner',
+    'Due 📅 2027-01-02, and ⏰ 2026-12-10 (no time)',
+    '(@a.b) and @a.b. done',
+    '📅 2026-12-10 09:00 stays a date and a time',
+    'not ⏰ 2026-13-40, not 📅2026-02-30',
+  ]) assert.equal(viaDom(md), md, md)
+  const h = inlineToHtml('Hi @sam and @owner')
+  assert.match(h, /data-user="sam"[^>]*>@Sam Lee</)
+  assert.match(inlineToHtml('a@sam'), /^a@sam$/)
+  assert.match(inlineToHtml('⏰ 2026-12-10 09:00'), /class="md-chip md-remind/)
+  setPeople(null)
+  assert.equal(inlineToHtml('@sam'), '@sam')
+  const now = new Date(2026, 11, 9, 14, 0)
+  assert.deepEqual(parseWhen('tomorrow 3pm', now), { date: '2026-12-10', time: '15:00' })
+  assert.deepEqual(parseWhen('next fri', now), { date: '2026-12-18', time: null })
+  assert.deepEqual(parseWhen('dec 1', now), { date: '2027-12-01', time: null })
+  assert.deepEqual(parseWhen('3pm', now), { date: '2026-12-09', time: '15:00' })
+  assert.deepEqual(parseWhen('1pm', now), { date: '2026-12-10', time: '13:00' })
+  assert.equal(parseWhen('blah', now), null)
+  assert.equal(dateLabel('2026-12-10', now), 'Tomorrow')
+  assert.equal(dateLabel('2027-01-02', now), 'Jan 2, 2027')
+})

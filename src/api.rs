@@ -844,6 +844,8 @@ pub(crate) fn write_versioned(st: &AppState, real: &str, content: &str, expected
     if let Err(e) = history::set_author(&st.root, real, w) {
         eprintln!("history: {real}: {e}");
     }
+    // new @mentions notify, new reminders remember who set them
+    crate::notify::on_write(st, real, cur.as_deref(), content, w);
     Ok(version(content.as_bytes()))
 }
 

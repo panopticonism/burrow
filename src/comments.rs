@@ -209,6 +209,8 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
         let now = now_ms();
         let find = |d: &mut Doc, id: &str| d.threads.iter().position(|t| t.id == id).ok_or_else(|| ApiError::not_found("comment not found"));
         let mut made = None;
+        // (what a message said before, what it says now): for its @mentions
+        let mut said: Option<(String, String)> = None;
         match b.op.as_str() {
             "new" => {
                 let quote = clip(b.quote.trim_matches('\n'), MAX_QUOTE);
@@ -228,6 +230,7 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
                     resolved: None,
                     messages: vec![Message { id: new_id(), by: me.clone(), at: now, text: text_of(&b.text)?, edited: None }],
                 });
+                said = Some((String::new(), text_of(&b.text)?));
                 made = Some(id);
             }
             "reply" => {
@@ -236,6 +239,7 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
                     return Err(ApiError::bad("too many replies"));
                 }
                 let text = text_of(&b.text)?;
+                said = Some((String::new(), text.clone()));
                 let t = &mut d.threads[i];
                 t.messages.push(Message { id: new_id(), by: me.clone(), at: now, text, edited: None });
                 // a reply opens a resolved thread again
@@ -250,6 +254,7 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
                         return Err(ApiError::forbidden("only its author can edit a comment"));
                     }
                     let m = &mut d.threads[i].messages[j];
+                    said = Some((m.text.clone(), text_of(&b.text)?));
                     m.text = text_of(&b.text)?;
                     m.edited = Some(now);
                 } else {
@@ -271,6 +276,9 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
             _ => return Err(ApiError::bad("unknown change")),
         }
         store(&st, &real, &d)?;
+        if let Some((old, new)) = &said {
+            crate::notify::on_comment(&st, &real, old, new, &me);
+        }
         let mut v = view(&st, &d, &me, owner);
         if let Some(id) = made {
             v["thread"] = json!(id);

@@ -1087,11 +1087,127 @@ function autolink(t) {
       u = u.slice(0, -1)
     }
     if (!/^https?:\/\/[^/]/i.test(u)) continue
-    out += escapeHtml(t.slice(last, m.index)) + aTag(u, escapeHtml(u), ' data-md="bare"')
+    out += chips(t.slice(last, m.index)) + aTag(u, escapeHtml(u), ' data-md="bare"')
     last = m.index + u.length
     re.lastIndex = last
   }
+  return out + chips(t.slice(last))
+}
+
+// ------------------------------------------------------------ mentions, dates and reminders
+// "@sam" mentions a person (shown by name when Burrow knows them; "@owner" is the owner), "📅 2026-12-10" is a
+// date and "⏰ 2026-12-10 09:00" a reminder, the way the Obsidian Tasks plugin writes them. Each is one atom
+// that keeps its markdown, so the file stays as written.
+let PEOPLE = null // username -> name
+/** who can be mentioned: [{username, name}] (null: nobody is known, "@x" stays text) */
+export function setPeople(list) { PEOPLE = list ? new Map(list.map(p => [String(p.username).toLowerCase(), p.name || p.username])) : null }
+export const personName = u => PEOPLE?.get(String(u).toLowerCase()) ?? null
+const pad2 = n => String(n).padStart(2, '0')
+export const isoDate = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+function validIso(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
+  if (!m) return null
+  const d = new Date(+m[1], +m[2] - 1, +m[3])
+  return d.getFullYear() === +m[1] && d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] ? d : null
+}
+const validTime = t => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)
+/** "Today", "Tomorrow", "Friday", "Dec 10" (and the year when it isn't this one) */
+export function dateLabel(iso, now = new Date()) {
+  const d = validIso(iso)
+  if (!d) return iso
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const diff = Math.round((d - today) / 864e5)
+  if (diff === 0) return 'Today'
+  if (diff === 1) return 'Tomorrow'
+  if (diff === -1) return 'Yesterday'
+  if (diff > 1 && diff < 7) return d.toLocaleDateString('en-US', { weekday: 'long' })
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' }) })
+}
+/** "09:00" -> "9:00 AM" (in the browser's style) */
+export function timeLabel(hm) {
+  const [h, m] = String(hm).split(':').map(Number)
+  return new Date(2000, 0, 1, h, m).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+}
+/** the instant of a reminder, in this browser's time zone */
+export const reminderAt = (date, time) => { const d = validIso(date), [h, m] = (time || '09:00').split(':').map(Number); return d ? new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m) : null }
+const CHIP = /(📅|⏰)\uFE0F? ?(\d{4}-\d{2}-\d{2})(?: ([01]\d:[0-5]\d|2[0-3]:[0-5]\d))?|@([a-z0-9][a-z0-9._-]{1,39})/gu
+function chips(t) {
+  if (!t.includes('@') && !t.includes('📅') && !t.includes('⏰')) return escapeHtml(t)
+  let out = '', last = 0, m
+  CHIP.lastIndex = 0
+  while ((m = CHIP.exec(t))) {
+    let raw = m[0], html = null
+    if (m[4]) {
+      // a mention starts a word (not a@b.org), and may be followed by punctuation that isn't part of it
+      const prev = t[m.index - 1]
+      if (prev && /[\p{L}\p{N}_.@/\\`]/u.test(prev)) continue
+      let u = m[4]
+      while (u.length >= 2 && !PEOPLE?.has(u) && /[._-]$/.test(u)) u = u.slice(0, -1)
+      const name = u.length >= 2 && PEOPLE?.get(u)
+      if (!name) continue
+      raw = '@' + u
+      html = `<span class="md-chip md-at" contenteditable="false" data-md-raw="${escapeHtml(raw)}" data-t="${escapeHtml('@' + name)}" data-user="${escapeHtml(u)}" title="@${escapeHtml(u)}">${escapeHtml('@' + name)}</span>`
+    } else {
+      if (!validIso(m[2])) continue
+      const remind = m[1] === '⏰'
+      if (!remind && m[3]) raw = raw.slice(0, -(m[3].length + 1)) // a date has no time
+      const time = remind ? m[3] || '' : ''
+      const label = dateLabel(m[2]) + (time ? ' ' + timeLabel(time) : '')
+      const past = remind && reminderAt(m[2], time) < new Date()
+      html = `<span class="md-chip ${remind ? 'md-remind' : 'md-date'}${past ? ' md-past' : ''}" contenteditable="false" data-md-raw="${escapeHtml(raw)}" data-t="${escapeHtml(label)}" data-date="${m[2]}"${time ? ` data-time="${time}"` : ''} title="${remind ? 'Reminder: ' : ''}${escapeHtml(raw.replace(/^\S+\s?/, ''))}">${escapeHtml(label)}</span>`
+    }
+    out += escapeHtml(t.slice(last, m.index)) + html
+    last = m.index + raw.length
+    CHIP.lastIndex = last
+  }
   return out + escapeHtml(t.slice(last))
+}
+
+// What's typed after "@" as a date or a reminder: "today", "tomorrow 3pm", "fri", "next week", "in 3 days",
+// "dec 10", "10 december 2027", "2026-12-10 14:30". -> {date: "YYYY-MM-DD", time: "HH:MM" | null} or null.
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+const pre = (w, list, min = 3) => w.length >= min ? list.findIndex(x => x.startsWith(w)) : -1
+export function parseWhen(q, now = new Date()) {
+  let s = String(q).toLowerCase().trim().replace(/\s+/g, ' ')
+  if (!s) return null
+  let time = null
+  // a time at the end: "3pm", "3:30 pm", "15:00", "at 9"
+  const tm = /(?:^|\s)(?:at\s)?(\d{1,2})(?::(\d{2}))?\s?(am|pm|a|p)?$/.exec(s)
+  if (tm && (tm[2] || tm[3] || /\sat\s\d{1,2}$/.test(' ' + s)) && !/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    let h = +tm[1], mi = tm[2] ? +tm[2] : 0
+    if (tm[3]) { if (h < 1 || h > 12) return null; h = h % 12 + (tm[3][0] === 'p' ? 12 : 0) }
+    if (h > 23 || mi > 59) return null
+    time = pad2(h) + ':' + pad2(mi)
+    s = s.slice(0, tm.index).trim()
+  }
+  const day = (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); return x }
+  const today = day(now, 0)
+  let d = null
+  if (!s) d = time ? (reminderAt(isoDate(today), time) > now ? today : day(today, 1)) : null
+  else if (/^\d{4}-\d{2}-\d{2}$/.test(s)) d = validIso(s)
+  else if (pre(s, ['today'], 2) === 0 || s === 'now') d = today
+  else if (pre(s, ['tomorrow'], 3) === 0 || s === 'tmr' || s === 'tmrw') d = day(today, 1)
+  else if (pre(s, ['yesterday'], 3) === 0) d = day(today, -1)
+  else if (s === 'next week') d = day(today, ((8 - today.getDay()) % 7) || 7)
+  else if (/^in \d{1,3} (day|days|week|weeks)$/.test(s)) { const [, n, u] = /^in (\d+) (\w+)$/.exec(s); d = day(today, +n * (u[0] === 'w' ? 7 : 1)) }
+  else {
+    const w = /^(next )?(\w+)$/.exec(s), wd = w ? pre(w[2], WEEKDAYS) : -1
+    if (wd >= 0) d = day(today, ((wd - today.getDay() + 7) % 7 || 7) + (w[1] ? 7 : 0))
+    else {
+      // "dec 10", "december 10 2027", "10 dec", "10. desember" style
+      const a = /^([a-z]+)\.? (\d{1,2})(?:,? (\d{4}))?$/.exec(s), b = /^(\d{1,2})\.? ([a-z]+)\.?(?: (\d{4}))?$/.exec(s)
+      const [mw, dd, yy] = a ? [a[1], a[2], a[3]] : b ? [b[2], b[1], b[3]] : []
+      const mo = mw ? pre(mw, MONTHS) : -1
+      if (mo >= 0) {
+        let y = yy ? +yy : today.getFullYear()
+        d = validIso(`${y}-${pad2(mo + 1)}-${pad2(+dd)}`)
+        // without a year, a date that has passed is next year's
+        if (d && !yy && d < today) d = validIso(`${y + 1}-${pad2(mo + 1)}-${pad2(+dd)}`)
+      }
+    }
+  }
+  return d ? { date: isoDate(d), time } : null
 }
 
 // ------------------------------------------------------------ colours

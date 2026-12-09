@@ -1,7 +1,8 @@
 import { Editor } from './editor.js';
-import { splitFrontmatter, fmSet, fmAdd, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading } from './md.js';
+import { splitFrontmatter, fmSet, fmAdd, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
 import { safeFileName } from './print.js';
 import * as CM from './comments.js';
+import * as IB from './inbox.js';
 import { asSheet, swipeDrawer, coarse } from './touch.js';
 
 // ---------- state ----------
@@ -65,6 +66,8 @@ const I = {
   back: svg('<path d="M10 4L6 8l4 4"/>'),
   link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
   upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
+  inbox: svg('<path d="M2.25 9.25h3.25l1 1.75h3l1-1.75h3.25"/><path d="M2.25 9.25l1.6-5a1 1 0 0 1 .95-.75h6.4a1 1 0 0 1 .95.75l1.6 5v3.5a1 1 0 0 1-1 1H3.25a1 1 0 0 1-1-1z"/>'),
+  alarm: svg('<circle cx="8" cy="8.75" r="4.75"/><path d="M8 6.5v2.25l1.5 1M2.75 3.75l1.75-1.25M13.25 3.75L11.5 2.5"/>'),
   trash: svg('<path d="M2.75 4.25h10.5"/><path d="M6.25 4.25v-1.5h3.5v1.5"/><path d="M4 4.25l.6 8.6a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8.6"/><path d="M6.75 7v4M9.25 7v4"/>'),
   download: svg('<path d="M8 2.75v7.75M4.75 7.25L8 10.5l3.25-3.25"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
   // attachment types
@@ -678,12 +681,15 @@ function buildShell() {
           } }))),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
+      U.inboxBtn = el('button.side-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: e => IB.toggle(e.currentTarget) }, el('span', { html: I.inbox }), 'Inbox',
+        U.inboxCount = el('span.side-count.ib-count', { hidden: true })),
       el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.people }), 'Sharing'),
       !S.user && (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
         U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' }))),
       U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
     share && S.person && joinFoot());
   if (U.acctBtn) setAcct();
+  if (!share) IB.start(IBC);
 
   U.helpBtn = iconBtn('help', 'Keyboard shortcuts', e => helpPop(e.currentTarget), '.help');
   U.helpBtn.textContent = '?';
@@ -750,7 +756,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, syncRef, comment: () => CM.startFromSelection(), canComment: () => CM.available() }, files: FILES });
+  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, syncRef, comment: () => CM.startFromSelection(), canComment: () => CM.available(), people: () => PEOPLE.list, mentioned: offerShare }, files: FILES });
   U.host.addEventListener('click', e => CM.clicked(e));
   U.title.readOnly = !S.canManage || S.person;
   // Stay blank while the tree and the page load; showing the empty state
@@ -1752,7 +1758,7 @@ const MD_SHORTCUTS = [
   ['```mermaid ↵', 'Diagram'], ['| a | b | ↵', 'Table'],
 ];
 const KEYS = [
-  [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], ['[[', 'Link to a page'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'], [MOD + (isMac ? '⇧H' : 'Shift+H'), 'Highlight'],
+  [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], ['[[', 'Link to a page'], ['@', 'Mention a person, a date or a reminder'], [MOD + (isMac ? '⇧M' : 'Shift+M'), 'Comment on the selection'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'], [MOD + (isMac ? '⇧H' : 'Shift+H'), 'Highlight'],
   [MOD + (isMac ? '↵' : 'Enter'), 'Toggle to-do'], ['Tab / ' + (isMac ? '⇧Tab' : 'Shift+Tab'), 'Indent / outdent'],
   [MOD + (isMac ? '⇧↑ / ⌘⇧↓' : 'Shift+↑ / ↓'), 'Table: insert a row above / below'], [isMac ? '⇧F10' : 'Shift+F10', 'Table menu (or right-click a cell)'],
   ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],
@@ -2349,7 +2355,9 @@ async function openNote(path, opt = {}) {
   // Embeds resolve from /api/refs, so fetch them alongside the note and fill
   // the cache before editor.load().
   const refsP = fetchRefs(path);
-  try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); await refsP; offNote(path, r.content, r.version); }
+  // who can be mentioned, so "@sam" shows by name from the first drawing (not waited for long)
+  const peopleP = loadPeople(path);
+  try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); await refsP; await Promise.race([peopleP, new Promise(ok => setTimeout(ok, 600))]); offNote(path, r.content, r.version); }
   catch (e) {
     if (seq !== openSeq) return;
     const copy = e.status === 0 && offGet('n:' + path, null);
@@ -3302,6 +3310,64 @@ function commitTitle() {
   return titleP;
 }
 
+// ---------- inbox (inbox.js): mentions and reminders; @mentions in pages ----------
+const IBC = {
+  el, I, api, toastErr, placePop, closePop, popEl: () => pop && pop.el,
+  openPage: p => openPath(p),
+  badge(n) {
+    if (!U.inboxCount) return;
+    U.inboxCount.hidden = !n; U.inboxCount.textContent = n > 99 ? '99+' : String(n);
+    U.inboxBtn.setAttribute('aria-label', n ? `Inbox, ${n} unread` : 'Inbox');
+  },
+};
+// Who can be mentioned on the open page (GET /api/people), and the names "@sam" is shown with. Names stay
+// known from page to page (they rarely change), so a mention shows by name at once on the next page.
+const PEOPLE = { list: [], names: new Map(), path: null };
+function me() {
+  if (!S.me) return null;
+  const username = S.me.username || (owner() ? 'owner' : null);
+  // named as others see them (an owner without a name is "Owner")
+  return username ? { username, name: (S.me.name || '').trim() || (owner() ? 'Owner' : username) } : null;
+}
+async function loadPeople(path) {
+  PEOPLE.path = path; PEOPLE.list = [];
+  let r;
+  try { r = await api('GET', '/api/people?path=' + encodeURIComponent(path)); } catch { return; }
+  if (PEOPLE.path !== path) return;
+  PEOPLE.list = r.people || [];
+  const before = [...PEOPLE.names].join('|');
+  const self = me();
+  for (const p of [...PEOPLE.list, ...(self ? [self] : [])]) PEOPLE.names.set(p.username, p.name);
+  // "@owner" always means the owner, whatever their username
+  const o = PEOPLE.list.find(p => p.owner) || (owner() && self);
+  if (o && o.username !== 'owner') PEOPLE.names.set('owner', o.name);
+  setPeople([...PEOPLE.names].map(([username, name]) => ({ username, name })));
+  // newly known names: show the page's mentions as names
+  // newly known names, after the page was drawn: draw it again (the caret stays where it was)
+  if ([...PEOPLE.names].join('|') !== before && editor && cur && cur.path === path && !loading && /(^|[^\w.@])@[a-z0-9]/.test(editor.markdown())) {
+    const tok = editor.root.contains(document.activeElement) ? editor.saveRange() : null;
+    editor.render();
+    if (tok) editor.restoreRange(tok);
+  }
+}
+// mentioned someone who can't see the page: offer to share it with them (they're notified once they can)
+async function offerShare(p) {
+  if (!p || p.access !== false || !cur) return;
+  const path = cur.path, title = cur.title || path.replace(/^.*\//, '').replace(/\.md$/i, '');
+  const ok = await askConfirm({ title: `Share with ${p.name}?`, body: `${p.name} can’t see “${title}”, so they won’t be notified. Share it with them (they can view it)?`, ok: 'Share', cancel: 'Not now' });
+  if (!ok) return;
+  try {
+    await api('POST', '/api/shares', { to_username: p.username, perm: 'read', items: [{ path, perm: 'read' }] });
+    p.access = true;
+    toast(`Shared with ${p.name}`);
+    // the page may have been saved before they could see it: flush, then tell them
+    if (cur && cur.path === path && cur.dirty) await flush();
+    api('POST', '/api/mention', { path, username: p.username }).catch(() => {});
+  } catch (e) {
+    toastErr(e, e && e.status === 403 ? `Only someone who can share “${title}” can give ${p.name} access.` : 'Couldn’t share it.');
+  }
+}
+
 // ---------- comments (comments.js): threads on a page's text, in a panel at the right ----------
 const CMT = {
   el, I, api, toastErr, confirm: o => askConfirm({ ...o, danger: true }),
@@ -3739,6 +3805,11 @@ addEventListener('online', () => {
 });
 // The service worker (web/sw.js) keeps the app shell for offline launches. The owner's app only:
 // a share link visitor gets no worker. It needs a secure context (HTTPS or localhost).
+// a notification clicked while Burrow is open (and the browser can't navigate it): open its page
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
+  const h = e.data && e.data.burrowOpen;
+  if (typeof h === 'string' && h.startsWith('#/')) location.hash = h;
+});
 if ('serviceWorker' in navigator && window.isSecureContext && !S.token) {
   addEventListener('load', () => { navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}); });
 }

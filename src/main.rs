@@ -5,6 +5,8 @@ mod assets;
 mod auth;
 mod bases;
 mod comments;
+mod notify;
+mod push;
 mod error;
 mod export;
 mod favorites;
@@ -295,6 +297,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/export/zip", get(export::get_zip))
         .route("/api/history", get(history::list))
         .route("/api/comments", get(comments::list).post(comments::change))
+        .route("/api/inbox", get(notify::list).post(notify::change))
+        .route("/api/people", get(notify::people))
+        .route("/api/mention", post(notify::mention))
         .route("/api/history/version", get(history::get_version))
         .route("/api/history/restore", post(history::restore))
         .route("/api/trash", get(trash::list))
@@ -387,6 +392,7 @@ fn main() {
                 }
             });
         }
+        notify::start(state.clone());
         let addr = addr_from_env();
         let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| fail(format!("binding {addr}: {e}")));
         println!("burrow: serving {} on http://{addr}", state.root.display());

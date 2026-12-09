@@ -45,7 +45,7 @@ fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: boo
     Asset { name, body: Bytes::from_static(body), ctype, gzip, etag: etag_of(body), gz }
 }
 
-static ASSETS: LazyLock<[Asset; 67]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 69]> = LazyLock::new(|| {
     [
         asset("app.js", include_bytes!("../web/app.js"), JS, false),
         asset("app.css", include_bytes!("../web/app.css"), CSS, false),
@@ -82,6 +82,8 @@ static ASSETS: LazyLock<[Asset; 67]> = LazyLock::new(|| {
         asset("kbbar.js", include_bytes!("../web/kbbar.js"), JS, false),
         asset("fmtbar.js", include_bytes!("../web/fmtbar.js"), JS, false),
         asset("comments.js", include_bytes!("../web/comments.js"), JS, false),
+        asset("mention.js", include_bytes!("../web/mention.js"), JS, false),
+        asset("inbox.js", include_bytes!("../web/inbox.js"), JS, false),
         asset("handle.js", include_bytes!("../web/handle.js"), JS, false),
         asset("picker.js", include_bytes!("../web/picker.js"), JS, false),
         // App icons, made from web/icons/icon.svg by scripts/icons.mjs.
