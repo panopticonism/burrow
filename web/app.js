@@ -1,6 +1,7 @@
 import { Editor } from './editor.js';
 import { splitFrontmatter, fmSet, fmAdd, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading } from './md.js';
 import { safeFileName } from './print.js';
+import * as CM from './comments.js';
 import { asSheet, swipeDrawer, coarse } from './touch.js';
 
 // ---------- state ----------
@@ -56,6 +57,9 @@ const I = {
   noEdit: svg('<g transform="scale(.6667)" stroke-width="1.95"><path d="m10 10-6.157 6.162a2 2 0 0 0-.5.833l-1.322 4.36a.5.5 0 0 0 .622.624l4.358-1.323a2 2 0 0 0 .83-.5L14 13.982"/><path d="m12.829 7.172 4.359-4.346a1 1 0 1 1 3.986 3.986l-4.353 4.353"/><path d="m15 5 4 4"/><path d="m2 2 20 20"/></g>'),
   close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
   clock: svg('<circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/>'),
+  comment: svg('<path d="M2.75 3.75a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.25a1 1 0 0 1-1-1z"/>'),
+  check: svg('<path d="M3.5 8.5l3 3 6-7"/>'),
+  undo: svg('<path d="M5.5 4.5L3 7l2.5 2.5"/><path d="M3 7h6.5a3 3 0 0 1 0 6H7"/>'),
   prev: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
   next: svg('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
   back: svg('<path d="M10 4L6 8l4 4"/>'),
@@ -270,6 +274,7 @@ function teardown() {
   clearTimeout(saveTimer);
   cur = null; editor = null; saveP = null;
   histCall('close');
+  CM.pageOpened(CMT, null);
   closePop();
   // the next shell starts on neither page (a new login lands on a fresh one)
   if (S.inSettings) { S.inSettings = false; if (setM) setM.close(); }
@@ -645,6 +650,7 @@ function buildShell() {
   U.settings = el('div.settings-host', { hidden: true });
   // Version history: the owner and edit folder shares (read and page shares get 403).
   U.histBtn = S.canManage ? iconBtn('clock', 'Version history', toggleHistory, '.hist-btn') : null;
+  U.cmtBtn = iconBtn('comment', 'Comments', () => CM.toggle(CMT), '.cm-btn'); U.cmtBtn.hidden = true;
   if (U.histBtn) { U.histBtn.hidden = true; U.histBtn.setAttribute('aria-expanded', 'false'); }
   U.shareBtn = !account() ? null : el('button.btn.small.share-btn', { type: 'button', text: 'Share', disabled: true,
     onclick: () => { if (!cur) return; if (!canShareAt(cur.path)) return toast(NOT_YOURS + '.'); shareDialog(cur.path, false); } });
@@ -683,7 +689,7 @@ function buildShell() {
   U.helpBtn.textContent = '?';
   const top = el('header.top', {},
     !S.fileShare && iconBtn('menu', 'Toggle sidebar', () => U.shell.classList.toggle('side-open'), '.menu-btn'),
-    U.crumbs, el('span.grow'), U.status, U.histBtn, U.shareBtn, U.pageBtn, U.helpBtn);
+    U.crumbs, el('span.grow'), U.status, U.cmtBtn, U.histBtn, U.shareBtn, U.pageBtn, U.helpBtn);
 
   U.shareBar = el('div.sharebar');
   setShareBar(null);
@@ -744,7 +750,8 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, syncRef }, files: FILES });
+  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, syncRef, comment: () => CM.startFromSelection(), canComment: () => CM.available() }, files: FILES });
+  U.host.addEventListener('click', e => CM.clicked(e));
   U.title.readOnly = !S.canManage || S.person;
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
@@ -1435,6 +1442,7 @@ function closeNote() {
   cur = null; openSeq++;
   if (U.histBtn) U.histBtn.hidden = true;
   histCall('close');
+  CM.pageOpened(CMT, null);
   hideBanner();
   history.replaceState(null, '', location.pathname + location.search);
   showEmpty(); markActive();
@@ -2369,6 +2377,7 @@ async function openNote(path, opt = {}) {
   expandTo(path); markActive(); revealActive(); closeSide();
   U.scroll.scrollTop = 0;
   histCall('noteChanged');
+  CM.pageOpened(CMT, path);
 }
 
 function updateHeader() {
@@ -2420,6 +2429,7 @@ function setStatus(text, kind) {
 }
 
 function onChange() {
+  if (!loading) CM.changed();
   if (loading || !cur || !editAt(cur.path)) return;
   cur.dirty = true; cur.seq++;
   setStatus('Unsaved');
@@ -2503,6 +2513,7 @@ async function reloadNote() {
   hideBanner(); setStatus('');
   U.scroll.scrollTop = top;
   histCall('noteChanged');
+  CM.changed();
 }
 
 function banner(kind) {
@@ -2854,6 +2865,7 @@ async function openFile(path, opt = {}) {
   renderViewer();
   updateHeader();
   histCall('noteChanged');
+  CM.pageOpened(CMT, null);
   setHash(path, opt.replace); lsSet('last', path); addRecent(path);
   expandTo(path); markActive(); revealActive(); closeSide();
   U.scroll.scrollTop = 0;
@@ -3290,6 +3302,12 @@ function commitTitle() {
   return titleP;
 }
 
+// ---------- comments (comments.js): threads on a page's text, in a panel at the right ----------
+const CMT = {
+  el, I, api, toastErr, confirm: o => askConfirm({ ...o, danger: true }),
+  editor: () => (editor && cur && !cur.file ? editor : null), mount: () => U.shell, btn: () => U.cmtBtn,
+};
+
 // ---------- version history (history.js + .css, loaded on first open) ----------
 let histP = null, histM = null;
 function cssOnce(href) {
@@ -3592,6 +3610,8 @@ window.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
     e.preventDefault();
     if (cur && cur.dirty && !cur.conflict) flush(); else if (cur && !cur.file && !cur.conflict && editAt(cur.path)) setStatus('Saved');
+  } else if ((isMac ? e.metaKey : e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'm') {
+    if (CM.startFromSelection()) e.preventDefault();
   } else if (e.key === 'Escape' && pop) closePop();
 });
 window.addEventListener('beforeunload', e => {

@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod auth;
 mod bases;
+mod comments;
 mod error;
 mod export;
 mod favorites;
@@ -293,6 +294,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/text", get(files::get_text).put(files::put_text))
         .route("/api/export/zip", get(export::get_zip))
         .route("/api/history", get(history::list))
+        .route("/api/comments", get(comments::list).post(comments::change))
         .route("/api/history/version", get(history::get_version))
         .route("/api/history/restore", post(history::restore))
         .route("/api/trash", get(trash::list))

@@ -12,6 +12,7 @@ const IC = {
   code: svg('<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>'),
   link: svg('<path d="M6.9 9.1a2.6 2.6 0 0 0 3.7 0l2.1-2.1a2.6 2.6 0 0 0-3.7-3.7l-.7.7M9.1 6.9a2.6 2.6 0 0 0-3.7 0L3.3 9a2.6 2.6 0 0 0 3.7 3.7l.7-.7"/>'),
   chev: svg('<path d="M4.5 6.5 8 10l3.5-3.5"/>'),
+  comment: svg('<path d="M2.75 3.75a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.25a1 1 0 0 1-1-1z"/>'),
 }
 export const COLOR_NAMES = ['gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red']
 const LABEL = { '': 'Default', gray: 'Gray', brown: 'Brown', orange: 'Orange', yellow: 'Yellow', green: 'Green', blue: 'Blue', purple: 'Purple', pink: 'Pink', red: 'Red' }
@@ -27,7 +28,9 @@ const h = (tag, cls, text) => {
 
 export function attachFmtBar(editor) {
   const root = editor.root
-  if (editor.readOnly || typeof matchMedia !== 'function' || matchMedia('(hover: none) and (pointer: coarse)').matches) return { destroy() {} }
+  // a page that can't be edited still gets the bar when its text can be commented on (with only that button)
+  const canComment = () => !!editor.linkOpts?.comment && (editor.linkOpts.canComment?.() ?? true)
+  if ((editor.readOnly && !editor.linkOpts?.comment) || typeof matchMedia !== 'function' || matchMedia('(hover: none) and (pointer: coarse)').matches) return { destroy() {} }
   const bar = h('div', 'fmtbar')
   bar.setAttribute('role', 'toolbar')
   bar.setAttribute('aria-label', 'Format text')
@@ -60,6 +63,8 @@ export function attachFmtBar(editor) {
     btn(IC.link, `Link (${keyName('K')})`, () => { hide(); key('k') }),
     h('span', 'fmtbar-sep'),
     colorBtn)
+  const cmSep = h('span', 'fmtbar-sep fmtbar-cmsep'), cmBtn = btn(IC.comment + '<span class="fmtbar-cmt">Comment</span>', `Comment (${keyName('M', true)})`, () => { hide(); editor.linkOpts.comment() }, ' fmtbar-comment')
+  if (editor.linkOpts?.comment) bar.append(cmSep, cmBtn)
   document.body.append(bar)
 
   function openMenu(anchor) {
@@ -104,8 +109,12 @@ export function attachFmtBar(editor) {
   function update() {
     clearTimeout(timer)
     if (down || !root.isConnected) return hide()
-    const s = getSelection(), a = document.activeElement
-    if (!s.rangeCount || s.isCollapsed || !(a === root || (root.contains(a) && a.matches('.bw-cell, .bw-co-title')))) return hide()
+    const s = getSelection(), a = document.activeElement, ro = editor.readOnly
+    if (ro && !canComment()) return hide()
+    if (!s.rangeCount || s.isCollapsed || (!ro && !(a === root || (root.contains(a) && a.matches('.bw-cell, .bw-co-title'))))) return hide()
+    // read only: just the comment button; a page with comments off: no comment button
+    bar.classList.toggle('fmtbar-ro', ro)
+    cmBtn.hidden = cmSep.hidden = !canComment()
     const r = s.getRangeAt(0)
     if (!root.contains(r.commonAncestorContainer) && r.commonAncestorContainer !== root) return hide()
     const el = n => (n.nodeType === 1 ? n : n.parentElement)

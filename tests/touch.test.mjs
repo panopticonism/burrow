@@ -33,7 +33,10 @@ test('drawer swipe: opening from the left edge only, and only when allowed', () 
 
 test('keyboard bar: which buttons apply where the caret is', () => {
   const t = barState('text', { canUndo: true, canRedo: false })
-  assert.deepEqual(t, { outdent: true, indent: true, todo: true, insert: true, link: true, undo: true, redo: false })
+  assert.deepEqual(t, { outdent: true, indent: true, todo: true, insert: true, link: true, undo: true, redo: false, comment: false })
+  assert.equal(barState('text', { selected: true, canComment: true }).comment, true)
+  assert.equal(barState('text', { selected: true, canComment: false }).comment, false)
+  assert.equal(barState('code', { selected: true, canComment: true }).comment, false)
   const c = barState('cell', { canUndo: true, canRedo: true })
   assert.equal(c.indent, false); assert.equal(c.todo, false); assert.equal(c.insert, false); assert.equal(c.link, true); assert.equal(c.redo, true)
   const code = barState('code')

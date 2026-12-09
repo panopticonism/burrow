@@ -1,6 +1,7 @@
 // burrow keyboard bar: on touch screens, a row of editing controls that rides on top of the on-screen keyboard
 // while you edit a page. An iPhone has no Tab, no undo key and no way to put the keyboard away, so: outdent and
-// indent (Shift+Tab / Tab), to-do, insert a block (the / menu), link, undo, redo and Done. Every button acts like
+// indent (Shift+Tab / Tab), to-do, insert a block (the / menu), link, undo, redo and Done; and Comment while text
+// is selected (the selection bar of fmtbar.js isn't shown on touch screens: it'd clash with the phone's own menu). Every button acts like
 // the key it stands for, through the editor's own handlers. Talks to the editor through its public API.
 import { coarse } from './touch.js'
 
@@ -13,17 +14,20 @@ const IC = {
   link: svg('<path d="M8.6 11.4a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9M11.4 8.6a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9"/>'),
   undo: svg('<path d="M7.5 5 4 8.5 7.5 12"/><path d="M4 8.5h8a4 4 0 0 1 0 8H9"/>'),
   redo: svg('<path d="M12.5 5 16 8.5 12.5 12"/><path d="M16 8.5H8a4 4 0 0 0 0 8h3"/>'),
+  comment: svg('<path d="M3.5 4.75c0-.7.55-1.25 1.25-1.25h10.5c.7 0 1.25.55 1.25 1.25v7.5c0 .7-.55 1.25-1.25 1.25H9l-4 3v-3h-.25c-.7 0-1.25-.55-1.25-1.25z"/>'),
   done: svg('<rect x="2.5" y="3.5" width="15" height="9" rx="1.5"/><path d="M6 6.5h.01M9 6.5h.01M12 6.5h.01M15 6.5h-.01M6 9.5h8M7.5 15.5 10 17.5l2.5-2"/>'),
 }
 
 // Which buttons apply where the caret is. `where`: 'text' (a text block), 'code' (a code or math source),
-// 'cell' (a table cell), 'title' (a callout title), or null. Pure, tested.
-export function barState(where, { canUndo = false, canRedo = false } = {}) {
+// 'cell' (a table cell), 'title' (a callout title), or null. `selected`: text is selected; `canComment`: the
+// page's comments are available. Pure, tested.
+export function barState(where, { canUndo = false, canRedo = false, selected = false, canComment = false } = {}) {
   const text = where === 'text'
   return {
     outdent: text || where === 'code', indent: text || where === 'code',
     todo: text, insert: text, link: text || where === 'cell' || where === 'title',
     undo: !!where && canUndo, redo: !!where && canRedo,
+    comment: (text || where === 'cell' || where === 'title') && selected && canComment,
   }
 }
 
@@ -79,6 +83,7 @@ export function attachKeyBar(editor) {
     btn('undo', 'Undo', () => editor.undo()),
     btn('redo', 'Redo', () => editor.redo()),
     grow,
+    btn('comment', 'Comment on the selected text', () => editor.linkOpts.comment?.(), ' kbar-comment'),
     btn('done', 'Done: hide the keyboard', () => { document.activeElement?.blur(); getSelection().removeAllRanges() }, ' kbar-done'))
 
   const where = () => {
@@ -96,8 +101,10 @@ export function attachKeyBar(editor) {
     const w = coarse() && !editor.readOnly && root.isConnected ? where() : null
     if (!w) { if (on) { on = false; bar.hidden = true; document.documentElement.classList.remove('kbar-on') } return }
     if (!bar.isConnected) document.body.append(bar)
-    const s = barState(w, { canUndo: editor.undoStack.length > 0 || !!editor.pending, canRedo: editor.redoStack.length > 0 })
+    const s = barState(w, { canUndo: editor.undoStack.length > 0 || !!editor.pending, canRedo: editor.redoStack.length > 0,
+      selected: !getSelection().isCollapsed, canComment: !!editor.linkOpts?.comment && (editor.linkOpts.canComment?.() ?? true) })
     for (const k in s) B[k].disabled = !s[k]
+    B.comment.hidden = !s.comment // only there while text is selected
     if (!on) { on = true; bar.hidden = false; document.documentElement.classList.add('kbar-on') }
   }
   function later() { if (!raf) raf = requestAnimationFrame(update) }

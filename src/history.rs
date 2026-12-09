@@ -329,7 +329,7 @@ pub fn target(scope: &Scope, client: &str) -> ApiResult<String> {
 }
 
 /// Display label of a snapshot author, as seen by `viewer`.
-fn label(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (String, String) {
+pub(crate) fn label(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (String, String) {
     if w.by == OWNER {
         let name = users.owner.name.trim();
         let l = if viewer.by == OWNER { "You" } else if name.is_empty() { "Owner" } else { name };

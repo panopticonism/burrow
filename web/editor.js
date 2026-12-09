@@ -511,7 +511,8 @@ export class Editor {
     this.links = attachLinks(this, opts.links || {})
     this.kbar = attachKeyBar(this)
     if (!this.ro) this.handle = attachHandle(this)
-    if (!this.ro) this.fmtbar = attachFmtBar(this)
+    // a read-only page gets it too when its text can be commented on (fmtbar.js decides)
+    if (!this.ro || this.linkOpts.comment) this.fmtbar = attachFmtBar(this)
   }
 
   // ---------------------------------------------------------- public API

@@ -644,6 +644,8 @@ div.bw-sel { cursor: auto; }
 .kbar-sep { flex: none; width: 1px; height: 22px; margin: 0 3px; background: var(--border); }
 .kbar-grow { flex: 1; }
 .kbar-done { color: var(--accent); }
+.kbar-comment { flex: none; color: var(--accent); }
+.kbar-comment[hidden] { display: none; }
 .kbar-on .toasts { bottom: calc(16px + 51px + max(var(--sab), var(--kb, 0px))); }
 
 /* block handle (handle.js): ⋮⋮ left of the hovered block; drag to move, click for its menu */
@@ -747,3 +749,13 @@ mark.md-hl:not([class*="md-hl-"]) { background: none; }
 /* an id on a line of its own (after a table, quote…): only the mark, on a short line */
 .bw-b:has(> .bw-t > .md-bid:only-child) { min-height: 0; }
 .bw-t:has(> .md-bid:only-child) { line-height: 1; padding-top: 0; padding-bottom: 0; font-size: 12px; }
+
+/* comments: text with a thread on it (comments.js, with the CSS Custom Highlight API: no markup in the page) */
+:root { --cm-mark: rgba(230, 170, 30, .2); --cm-mark-strong: rgba(222, 160, 20, .75); --cm-mark-on: rgba(230, 170, 30, .45); }
+@media (prefers-color-scheme: dark) { :root { --cm-mark: rgba(240, 190, 70, .16); --cm-mark-strong: rgba(240, 190, 70, .7); --cm-mark-on: rgba(240, 190, 70, .36); } }
+::highlight(bw-comment) { background-color: var(--cm-mark); text-decoration: underline 2px var(--cm-mark-strong); text-underline-offset: 3px; }
+::highlight(bw-comment-active) { background-color: var(--cm-mark-on); text-decoration: underline 2px var(--cm-mark-strong); text-underline-offset: 3px; }
+@media print { ::highlight(bw-comment), ::highlight(bw-comment-active) { background: none; text-decoration: none; } }
+.fmtbar-btn.fmtbar-comment { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px 0 6px; }
+.fmtbar-cmt { font-size: 13px; font-weight: 500; }
+.fmtbar.fmtbar-ro > :not(.fmtbar-comment) { display: none; }
