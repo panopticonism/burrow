@@ -241,6 +241,7 @@ pub fn manifest(url: &str) -> Value {
         "description": "Read, search and write your Burrow notes.",
         "long_description": "Connects Claude to your Burrow server. Claude can search and read your notes, create pages, append to them and replace text in them. It can't delete, move or share anything, and password-locked folders stay closed. Every change is kept in the page's history.",
         "author": { "name": "Burrow" },
+        "icon": "icon.png",
         "server": {
             "type": "node",
             "entry_point": "server/index.js",
@@ -288,6 +289,7 @@ pub async fn extension(State(st): St, headers: HeaderMap, Query(q): Query<ExtQue
     let t = now();
     let mut z = crate::export::ZipWriter::new(Vec::new());
     z.add_file("manifest.json", t, &mut &man[..], man.len() as u64)?;
+    z.add_file("icon.png", t, &mut &ICON_512[..], ICON_512.len() as u64)?;
     z.add_dir("server/", t)?;
     z.add_file("server/index.js", t, &mut BRIDGE_JS.as_bytes(), BRIDGE_JS.len() as u64)?;
     let bytes = z.finish()?;
@@ -765,6 +767,28 @@ fn server_info() -> Value {
     json!({ "name": "Burrow", "version": env!("CARGO_PKG_VERSION") })
 }
 
+/// Burrow's app icon (web/icons, made by scripts/icons.mjs): 512 px in the Desktop extension, 192 px
+/// as a data URI where the server describes itself (`initialize`, `server/discover`).
+const ICON_512: &[u8] = include_bytes!("../web/icons/icon-512.png");
+const ICON_192: &[u8] = include_bytes!("../web/icons/icon-192.png");
+
+/// Standard, padded base64 (`push::b64e` is the unpadded URL-safe kind).
+fn b64_std(b: &[u8]) -> String {
+    let mut s: String = crate::push::b64e(b).chars().map(|c| match c { '-' => '+', '_' => '/', c => c }).collect();
+    while !s.len().is_multiple_of(4) {
+        s.push('=');
+    }
+    s
+}
+
+/// `server_info` with a title and the icon.
+fn server_info_full() -> Value {
+    let mut v = server_info();
+    v["title"] = json!("Burrow");
+    v["icons"] = json!([{ "src": format!("data:image/png;base64,{}", b64_std(ICON_192)), "mimeType": "image/png", "sizes": ["192x192"] }]);
+    v
+}
+
 fn supported() -> Value {
     json!([MODERN, LEGACY[0], LEGACY[1], LEGACY[2]])
 }
@@ -850,7 +874,7 @@ pub async fn post(State(st): St, headers: HeaderMap, body: Bytes) -> Response {
         "initialize" if !modern => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
             let v = if LEGACY.contains(&asked) { asked } else { LEGACY[0] };
-            Ok(json!({ "protocolVersion": v, "capabilities": { "tools": {} }, "serverInfo": server_info(), "instructions": INSTRUCTIONS }))
+            Ok(json!({ "protocolVersion": v, "capabilities": { "tools": {} }, "serverInfo": server_info_full(), "instructions": INSTRUCTIONS }))
         }
         "server/discover" => Ok(json!({ "supportedVersions": supported(), "capabilities": { "tools": {} }, "instructions": INSTRUCTIONS })),
         "ping" => Ok(json!({})),
@@ -888,7 +912,8 @@ pub async fn post(State(st): St, headers: HeaderMap, body: Bytes) -> Response {
                     _ => {}
                 }
                 r["resultType"] = json!("complete");
-                r["_meta"] = json!({ "io.modelcontextprotocol/serverInfo": server_info() });
+                let info = if method == "server/discover" { server_info_full() } else { server_info() };
+                r["_meta"] = json!({ "io.modelcontextprotocol/serverInfo": info });
             }
             reply(StatusCode::OK, json!({ "jsonrpc": "2.0", "id": id, "result": r }))
         }
@@ -960,6 +985,16 @@ mod tests {
         let m = manifest("http://h/mcp");
         assert_eq!(m["user_config"]["url"]["default"], "http://h/mcp");
         assert_eq!(m["tools"].as_array().unwrap().len(), TOOLS.len());
+        assert_eq!(m["icon"], "icon.png");
+    }
+
+    #[test]
+    fn icon() {
+        assert_eq!(b64_std(b"ab"), "YWI=");
+        assert_eq!(b64_std(&[0xfb, 0xff]), "+/8=");
+        let src = server_info_full()["icons"][0]["src"].as_str().unwrap().to_string();
+        let b = crate::push::b64d(src.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        assert_eq!(b, ICON_192);
     }
 
     #[test]
