@@ -110,3 +110,20 @@
   .set-switch::after { width: 22px; height: 22px; }
   .set-switch[aria-checked=true]::after { transform: translateX(18px); }
 }
+
+/* Claude connections */
+.cl-intro { margin: 0 0 12px; font-size: 13.5px; text-wrap: pretty; }
+.cl-where { display: grid; gap: 8px; }
+.cl-copy { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cl-code {
+  flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
+  font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; user-select: all;
+}
+.cl-secret { font-weight: 600; }
+.cl-p { margin: 0; font-size: 13px; }
+.cl-ready .set-h3 { margin: 8px 0 0; }
+.cl-actions { display: flex; gap: 8px; }
+.cl-actions .btn { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.cl-actions .btn span { display: inline-flex; width: 16px; height: 16px; }
+.cl-warn { margin: 0; font-size: 13px; color: var(--muted); text-wrap: pretty; }
+.cl-conn { padding-left: 14px; }

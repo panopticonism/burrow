@@ -1,4 +1,4 @@
-// Settings page: Profile (everyone signed in), Users (the owner), About. Lazy-loaded by app.js, which
+// Settings page: Profile and Claude (everyone signed in), Users (the owner), About. Lazy-loaded by app.js, which
 // passes its helpers as `ctx` (el, api, dialogs, dropdown, menus…). Each tab has its own URL
 // (#/.settings, #/.settings/users, #/.settings/about); switching tabs pushes a history entry.
 
@@ -25,6 +25,24 @@ export function freePeople(shares, users) {
   const used = new Set((users || []).flatMap(u => (u.shares || []).map(s => s.token)))
   return (shares || []).filter(s => s && s.name && (s.kind || 'person') === 'person' && !used.has(s.token)).sort((a, b) => a.name.localeCompare(b.name))
 }
+// The MCP address of this server, and whether other devices can reach it by that address.
+export function mcpAddress(origin) {
+  const local = /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i.test(origin)
+  return { url: origin.replace(/\/+$/, '') + '/mcp', local }
+}
+// The Claude Code command that adds this server (the token in a header, never in the URL).
+export const claudeCodeCmd = (url, token) => `claude mcp add --transport http burrow ${url} --header "Authorization: Bearer ${token}"`
+// "5 min ago", "Yesterday", "Mar 3" (t in seconds)
+export function ago(t, now = Date.now()) {
+  if (!t) return ''
+  const s = Math.max(0, now / 1000 - t)
+  if (s < 90) return 'just now'
+  if (s < 3600) return Math.round(s / 60) + ' min ago'
+  if (s < 86400) return Math.round(s / 3600) + ' h ago'
+  if (s < 2 * 86400) return 'yesterday'
+  const d = new Date(t * 1000)
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric' })
+}
 // ---------- end pure ----------
 
 export const isOpen = () => !!T
@@ -35,7 +53,7 @@ export function open(ctx, host, tab, push) {
   show(tab, push)
 }
 
-const TABS = [['profile', 'Profile'], ['users', 'Users'], ['about', 'About']]
+const TABS = [['profile', 'Profile'], ['claude', 'Claude'], ['users', 'Users'], ['about', 'About']]
 const tabsFor = ctx => TABS.filter(([k]) => k !== 'users' || ctx.isOwner())
 
 export function show(tab, push) {
@@ -58,7 +76,7 @@ export function show(tab, push) {
   })
   host.replaceChildren(el('div.settings', {}, el('h1.set-h1', { text: 'Settings' }), bar, panel))
   ctx.scroller().scrollTop = 0
-  ;({ profile, users, about })[tab](ctx, panel)
+  ;({ profile, claude, users, about })[tab](ctx, panel)
 }
 
 // GET /api/settings (the owner): {signup, version, env: [{key, value}]}. Fetched once per visit.
@@ -364,6 +382,134 @@ function users(ctx, panel) {
   panel.append(
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Sign-up' }), signup),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Accounts' }), newBtn), formHost,
+      el('div.set-users-wrap', { role: 'list' }, list)))
+  refresh()
+}
+
+// ---------- Claude (MCP connections; src/mcp.rs) ----------
+function claude(ctx, panel) {
+  const { el, api } = ctx
+  const { url, local } = mcpAddress(location.origin)
+  const list = el('div.set-users', {}, el('p.muted', { text: 'Loading…' }))
+  const formHost = el('div.add-host')
+  const newBtn = el('button.btn.small.new-link', { type: 'button', onclick: () => openNew() }, el('span', { html: ctx.I.plus }), 'New connection')
+  const access = w => w ? 'Can read and edit' : 'Read only'
+  // a value to copy: shown, with a Copy button
+  const copyBox = (text, label, secret) => {
+    const b = el('button.btn.small', { type: 'button', text: 'Copy', 'aria-label': 'Copy ' + label })
+    b.onclick = async () => { const ok = await ctx.copyText(text); b.textContent = ok ? 'Copied' : 'Couldn’t copy'; setTimeout(() => { b.textContent = 'Copy' }, 1600) }
+    return el('div.cl-copy', {}, el('code.cl-code' + (secret ? '.cl-secret' : ''), { text: text, 'aria-label': label }), b)
+  }
+
+  const refresh = async () => {
+    try {
+      const d = await api('GET', '/api/claude')
+      if (!live(panel)) return
+      const cs = (d && d.conns) || []
+      list.replaceChildren(...(cs.length ? cs.map(row) : [el('p.muted.set-empty', { text: 'No connections yet.' })]))
+    } catch (e) { if (live(panel)) list.replaceChildren(el('p.err', { text: e.message })) }
+  }
+
+  function row(c) {
+    const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + c.name, 'aria-haspopup': 'menu', html: ctx.I.more })
+    more.onclick = () => ctx.menu([
+      ['Rename…', () => rename(c)],
+      [c.write ? 'Make read only' : 'Allow editing', () => update(c, c.name, !c.write)],
+      null,
+      ['Revoke…', () => revoke(c), 'danger'],
+    ], more)
+    return el('div.set-user.cl-conn', { role: 'listitem' },
+      el('div.set-user-m', {},
+        el('div.set-user-n', {}, el('span.person-name', { text: c.name })),
+        el('div.set-user-meta', {},
+          el('span.set-chip', { text: access(c.write) }),
+          el('span.set-when', { text: 'Added ' + ago(c.created) + ' · ' + (c.used ? 'Last used ' + ago(c.used) : 'Not used yet') }))),
+      more)
+  }
+
+  async function update(c, name, write) {
+    try { await api('POST', '/api/claude', { op: 'update', id: c.id, name, write }) } catch (e) { return ctx.toastErr(e) }
+    ctx.toast(write !== c.write ? (write ? `${name} can edit now` : `${name} is read only now`) : 'Renamed')
+    refresh()
+  }
+
+  function rename(c) {
+    const inp = el('input', { type: 'text', value: c.name, maxlength: '60', autocomplete: 'off', spellcheck: 'false' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Rename' })
+    const d = ctx.modal('Rename connection', el('form.fields', {
+      onsubmit: e => { e.preventDefault(); if (!inp.value.trim()) return inp.focus(); d.close(); update(c, inp.value.trim(), c.write) },
+    }, ctx.field('Name', inp, 'Shown in page history next to the changes it makes.'),
+    el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), ok)))
+    d.classList.add('dlg-form')
+    setTimeout(() => { inp.focus(); inp.select() })
+  }
+
+  async function revoke(c) {
+    const ok = await ctx.askConfirm({
+      title: `Revoke ${c.name}?`,
+      body: 'Claude can’t use this connection anymore. The changes it made stay, in each page’s history.',
+      ok: 'Revoke', danger: true,
+    })
+    if (!ok) return
+    try { await api('POST', '/api/claude', { op: 'revoke', id: c.id }) } catch (e) { return ctx.toastErr(e) }
+    ctx.toast(`Revoked ${c.name}`)
+    refresh()
+  }
+
+  function openNew() {
+    newBtn.hidden = true
+    const done = () => { formHost.replaceChildren(); newBtn.hidden = false }
+    const name = el('input', { type: 'text', maxlength: '60', autocomplete: 'off', spellcheck: 'false', placeholder: 'e.g. Claude on my laptop' })
+    const perm = ctx.dropdown([['edit', 'Can read and edit'], ['read', 'Read only']], { value: 'edit', label: 'Access' })
+    const err = el('p.err.fld-err', { role: 'alert' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Create connection' })
+    const form = el('form.np.fields.set-new', {
+      onsubmit: async e => {
+        e.preventDefault()
+        err.textContent = ''
+        const n = name.value.trim()
+        if (!n) { err.textContent = 'Give it a name, so you can tell your devices apart.'; return name.focus() }
+        ok.disabled = true
+        let r
+        try { r = await api('POST', '/api/claude', { op: 'create', name: n, write: perm.value === 'edit' }) }
+        catch (x) { ok.disabled = false; err.textContent = x.message; return }
+        formHost.replaceChildren(ready(r))
+        refresh()
+      },
+    },
+    el('div.np-title', {}, el('strong', { text: 'New connection' }), el('span.muted', { text: 'One per device, so you can revoke one without the others.' })),
+    el('div.np-row', {}, ctx.field('Name', name), ctx.field('Access', perm)),
+    err,
+    el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
+    formHost.replaceChildren(form)
+    setTimeout(() => name.focus())
+
+    // the token, once, and how to use it
+    function ready(r) {
+      const ext = '/api/claude/extension?url=' + encodeURIComponent(url)
+      return el('div.np.np-done.cl-ready', {},
+        el('div.np-title', {}, el('strong', { text: `${r.conn.name} is ready` }),
+          el('span.muted', { text: 'Copy the access token now: Burrow shows it only once. Anyone who has it can do what this connection allows.' })),
+        copyBox(r.token, 'access token', true),
+        el('h3.set-h3', { text: 'Claude Code' }),
+        el('p.muted.cl-p', { text: 'Run this in a terminal on the device:' }),
+        copyBox(claudeCodeCmd(url, r.token), 'Claude Code command'),
+        el('h3.set-h3', { text: 'Claude Desktop' }),
+        el('p.muted.cl-p', { text: 'Download the extension and open it with Claude Desktop. When it asks, paste the access token.' }),
+        el('div.cl-actions', {}, el('a.btn.small', { href: ext, download: 'burrow.mcpb' }, el('span', { html: ctx.I.download }), 'Download extension')),
+        el('div.np-actions', {}, el('button.btn.primary.small', { type: 'button', text: 'Done', onclick: done })))
+    }
+  }
+
+  const where = el('div.set-card.cl-where', {},
+    el('div.set-row-t', {}, el('strong', { text: 'Address' }), el('span', { text: 'What Claude connects to.' })),
+    copyBox(url, 'address'),
+    local && el('p.cl-warn', { text: 'This address only works on this computer. On other devices, open Burrow by this computer’s network address (like http://192.168.1.20:8080) and copy it from there.' }))
+  panel.append(
+    el('div.set-sec', {}, el('h2.set-h2', { text: 'Claude' }),
+      el('p.muted.cl-intro', { text: 'Let Claude read and write your notes from Claude Code or Claude Desktop, on any device that can reach this server. It can search and read what you can see, create pages, add to them and change text in them. It can’t delete, move or share anything, and password-locked folders stay closed. Every change is kept in the page’s history, marked with the connection’s name.' }),
+      where),
+    el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Connections' }), newBtn), formHost,
       el('div.set-users-wrap', { role: 'list' }, list)))
   refresh()
 }

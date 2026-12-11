@@ -28,6 +28,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 - **Relations and rollups:** a **Relation** column links each row to pages of another database (pick the database when you add it; click a cell to tick pages). It's stored as a plain list of `[[links]]` in the page's front matter. A **Rollup** column (from **Insert column**) works over a relation: **SUM**, **AVERAGE**, **MIN**, **MAX**, **COUNT** pages, **COUNTA** values, **COUNTUNIQUE**, checked count or percentage, or just show the values. It's saved as an ordinary formula in the `.base` file (`list(tasks).map(value.asFile().properties.hours)…`), so Obsidian computes the same numbers; **Edit rollup…** in its column menu changes it.
 - **Comments:** select text and click **Comment** above it (or press ⌘⇧M / Ctrl+Shift+M) to start a thread; the speech-bubble button at the top opens the comments panel. Replies, **Resolve**/**Reopen**, and editing or deleting your own messages (the owner can delete any). Anyone who can see a page can comment on it: you, users, and people you shared with by name; plain links can't. Comments are kept beside the page in `.burrow/history/`, never in its markdown, so Obsidian doesn't see them; they move, go to the Trash and come back with the page. A thread whose text was deleted is listed under *On text that's no longer on the page*. On a phone, select text and tap **Comment** in the keyboard bar (or at the bottom of the screen on a page you can only view).
 - **Mentions and reminders:** type **@** in a page to mention a person (`@sam`; `@owner` is always the owner), a date or a reminder, or to link a page. What you type after it filters the list and is read as a date too: *tomorrow 3pm*, *fri*, *next week*, *dec 10*. A date is written `📅 2026-12-10` and a reminder `⏰ 2026-12-10 15:00`, as the Obsidian Tasks plugin writes them, so the file stays plain markdown; click one to change it. The person you mention gets it in their **Inbox** (in the sidebar) if they can see the page; if they can't, Burrow offers to share it with them. Mentions in comments count too. A reminder goes to whoever set it (and anyone mentioned on its line), at its time in their time zone; reminders written in Obsidian go to the owner of the folder they're in. **Notifications on this device** in the inbox sends them to your phone or computer as well, even while Burrow is closed (Web Push; it needs Burrow on https, and on an iPhone, Burrow added to the Home Screen).
+- **Claude:** let Claude Code or Claude Desktop read and write your notes, from any device that can reach your server (see [Connect Claude](#connect-claude)).
 - **Dashboards:** live blocks computed from the page's own tables (see **Dashboards**).
 - **Version history:** every page keeps earlier versions; compare any of them with the current text and restore it (see **Version history**).
 - **Trash:** deleted pages, folders and files go to the Trash. Preview, restore (with their history) or delete them for good.
@@ -183,6 +184,7 @@ Click your name at the bottom of the sidebar to open **Settings**:
   - **Let people create an account from users' links** (off): personal links users make offer it too.
 
   Each user's **⋯** resets their password or deletes the account. Deleting keeps their private notes on disk, where no one can open them, and ends everything they shared and everything shared with them.
+- **Claude:** connections that let Claude read and write your notes (see [Connect Claude](#connect-claude)).
 - **About:** the version and the `BURROW_*` settings in use.
 
 A user logs in with their username and password and gets:
@@ -193,6 +195,24 @@ A user logs in with their username and password and gets:
 Anyone with a personal link can turn it into an account from **Create your own space** in the sidebar, as the switches allow. Their link keeps working. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
 
 When a user shares with you, the owner, it shows up in your sidebar under **Shared with you**, below your notes. These pages live in that user's space, not in your notes folder.
+
+## Connect Claude
+
+Burrow is an MCP server, so Claude can search, read and write your notes. Under **Settings → Claude**, **New connection** gives you an access token, once, for one device. Name it after the device, so you can tell them apart, and choose **Can read and edit** or **Read only**.
+
+- **Claude Code:** the connection shows the command to run on the device:
+  `claude mcp add --transport http burrow http://192.168.1.20:8080/mcp --header "Authorization: Bearer burrow_…"`
+- **Claude Desktop:** **Download extension** gives `burrow.mcpb`. Open it with Claude Desktop and paste the token when it asks.
+
+Each runs on the device and talks to Burrow directly, so a server on your home network (`http://192.168.x.x:8080`) works. claude.ai and the Claude phone apps can't use it: they connect from Anthropic's servers, which can't reach your network.
+
+A connection acts as the account that made it, with limits:
+- **It can** search, list and read what the account can see, create pages (and the folders on the way), add to the end of a page or of one of its sections, and replace an exact piece of a page's text.
+- **It can't** delete, move, rename or share anything, rewrite a whole page, or open a password-locked folder (even one you've unlocked in your browser).
+- **Every change is in the page's history**, marked "via" the connection's name, and the text from before a connection's first change is always kept.
+- **@mentions it writes notify people**, as yours do.
+
+**⋯** on a connection renames it, switches it between read only and editing, or revokes it; a revoked token stops working at once. Tokens are stored as SHA-256 hashes in `.burrow/mcp.json`, and deleting an account revokes its connections. Burrow speaks MCP 2026-07-28 and the earlier versions back to 2025-03-26 at `POST /mcp`.
 
 ## Printing and export
 
@@ -265,6 +285,7 @@ notes/
     ├── spaces-trash/<user id>/# what a user deleted from their own notes
     ├── shares.json            # account shares, person links and links (passwords as salted hashes)
     ├── users.json             # accounts, your profile and the sign-up switch
+    ├── mcp.json               # Claude connections (tokens as SHA-256 hashes)
     ├── password               # only if generated
     └── migrations/            # originals saved by `migrate --apply`
 ```

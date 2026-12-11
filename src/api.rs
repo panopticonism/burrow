@@ -636,46 +636,52 @@ pub struct TreeQuery {
 
 pub async fn tree(State(st): St, headers: HeaderMap, Q(q): Q<TreeQuery>) -> ApiResult<Json<Value>> {
     let scope = st.scope(&headers)?;
-    let scope_marks = scope.clone();
     let all = q.all.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
-    let nodes = blocking(move || {
-        if scope.is_virtual() {
-            // Person share: the items themselves, a missing one left out.
-            let mut out = Vec::new();
-            for i in 0..scope.roots.len() {
-                if let Ok(Some(n)) = root_node(&st, &scope, i, all) {
-                    out.push(n);
-                }
-            }
-            return Ok(out);
-        }
-        let r = &scope.roots[0];
-        if r.file {
-            return Ok(root_node(&st, &scope, 0, all)?.into_iter().collect());
-        }
-        let abs = resolve(&st.root, &r.real)?;
-        if !abs.is_dir() {
-            return Err(ApiError::not_found("not found"));
-        }
-        let mut nodes = notes::tree(&abs, "", all)?;
-        // The owner: what users shared with them, last, under `SHARED_ROOT`.
-        if scope.is_owner() && scope.incoming().next().is_some() {
-            let mut children = Vec::new();
-            for i in (0..scope.roots.len()).filter(|&i| scope.roots[i].incoming) {
-                if let Ok(Some(n)) = root_node(&st, &scope, i, all) {
-                    children.push(n);
-                }
-            }
-            let name = shares::SHARED_ROOT.to_string();
-            nodes.push(notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(children) });
-        }
-        Ok(nodes)
-    })
-    .await?;
-    let mut v = json!(nodes);
-    mark_locks(&scope_marks, &mut v);
-    Ok(Json(v))
+    Ok(Json(blocking(move || tree_value(&st, &scope, all)).await?))
 }
+
+/// The tree of everything in `scope`, with locked folders marked (see `tree`).
+pub(crate) fn tree_value(st: &AppState, scope: &Scope, all: bool) -> ApiResult<Value> {
+    let nodes = tree_nodes(st, scope, all)?;
+    let mut v = json!(nodes);
+    mark_locks(scope, &mut v);
+    Ok(v)
+}
+
+fn tree_nodes(st: &AppState, scope: &Scope, all: bool) -> ApiResult<Vec<notes::Node>> {
+    if scope.is_virtual() {
+        // Person share: the items themselves, a missing one left out.
+        let mut out = Vec::new();
+        for i in 0..scope.roots.len() {
+            if let Ok(Some(n)) = root_node(st, scope, i, all) {
+                out.push(n);
+            }
+        }
+        return Ok(out);
+    }
+    let r = &scope.roots[0];
+    if r.file {
+        return Ok(root_node(st, scope, 0, all)?.into_iter().collect());
+    }
+    let abs = resolve(&st.root, &r.real)?;
+    if !abs.is_dir() {
+        return Err(ApiError::not_found("not found"));
+    }
+    let mut nodes = notes::tree(&abs, "", all)?;
+    // The owner: what users shared with them, last, under `SHARED_ROOT`.
+    if scope.is_owner() && scope.incoming().next().is_some() {
+        let mut children = Vec::new();
+        for i in (0..scope.roots.len()).filter(|&i| scope.roots[i].incoming) {
+            if let Ok(Some(n)) = root_node(st, scope, i, all) {
+                children.push(n);
+            }
+        }
+        let name = shares::SHARED_ROOT.to_string();
+        nodes.push(notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(children) });
+    }
+    Ok(nodes)
+}
+
 
 /// Password-locked folders in a tree: `lock: "locked"` (shown, its contents left out) or `"open"`.
 fn mark_locks(scope: &Scope, v: &mut Value) {

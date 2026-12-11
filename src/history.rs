@@ -54,16 +54,20 @@ pub struct Writer {
     /// sharer ever sees the name they gave a link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<String>,
+    /// Written through a Claude connection (MCP): its name. History always keeps the text from before
+    /// such a write, and labels it "… · via <name>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 impl Writer {
     pub fn owner() -> Self {
-        Self { by: OWNER.into(), name: None, person: false, of: None }
+        Self { by: OWNER.into(), name: None, person: false, of: None, via: None }
     }
 
     pub fn from_scope(scope: &Scope) -> Self {
         if let Some(id) = &scope.user {
-            return Self { by: format!("user:{id}"), name: Some(scope.label.clone()), person: true, of: None };
+            return Self { by: format!("user:{id}"), name: Some(scope.label.clone()), person: true, of: None, via: None };
         }
         match &scope.token {
             None => Self::owner(),
@@ -72,6 +76,7 @@ impl Writer {
                 name: Some(scope.label.clone()),
                 person: scope.is_virtual(),
                 of: scope.link_by.clone(),
+                via: None,
             },
         }
     }
@@ -125,6 +130,15 @@ pub fn due(newest: Option<u64>, author: &str, writer: &str, now: u64) -> bool {
     }
 }
 
+/// Who wrote, for deciding on a snapshot: a Claude connection counts apart from its account, so the
+/// text before its first write is always kept.
+fn author_key(w: &Writer) -> String {
+    match &w.via {
+        Some(v) => format!("{}\u{0}{v}", w.by),
+        None => w.by.clone(),
+    }
+}
+
 /// Before replacing `cur` with `new` at `real`: snapshot `cur` if due.
 /// Returns the new snapshot id, if one was written.
 pub fn before_write(root: &Path, real: &str, cur: &[u8], new: &[u8], w: &Writer, now: u64, days: u64) -> io::Result<Option<u64>> {
@@ -134,7 +148,7 @@ pub fn before_write(root: &Path, real: &str, cur: &[u8], new: &[u8], w: &Writer,
     let d = dir(root, real);
     let author = read_writer(&d.join(HEAD));
     let all = ids(&d);
-    if !due(all.last().copied(), &author.by, &w.by, now) {
+    if !due(all.last().copied(), &author_key(&author), &author_key(w), now) {
         return Ok(None);
     }
     snapshot(&d, &all, cur, &author, now, days)
@@ -150,7 +164,7 @@ fn snapshot(d: &Path, all: &[u64], cur: &[u8], author: &Writer, now: u64, days: 
     fs::create_dir_all(d)?;
     let id = all.last().map_or(now, |&l| now.max(l + 1));
     let side = d.join(format!("{id}.json"));
-    if author.by != OWNER {
+    if author.by != OWNER || author.via.is_some() {
         write_writer(&side, author)?;
     }
     if let Err(e) = atomic_write(&d.join(format!("{id}.md")), cur) {
@@ -173,7 +187,7 @@ pub fn set_author(root: &Path, real: &str, w: &Writer) -> io::Result<()> {
     if read_writer(&head) == *w {
         return Ok(());
     }
-    if w.by == OWNER {
+    if w.by == OWNER && w.via.is_none() {
         return match fs::remove_file(&head) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -330,6 +344,14 @@ pub fn target(scope: &Scope, client: &str) -> ApiResult<String> {
 
 /// Display label of a snapshot author, as seen by `viewer`.
 pub(crate) fn label(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (String, String) {
+    let (by, l) = label_of(w, viewer, shares, users);
+    match &w.via {
+        Some(v) => (by, format!("{l} · via {v}")),
+        None => (by, l),
+    }
+}
+
+fn label_of(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (String, String) {
     if w.by == OWNER {
         let name = users.owner.name.trim();
         let l = if viewer.by == OWNER { "You" } else if name.is_empty() { "Owner" } else { name };
@@ -526,7 +548,7 @@ mod tests {
     fn snapshots_on_save() {
         let (d, _st) = vault("save");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None, via: None };
         let t = 1_700_000_000_000;
         let f = |cur: &str, new: &str, w: &Writer, now| before_write(&d, "A/note.md", cur.as_bytes(), new.as_bytes(), w, now, 365).unwrap();
         assert_eq!(f("v0", "v1", &o, t), Some(t)); // (c)
@@ -690,7 +712,7 @@ mod tests {
         assert_eq!(target(&ed, "note.md").unwrap(), "A/note.md"); // in scope
         assert_eq!(target(&ed, "sub/deep.md").unwrap(), "A/sub/deep.md");
         assert_eq!(target(&ed, "../B/x.md").unwrap_err().status, 400); // out of scope
-        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()), person: false, of: None });
+        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()), person: false, of: None, via: None });
         for t in ["readdir0000000000", "editpage000000000", "readpage000000000"] {
             assert_eq!(access(&st, &headers(&st, Some(t))).unwrap_err().status, 403, "{t}");
         }
@@ -703,7 +725,7 @@ mod tests {
         assert_eq!(label(&s, &o, &shares, &Users::default()), ("share:editdir0".into(), "Shared link (Can edit) · A".into()));
         assert_eq!(label(&o, &s, &shares, &Users::default()).1, "Owner");
         assert_eq!(label(&s, &s, &shares, &Users::default()).1, "You"); // a visitor's own edits never show the owner's name for them
-        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false, of: None };
+        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false, of: None, via: None };
         assert_eq!(label(&other, &s, &shares, &Users::default()), ("share".into(), "Shared link (Can edit)".into()));
         assert_eq!(label(&other, &o, &shares, &Users::default()).1, "Shared link (Can edit) · Secret"); // deleted link
         let _ = fs::remove_dir_all(&d);
@@ -731,7 +753,7 @@ mod tests {
     fn restore_with_conflict() {
         let (d, st) = vault("rs");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None, via: None };
         let v1 = write_versioned(&st, "A/note.md", "v1", None, &o).unwrap();
         let id = ids(&dir(&d, "A/note.md"))[0];
         // Stale version → 409, nothing changes.

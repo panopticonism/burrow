@@ -14,6 +14,7 @@ mod files;
 mod history;
 mod links;
 mod locks;
+mod mcp;
 mod migrate;
 mod notes;
 mod props;
@@ -300,6 +301,9 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/inbox", get(notify::list).post(notify::change))
         .route("/api/people", get(notify::people))
         .route("/api/mention", post(notify::mention))
+        .route("/api/claude", get(mcp::list).post(mcp::change))
+        .route("/api/claude/extension", get(mcp::extension))
+        .route("/mcp", post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed))
         .route("/api/history/version", get(history::get_version))
         .route("/api/history/restore", post(history::restore))
         .route("/api/trash", get(trash::list))

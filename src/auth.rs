@@ -256,13 +256,29 @@ impl AppState {
             return Ok(Scope::for_share(&share));
         }
         match self.session_kind(h) {
-            Some(SessionKind::Owner) => Ok(self.owner_scope()),
-            Some(SessionKind::User(id)) => {
-                let u = self.users.lock().unwrap().find(&id).cloned().ok_or_else(|| ApiError::unauthorized("login"))?;
+            Some(k) => self.account_scope(&k),
+            None => Err(ApiError::unauthorized("login")),
+        }
+    }
+
+    /// Scope of an account (the owner or a user), without unlocking anything.
+    fn account_scope(&self, kind: &SessionKind) -> ApiResult<Scope> {
+        match kind {
+            SessionKind::Owner => Ok(self.owner_scope()),
+            SessionKind::User(id) => {
+                let u = self.users.lock().unwrap().find(id).cloned().ok_or_else(|| ApiError::unauthorized("login"))?;
                 self.user_scope(&u)
             }
-            _ => Err(ApiError::unauthorized("login")),
+            SessionKind::Share(_) => Err(ApiError::unauthorized("login")),
         }
+    }
+
+    /// What a Claude connection of an account sees: the account's scope with every password-locked
+    /// folder locked (a connection never unlocks one).
+    pub fn connection_scope(&self, kind: &SessionKind) -> ApiResult<Scope> {
+        let mut s = self.account_scope(kind)?;
+        (s.locked, s.open) = self.locks.split(self, &HeaderMap::new());
+        Ok(s)
     }
 
     /// Like `scope`, but also accepts a share token from the query string

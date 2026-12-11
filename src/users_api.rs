@@ -515,6 +515,8 @@ pub async fn delete(State(st): St, headers: HeaderMap, J(b): J<IdBody>) -> ApiRe
         })?;
         // their devices get no more notifications
         crate::push::forget(&st2, &b.id);
+        // and their Claude connections stop working
+        crate::mcp::forget(&st2, &b.id);
         Ok(())
     })
     .await?;
