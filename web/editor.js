@@ -474,7 +474,7 @@ export class Editor {
     this.doc = { frontmatter: null }
     this.propsOpen = true
     this.propFields = new Map() // from the shell: key -> {type: select|multiselect, options} of the database this page is a row of
-    this.propDb = null // that database: {name, setType(key, type), rename(key, to)} (null ones when it can't be changed here)
+    this.propDb = null // that database: {name, setType(key, type), rename(key, to), remove(key) -> deleted?} (null ones when it can't be changed here)
     this.typeHint = new Map()
     this.keptOpts = new Map()
     try { this.propsOpen = localStorage.getItem('burrow.props') !== 'closed' } catch {}
@@ -1669,7 +1669,9 @@ export class Editor {
       del.innerHTML = PICON.x
       del.title = 'Remove property'
       del.setAttribute('aria-label', 'Remove property ' + p.key)
-      del.onclick = () => {
+      del.onclick = async () => {
+        // a page in a database: the property goes from every row and the table (asked first)
+        if (this.propDb?.remove && !(await this.propDb.remove(p.key))) return
         const rest = all.filter(x => !this.isOptsList(x, all)), i = rest.indexOf(p), next = rest[i + 1] || rest[i - 1]
         this.propStep(fmRemove(fmRemove(this.doc.frontmatter, p.key), p.key + OPTS), next ? [next.key, 'key'] : [null, 'add'])
       }

@@ -1030,3 +1030,11 @@ test('a database property renamed or retyped in a row', async () => {
   assert.equal(retypeFm(fm, 'missing', 'number'), fm)
   assert.equal(retypeFm('---\nx: [[A]]\n---\n', 'x', 'number'), '---\nx: [[A]]\n---\n')
 })
+
+test('a database property deleted from a row', async () => {
+  const { removeFm } = await import('../web/md.js')
+  const fm = '---\nstatus: Open\nstatus.options: [Open, Done]\nowner: Sam\n---\n'
+  assert.equal(removeFm(fm, 'status'), '---\nowner: Sam\n---\n')
+  assert.equal(removeFm(fm, 'owner'), '---\nstatus: Open\nstatus.options: [Open, Done]\n---\n')
+  assert.equal(removeFm(fm, 'nope'), fm)
+})

@@ -1,5 +1,5 @@
 import { Editor } from './editor.js';
-import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
+import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, removeFm, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
 import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
@@ -3143,6 +3143,37 @@ async function retypeRows(paths, key, type) {
   const r = await bulkFm(paths, fm => retypeFm(fm, key, type));
   bulkToast(r, `Converted “${key}”`);
 }
+async function removeRows(paths, key) {
+  const r = await bulkFm(paths, fm => removeFm(fm, key));
+  bulkToast(r, `Deleted “${key}”`);
+}
+// deleting a database's property is for every row: asks first (n: how many pages have it)
+async function confirmRemove(key, name, n, used) {
+  return askConfirm({
+    title: `Delete “${key}” from every row?`,
+    body: `It’s removed from ${n === 1 ? 'the 1 page' : `all ${n} pages`} of ${name} that have it, and from the table. Each page keeps it in its history.`
+      + (used ? ' Filters or formulas that use it will see it as empty.' : ''),
+    ok: 'Delete property', danger: true,
+  });
+}
+// how many of `paths` have property `key`
+async function countWith(paths, key) {
+  const rows = await propsRows(), set = new Set(paths);
+  return rows.filter(r => set.has(r.path) && typeof r.fm === 'string' && new RegExp('^' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*:', 'm').test(r.fm)).length;
+}
+// a property deleted inside a row's page: true when the page should drop it (asked, and the base
+// and the other rows done)
+async function removeColumn(bp, dir, key, skip) {
+  try {
+    const B = await import('./bases.js');
+    const paths = await dbRowPaths(bp, dir), n = await countWith(paths, key);
+    if (!await confirmRemove(key, base(dir), Math.max(n, 1), B.propUses(await baseText(bp), key))) return false;
+    await editBaseFile(bp, t => B.removePropFromBase(t, key));
+    await removeRows(paths.filter(p => p !== skip), key);
+    return true;
+  } catch (e) { toastErr(e); return false; }
+  finally { propsChanged(); }
+}
 async function renameColumn(bp, dir, from, to, skip) {
   try {
     const { renamePropInBase } = await import('./bases.js');
@@ -3169,6 +3200,7 @@ async function refreshFields() {
     name: base(d.dir),
     setType: editAt(d.bp) ? (k, t) => setColumnType(d.bp, d.dir, k, t, path) : null,
     rename: editAt(d.bp) ? (k, to) => renameColumn(d.bp, d.dir, k, to, path) : null,
+    remove: editAt(d.bp) ? k => removeColumn(d.bp, d.dir, k, path) : null,
   };
   if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m, db);
 }
@@ -3191,6 +3223,12 @@ function baseData(path) {
     // a column renamed or retyped from the table: every row the base sees, and its templates
     renameRows: editAt(path) ? (paths, from, to) => renameRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), from, to) : null,
     retypeRows: editAt(path) ? (paths, key, type) => retypeRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), key, type) : null,
+    // a property column deleted from the table: asks, then out of every row (and template)
+    removeRows: editAt(path) ? async (paths, key, used) => {
+      const all = paths.concat(templatesIn(parentOf(path)).map(t => t.path));
+      if (!await confirmRemove(key, base(path).replace(/\.base$/i, ''), Math.max(await countWith(all, key), 1), used)) return false;
+      return () => removeRows(all, key);
+    } : null,
     newDay: manageIn(parentOf(path)) ? tpl => newDay(parentOf(path), tpl) : null,
     deleteRow: S.canManage ? p => deleteRow(p) : null,
     duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,

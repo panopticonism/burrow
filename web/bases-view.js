@@ -1,7 +1,7 @@
 // Bases: renders a .base file's views (table, cards, list) from the notes' front matter.
 // renderBase(host, {text, path, thisPath, viewName, readOnly, embed, data}); `data` is the shell's
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows } from './bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows } from './bases.js'
 import { fmParse, fmKeyOk } from './md.js'
 import { asSheet } from './touch.js'
 import { buildPicker } from './picker.js'
@@ -537,10 +537,12 @@ export function renderBase(host, o) {
       }
       const ru = /^formula\./.test(c.id) && canSave() ? rollupOf(parsed.config, c.id) : null
       if (ru) el.append(h('hr'), mi('Edit rollup…', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, id: c.id, ru }) }))
-      // Delete column: out of every view of this table (Hide is this view only). The pages keep their
-      // values, which other tables and Obsidian may use, so Insert column can bring it back.
+      // Delete: a property column deletes the property, from the base and every row (after asking),
+      // as deleting it inside a page does; a file or formula column leaves every view of this table.
+      // (Hide is this view only.)
       if (canSave() && colIds(v).length > 1) {
-        const d = mi('Delete column', IC.trash, () => { P.close(false); deleteColumn(c) })
+        const whole = !!(propKey(c.id) && data.removeRows)
+        const d = mi(whole ? 'Delete property' : 'Delete column', IC.trash, () => { P.close(false); whole ? deleteProperty(v, c) : deleteColumn(c) })
         d.classList.add('bv-danger'); el.append(h('hr'), d)
       }
     }, { cls: 'bv-menu' })
@@ -558,6 +560,15 @@ export function renderBase(host, o) {
     }, { cls: 'bv-menu' })
     if (at) { pop.el.style.left = Math.round(Math.min(at.x, innerWidth - pop.el.offsetWidth - 8)) + 'px'; pop.el.style.top = Math.round(Math.min(at.y, innerHeight - pop.el.offsetHeight - 8)) + 'px' }
     focusFirst(pop.el)
+  }
+
+  // ---- delete a property: asked first, then out of the base and every row
+  async function deleteProperty(v, c) {
+    const key = propKey(c.id)
+    let run
+    try { run = await data.removeRows(v.rowPaths || [], key, propUses(o.text, key)) } catch (e) { return toast(e) }
+    if (!run) return
+    change(t => removePropFromBase(t, key), run)
   }
 
   // ---- delete a column from every view of this base that shows it (one save; no page is touched)

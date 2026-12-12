@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType, dbRow, renameInExpr, renamePropInBase } from '../web/bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType, dbRow, renameInExpr, renamePropInBase, removePropFromBase, propUses } from '../web/bases.js'
 import { fmSet } from '../web/md.js'
 
 const NOW = new Date(2026, 10, 22, 12, 0, 0)
@@ -1009,4 +1009,52 @@ test('renaming a property in a base', () => {
   const st = renamePropInBase(base, 'status', 'state')
   assert.deepEqual(base.split('\n').filter(l => !st.split('\n').includes(l)), ['  status:', '    displayName: Status'])
   assert.equal(st.split('\n').length, base.split('\n').length - 2)
+})
+
+test('deleting a property from a base', () => {
+  const base = [
+    'filters:',
+    '  and:',
+    '    - file.inFolder("P")',
+    'formulas:',
+    '  Late: "if(due < today(), \\"late\\")"',
+    'properties:',
+    '  due:',
+    '    displayName: Due',
+    'views:',
+    '  - type: table',
+    '    name: All',
+    '    order:',
+    '      - file.name',
+    '      - due',
+    '      - status',
+    '    sort:',
+    '      - property: due',
+    '        direction: ASC',
+    '    columnSize:',
+    '      note.due: 120',
+    '  - type: cards',
+    '    name: Cards',
+    '    image: note.due',
+    '    groupBy:',
+    '      property: due',
+    '      direction: ASC',
+    '    sort:',
+    '      - property: status',
+    '        direction: DESC',
+    '',
+  ].join('\n')
+  const out = removePropFromBase(base, 'due')
+  const { config, errors } = parseBase(out)
+  assert.deepEqual(errors, [])
+  assert.equal(config.properties, undefined)
+  assert.deepEqual(config.views[0], { type: 'table', name: 'All', order: ['file.name', 'status'] })
+  assert.deepEqual(config.views[1], { type: 'cards', name: 'Cards', sort: [{ property: 'status', direction: 'DESC' }] })
+  // filters and formulas stay; propUses says whether they use it
+  assert.equal(config.formulas.Late, 'if(due < today(), "late")')
+  assert.ok(propUses(base, 'due'))
+  assert.ok(!propUses(base, 'status'))
+  assert.ok(propUses('filters:\n  and:\n    - note["read on"] == true\n', 'read on'))
+  assert.equal(removePropFromBase(base, 'nope'), base)
+  assert.ok(out.startsWith('filters:\n  and:\n    - file.inFolder("P")\nformulas:\n  Late: '))
 })

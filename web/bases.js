@@ -973,15 +973,57 @@ export function renamePropInBase(text, from, to) {
     if (v.filters != null) w.filters = ex(v.filters)
     return w
   })
-  const cr = /\r\n/.test(text) ? '\r' : '', L = text.split('\n')
+  return rewriteEntries(text, doc, next)
+}
+// the top-level entries of a base whose value in `next` differs, rewritten (undefined removes one)
+function rewriteEntries(text, doc, next) {
+  const C = doc.v, cr = /\r\n/.test(text) ? '\r' : '', L = text.split('\n')
   const changed = doc.entries.filter(e => own(next, e.key) && JSON.stringify(next[e.key]) !== JSON.stringify(C[e.key])).sort((a, b) => b.line - a.line)
   for (const e of changed) {
-    const lines = emit(e.key, next[e.key], e.ind).map(l => l + cr)
+    const lines = next[e.key] === undefined ? [] : emit(e.key, next[e.key], e.ind).map(l => l + cr)
     const last = e.end >= L.length && !/\r$/.test(L.at(-1) ?? '')
     if (last && lines.length) lines[lines.length - 1] = lines.at(-1).replace(/\r$/, '')
     L.splice(e.line, e.end - e.line, ...lines)
   }
   return L.join('\n')
+}
+/**
+ * A base with note property `key` deleted: its settings, and its place in every view's columns,
+ * sort, grouping, card image and column widths. Filters and formulas that use it are left as they
+ * are (they then see it as empty); `propUses` tells whether there are any.
+ */
+export function removePropFromBase(text, key) {
+  text = String(text ?? '')
+  const { doc } = yaml(text)
+  if (!doc || doc.k !== 'map' || !key) return text
+  const C = doc.v, is = x => x === key || x === 'note.' + key
+  const next = {}
+  if (isObj(C.properties)) {
+    const P = Object.fromEntries(Object.entries(C.properties).filter(([k]) => !is(k)))
+    next.properties = Object.keys(P).length ? P : undefined
+  }
+  if (Array.isArray(C.views)) next.views = C.views.map(v => {
+    if (!isObj(v)) return v
+    const w = { ...v }
+    if (Array.isArray(v.order)) w.order = v.order.filter(x => typeof x !== 'string' || !is(x))
+    if (v.sort != null) { const s = arr(v.sort).filter(x => !is(typeof x === 'string' ? x : isObj(x) ? x.property : null)); if (s.length) w.sort = s; else delete w.sort }
+    if ((isObj(v.groupBy) && is(v.groupBy.property)) || (typeof v.groupBy === 'string' && is(v.groupBy))) delete w.groupBy
+    if (typeof v.image === 'string' && is(v.image)) delete w.image
+    if (isObj(v.columnSize)) { const z = Object.fromEntries(Object.entries(v.columnSize).filter(([k]) => !is(k))); if (Object.keys(z).length) w.columnSize = z; else delete w.columnSize }
+    return w
+  })
+  return rewriteEntries(text, doc, next)
+}
+/** whether a base's filters or formulas use note property `key` */
+export function propUses(text, key) {
+  const C = yaml(String(text ?? '')).doc?.v
+  if (!isObj(C)) return false
+  const srcs = []
+  const walk = f => Array.isArray(f) ? f.forEach(walk) : isObj(f) ? Object.values(f).forEach(walk) : typeof f === 'string' && srcs.push(f)
+  walk(C.filters)
+  if (Array.isArray(C.views)) C.views.forEach(v => isObj(v) && walk(v.filters))
+  if (isObj(C.formulas)) Object.values(C.formulas).forEach(walk)
+  return srcs.some(s => renameInExpr(s, key, key + '\u0001') !== s)
 }
 
 export function editBase(text, edit) {

@@ -837,6 +837,13 @@ export function renameFm(fm, from, to) {
   if (P.props.some(x => x.key === from + '.options') && !P.props.some(x => x.key === to + '.options')) next = fmRename(next, from + '.options', to + '.options')
   return next
 }
+/** front matter without property `key` (and its `key.options` list) */
+export function removeFm(fm, key) {
+  if (!fm) return fm
+  const P = fmParse(fm)
+  if (!P.ok || !P.props.some(x => x.key === key)) return fm
+  return fmRemove(fmRemove(fm, key), key + '.options')
+}
 /** a property name the subset can write */
 export const fmKeyOk = k => typeof k === 'string' && k === k.trim() && !!k && !/[\n\r]/.test(k) && YKEY.test(k + ':') && YKEY.exec(k + ':')[1] === k
 /**
