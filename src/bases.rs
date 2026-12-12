@@ -645,20 +645,20 @@ pub fn yaml(text: &str) -> YDoc {
 // ============================================================ front matter (port of md.js fmModel / fmParse)
 
 /// One front matter property: key, the typed source kind and its raw lines.
-struct FmEnt {
-    key: String,
-    kind: FmKind,
-    lines: String,
+pub(crate) struct FmEnt {
+    pub key: String,
+    pub kind: FmKind,
+    pub lines: String,
 }
 
-enum FmKind {
+pub(crate) enum FmKind {
     Empty,
     Scalar(String, bool),
     List(Vec<String>),
 }
 
 /// md.js `YKEY`: (key, value) of a flat `key: value` line.
-fn fm_key(l: &str) -> Option<(String, String)> {
+pub(crate) fn fm_key(l: &str) -> Option<(String, String)> {
     let first = l.chars().next()?;
     if is_ws(first) || "#'\"?-[]{},&*!|>%@`".contains(first) {
         return None;
@@ -788,7 +788,7 @@ fn y_flow(v: &str) -> Option<Vec<String>> {
 }
 
 /// md.js `fmModel`: the flat entries, or None when the front matter is outside its subset.
-fn fm_model(fm: &str) -> Option<Vec<FmEnt>> {
+pub(crate) fn fm_model(fm: &str) -> Option<Vec<FmEnt>> {
     let mut ents: Vec<FmEnt> = Vec::new();
     let mut cur: Option<usize> = None;
     let mut block_ind: Option<String> = None;
@@ -1060,7 +1060,7 @@ fn is_date_re(s: &str) -> bool {
 // ---------- JS conversions
 
 /// JS `Number.prototype.toString()`.
-fn js_num(x: f64) -> String {
+pub(crate) fn js_num(x: f64) -> String {
     if x.is_nan() {
         return "NaN".into();
     }
@@ -1204,7 +1204,7 @@ fn utf16_at(s: &str, i: f64) -> V {
 
 // ---------- typing front matter (`toNotes`)
 
-fn wiki_only(v: &str) -> bool {
+pub(crate) fn wiki_only(v: &str) -> bool {
     // ^\[\[[^[\]\n]+\]\]$
     v.strip_prefix("[[").and_then(|x| x.strip_suffix("]]")).is_some_and(|x| !x.is_empty() && !x.contains(['[', ']', '\n']))
 }

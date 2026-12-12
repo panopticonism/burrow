@@ -396,11 +396,49 @@ const TOOLS: &[Tool] = &[
             }, "required": ["folder"], "additionalProperties": false })
         },
     },
+    Tool {
+        name: "rename_property",
+        short: "Rename a database property",
+        write: true,
+        description: "Rename a property of a database in every row and template and in its table (columns, sorting, grouping, filters, formulas), in one step. Always use this to rename a database's property; editing the pages one by one leaves the table on the old name.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "from": { "type": "string", "description": "The property's current name, exactly." },
+                "to": { "type": "string", "description": "Its new name." }
+            }, "required": ["database", "from", "to"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "change_property_type",
+        short: "Change a database property's type",
+        write: true,
+        description: "Set the type of a database's property (its table column) and convert the value in every row and template: \"a, b\" becomes two options for multiselect, \"yes\" becomes checked for checkbox, and so on. Values that don't convert are kept as they are.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "property": { "type": "string", "description": "The property's name." },
+                "type": { "type": "string", "enum": ["text", "number", "select", "multiselect", "checkbox", "date"] }
+            }, "required": ["database", "property", "type"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "delete_property",
+        short: "Delete a database property",
+        write: true,
+        description: "Delete a property from a database: from every row and template, and from its table. Only when the user asks for it; each page keeps the old value in its history.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "property": { "type": "string", "description": "The property's name." }
+            }, "required": ["database", "property"], "additionalProperties": false })
+        },
+    },
 ];
 
 const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
 
-Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them. To start a database, use create_database; to add a template, create a page in its Templates folder. Don't link pages to a base with a property, and don't make template pages anywhere else.";
+Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so rename, retype or delete one with rename_property, change_property_type or delete_property, never by editing the pages. Don't link pages to a base with a property, and don't make template pages anywhere else.";
 
 fn tool_list(write: bool) -> Vec<Value> {
     TOOLS
@@ -416,7 +454,7 @@ fn tool_list(write: bool) -> Vec<Value> {
                 "annotations": {
                     "title": title,
                     "readOnlyHint": !t.write,
-                    "destructiveHint": t.name == "edit_note",
+                    "destructiveHint": matches!(t.name, "edit_note" | "change_property_type" | "delete_property"),
                     "idempotentHint": !t.write,
                     "openWorldHint": false
                 }
@@ -503,6 +541,24 @@ fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<O
                 return Err("content is required (or a template)".into());
             }
             new_page(st, &scope, &w, &c.to, &p, template, content.unwrap_or("")).unwrap_or_else(|e| explain(e, &p))
+        }
+        "rename_property" | "change_property_type" | "delete_property" => {
+            let db = need("database")?;
+            let op = match tool.name {
+                "rename_property" => {
+                    let (from, to) = (need("from")?.trim(), need("to")?.trim());
+                    PropOp::Rename(from.to_string(), to.to_string())
+                }
+                "change_property_type" => {
+                    let ty = need("type")?;
+                    if !["text", "number", "select", "multiselect", "checkbox", "date"].contains(&ty) {
+                        return Err("type must be text, number, select, multiselect, checkbox or date".into());
+                    }
+                    PropOp::Retype(need("property")?.trim().to_string(), ty.to_string())
+                }
+                _ => PropOp::Delete(need("property")?.trim().to_string()),
+            };
+            db_property(st, &scope, &w, db, &op).unwrap_or_else(|e| explain(e, db))
         }
         "create_database" => {
             let f = need("folder")?.trim().trim_matches('/').to_string();
@@ -821,6 +877,139 @@ fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, templ
         if !ts.is_empty() {
             msg.push_str(&format!(" (This folder has templates: {}. Next time, pass one as template.)", ts.join(", ")));
         }
+    }
+    Ok(ok(msg))
+}
+
+enum PropOp {
+    Rename(String, String),
+    Retype(String, String),
+    Delete(String),
+}
+
+/// A database's folder and base from what Claude names it (`Books`, `Books/`, `Books/Books.base`).
+fn database_of(st: &AppState, scope: &Scope, db: &str) -> Result<(String, String, String), Out> {
+    let db = db.trim().trim_matches('/');
+    let dir = if db.to_ascii_lowercase().ends_with(".base") { parent(db).to_string() } else { db.to_string() };
+    let bp = join(&dir, &format!("{}.base", basename(&dir)));
+    match read_text(st, scope, &bp) {
+        Some(t) if !dir.is_empty() => Ok((dir, bp, t)),
+        _ => Err(fail(format!("{db} isn't a database: a database is a folder with a base of the same name ({bp}). Use list_notes to find it."))),
+    }
+}
+
+/// A database's rows (pages directly in its folder, and the main page of a row with pages inside)
+/// and its templates.
+fn db_pages(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (n, is_dir) in names_in(st, scope, dir) {
+        if !is_dir && n.to_ascii_lowercase().ends_with(".md") {
+            out.push(join(dir, &n));
+        } else if is_dir && n != "Templates" && names_in(st, scope, &join(dir, &n)).iter().any(|(m, d)| !d && *m == format!("{n}.md")) {
+            out.push(join(&join(dir, &n), &format!("{n}.md")));
+        }
+    }
+    out.extend(templates_in(st, scope, dir).into_iter().map(|t| join(&join(dir, "Templates"), &format!("{t}.md"))));
+    out
+}
+
+/// Change pages' text with `f` (None: leave it), each from its latest text. (changed, failed)
+fn change_pages(st: &AppState, scope: &Scope, w: &Writer, pages: &[String], f: &dyn Fn(&str) -> Option<String>) -> (usize, usize) {
+    let (mut changed, mut failed) = (0, 0);
+    for p in pages {
+        let r = (|| -> ApiResult<bool> {
+            let real = note_real(scope, p)?;
+            if !scope.can_edit_at(&real) {
+                return Err(ApiError::forbidden("read only"));
+            }
+            for _ in 0..3 {
+                let cur = read_note(st, &real)?;
+                let Some(next) = f(&String::from_utf8_lossy(&cur)) else { return Ok(false) };
+                match write_versioned(st, &real, &next, Some(&version(&cur)), w) {
+                    Ok(_) => return Ok(true),
+                    Err(e) if e.status == StatusCode::CONFLICT && e.msg == "changed" => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(ApiError::conflict("changed"))
+        })();
+        match r {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(_) => failed += 1,
+        }
+    }
+    (changed, failed)
+}
+
+fn rows_word(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "page" } else { "pages" })
+}
+
+/// Rename, retype or delete a database's property everywhere: its base first, then every row and
+/// template (as the web app does).
+fn db_property(st: &AppState, scope: &Scope, w: &Writer, db: &str, op: &PropOp) -> ApiResult<Out> {
+    use crate::dbprops as P;
+    let (dir, bp, text) = match database_of(st, scope, db) {
+        Ok(x) => x,
+        Err(out) => return Ok(out),
+    };
+    let pages = db_pages(st, scope, &dir);
+    let key = match op {
+        PropOp::Rename(k, _) | PropOp::Retype(k, _) | PropOp::Delete(k) => k.as_str(),
+    };
+    let texts: Vec<String> = pages.iter().filter_map(|p| read_text(st, scope, p)).collect();
+    let with_key = texts.iter().filter(|t| P::with_fm(t, |f| P::remove_fm(f, key)).is_some()).count();
+    let in_base = P::remove_from_base(&text, key) != text || P::used_in_base(&text, key);
+    if with_key == 0 && !in_base {
+        return Ok(fail(format!("No page in {dir} has a property called {key:?}, and its table doesn't use one. Read a row to see the exact names (they're case-sensitive).")));
+    }
+    let next_base = match op {
+        PropOp::Rename(_, to) => {
+            if to.is_empty() || !P::key_ok(to) {
+                return Ok(fail(format!("{to:?} can't be a property name.")));
+            }
+            if to == key {
+                return Ok(ok("That's already its name."));
+            }
+            P::rename_in_base(&text, key, to)
+        }
+        PropOp::Retype(_, ty) => P::set_type_in_base(&text, key, ty),
+        PropOp::Delete(_) => P::remove_from_base(&text, key),
+    };
+    if next_base != text {
+        let real = scope.to_real(&bp)?;
+        if !scope.can_edit_at(&real) {
+            return Err(ApiError::forbidden("read only"));
+        }
+        write_versioned(st, &real, &next_base, Some(&version(text.as_bytes())), w)?;
+    }
+    let (changed, failed) = match op {
+        PropOp::Rename(_, to) => change_pages(st, scope, w, &pages, &|t| P::with_fm(t, |f| P::rename_fm(f, key, to))),
+        PropOp::Retype(_, ty) => change_pages(st, scope, w, &pages, &|t| P::with_fm(t, |f| P::retype_fm(f, key, ty))),
+        PropOp::Delete(_) => change_pages(st, scope, w, &pages, &|t| P::with_fm(t, |f| P::remove_fm(f, key))),
+    };
+    let name = basename(&dir);
+    let mut msg = match op {
+        PropOp::Rename(_, to) => {
+            let clash = texts.iter().filter(|t| P::with_fm(t, |f| P::remove_fm(f, to)).is_some() && P::with_fm(t, |f| P::remove_fm(f, key)).is_some()).count();
+            let mut m = format!("Renamed {key:?} to {to:?} in {name}: in its table and in {}.", rows_word(changed));
+            if clash > 0 {
+                m.push_str(&format!(" {} already had {to:?} and kept both; merge them by hand.", rows_word(clash)));
+            }
+            m
+        }
+        PropOp::Retype(_, ty) => format!("{key:?} in {name} is now {ty}: its column is, and {} had a value converted. Values that don't convert were kept.", rows_word(changed)),
+        PropOp::Delete(_) => {
+            let mut m = format!("Deleted {key:?} from {name}: from its table and from {}. Each page keeps the old value in its history.", rows_word(changed));
+            if P::used_in_base(&text, key) {
+                m.push_str(" Its filters or formulas still use it and now see it as empty.");
+            }
+            m
+        }
+    };
+    if failed > 0 {
+        msg.push_str(&format!(" {} couldn't be changed (locked or read only).", rows_word(failed)));
     }
     Ok(ok(msg))
 }
@@ -1323,6 +1512,6 @@ mod tests {
     fn read_only_tools() {
         let names = |w| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(false), ["search_notes", "list_notes", "read_note"]);
-        assert_eq!(names(true).len(), 7);
+        assert_eq!(names(true).len(), 10);
     }
 }

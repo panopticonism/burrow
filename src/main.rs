@@ -14,6 +14,7 @@ mod files;
 mod history;
 mod links;
 mod locks;
+mod dbprops;
 mod mcp;
 mod migrate;
 mod notes;
