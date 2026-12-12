@@ -3,7 +3,9 @@ name: Release image
 # Builds the Docker image for every version tag (v1.2.3) and publishes it to
 # ghcr.io/<owner>/burrow as :1.2.3, :1.2 and :latest, for x86_64 and arm64.
 # Both are cross-compiled natively (see the Dockerfile), so nothing runs under emulation.
-# Run it by hand to (re)publish an existing tag.
+# Then it publishes the GitHub release for the tag: the notes are .github/release-notes/<tag>.md
+# when that file exists, else the commits since the previous tag (their messages, without the
+# release commits), followed by how to upgrade. Run it by hand to (re)publish an existing tag.
 on:
   push:
     tags: ["v*"]
@@ -55,3 +57,59 @@ jobs:
             org.opencontainers.image.licenses=MIT
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Version
+        id: v
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          ver="${tag#v}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "minor=${ver%.*}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.v.outputs.tag }}
+          fetch-depth: 0
+      - name: Notes
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          MINOR: ${{ steps.v.outputs.minor }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          image="${IMAGE,,}"
+          if [ -f ".github/release-notes/$TAG.md" ]; then
+            cp ".github/release-notes/$TAG.md" notes.md
+          else
+            prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$TAG^" 2>/dev/null || true)
+            range="${prev:+$prev..}$TAG"
+            echo "## Changes" > notes.md
+            git log --reverse --no-merges --format='%H' "$range" | while read -r c; do
+              subject=$(git log -1 --format=%s "$c")
+              case "$subject" in "chore: release"*) continue;; esac
+              echo >> notes.md
+              echo "### $subject" >> notes.md
+              body=$(git log -1 --format=%b "$c" | grep -v '^Co-Authored-By:' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')
+              if [ -n "$body" ]; then echo >> notes.md; echo "$body" >> notes.md; fi
+            done
+          fi
+          if ! grep -q '^## Upgrading' notes.md; then
+            printf '\n## Upgrading\n\n`docker compose pull && docker compose up -d` with `image: %s:%s`. Nothing needs migrating unless noted above.\n' "$image" "$MINOR" >> notes.md
+          fi
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "burrow $VERSION" --notes-file notes.md
+          else
+            gh release create "$TAG" --title "burrow $VERSION" --notes-file notes.md --verify-tag --latest
+          fi
