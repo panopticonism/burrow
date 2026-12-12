@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType } from '../web/bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType, dbRow } from '../web/bases.js'
 import { fmSet } from '../web/md.js'
 
 const NOW = new Date(2026, 10, 22, 12, 0, 0)
@@ -921,4 +921,21 @@ test('relations and rollups: list lambdas, link.asFile() and the rollup formulas
   const t1 = editBase(t0, { type: 'formula', name: 'H', value: 'a + "b"' })
   assert.equal(parseBase(t1).config.formulas.H, 'a + "b"')
   assert.equal(editBase(t1, { type: 'formula', name: 'H', value: null }), t0)
+})
+
+test('a base never lists the pages in its Templates folder', () => {
+  for (const [b, n, want] of [
+    ['W/Projects/Projects.base', 'W/Projects/Templates/Brief.md', false],
+    ['W/Projects/Projects.base', 'W/Projects/Templates/Templates.md', false],
+    ['W/Projects/Projects.base', 'W/Projects/Idea.md', true],
+    ['W/Mixed.base', 'W/Templates/Brief.md', false],
+    ['W/Mixed.base', 'W/Sub/Templates/Brief.md', true],
+    ['W/Mixed.base', 'W/Templatesx/Brief.md', true],
+    ['W/Mixed.base', 'Templates/Brief.md', true],
+    ['Top.base', 'Templates/Brief.md', false],
+    ['Top.base', 'A/Templates/Brief.md', true],
+  ]) assert.equal(dbRow(b, n), want, `${b} ${n}`)
+  const { config } = parseBase('filters:\n  and:\n    - file.inFolder("W")\n')
+  const r = runView(config, toNotes([row('W/A.md', ''), row('W/Templates/T.md', '')]), { basePath: 'W/Mixed.base', now: NOW })
+  assert.deepEqual(rows(r), ['W/A.md'])
 })

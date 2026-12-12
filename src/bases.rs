@@ -2475,9 +2475,17 @@ pub fn base_rows(st: &AppState, page: &Root, raw: &str, view: Option<&str>) -> A
 /// A base in a folder of its own name (`Projects/Projects.base`) is that
 /// folder's database: of the notes inside the folder, only those directly in
 /// it and the main page of a row with pages inside (`Projects/Idea/Idea.md`)
-/// are rows. Notes elsewhere are up to the filters. Mirrors `dbRow` in bases.js.
+/// are rows. Notes elsewhere are up to the filters. The pages in the base's
+/// `Templates` folder (its New ▾ templates) are never rows. Mirrors `dbRow` in bases.js.
 pub fn db_row(base: &str, note: &str) -> bool {
-    let Some((dir, file)) = base.rsplit_once('/') else { return true };
+    let (dir, file) = base.rsplit_once('/').unwrap_or(("", base));
+    let templates = if dir.is_empty() { "Templates/".to_string() } else { format!("{dir}/Templates/") };
+    if note.starts_with(&templates) {
+        return false;
+    }
+    if dir.is_empty() {
+        return true;
+    }
     let name = file.strip_suffix(".base").unwrap_or(file);
     if basename(dir) != name {
         return true;
@@ -2608,5 +2616,20 @@ mod db_row_tests {
         // not a database: a base beside other things, or at the top
         assert!(db_row("W/Mixed.base", "W/Sub/Deep.md"));
         assert!(db_row("Top.base", "A/B.md"));
+    }
+    #[test]
+    fn templates_are_never_rows() {
+        for (b, n, want) in [
+            ("W/Projects/Projects.base", "W/Projects/Templates/Brief.md", false),
+            ("W/Projects/Projects.base", "W/Projects/Templates/Templates.md", false),
+            ("W/Mixed.base", "W/Templates/Brief.md", false),
+            ("W/Mixed.base", "W/Sub/Templates/Brief.md", true),
+            ("W/Mixed.base", "W/Templatesx/Brief.md", true),
+            ("W/Mixed.base", "Templates/Brief.md", true),
+            ("Top.base", "Templates/Brief.md", false),
+            ("Top.base", "A/Templates/Brief.md", true),
+        ] {
+            assert_eq!(db_row(b, n), want, "{b} {n}");
+        }
     }
 }
