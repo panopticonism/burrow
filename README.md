@@ -208,7 +208,7 @@ Burrow is an MCP server, so Claude can search, read and write your notes. Under 
 Each runs on the device and talks to Burrow directly, so a server on your home network (`http://192.168.x.x:8080`) works. claude.ai and the Claude phone apps can't use it: they connect from Anthropic's servers, which can't reach your network.
 
 A connection acts as the account that made it, with limits:
-- **It can** search, list and read what the account can see, create pages (and the folders on the way), add to the end of a page or of one of its sections, and replace an exact piece of a page's text.
+- **It can** search, list and read what the account can see, create pages (and the folders on the way), add to the end of a page or of one of its sections, and replace an exact piece of a page's text. A heading it renames takes the links to it along, as in the editor.
 - **It knows databases:** it can make a folder a database, add a row from one of the database's templates (filled in as **New ▾** does, `{{title}}`, `{{date}}` and `{{time}}` included), and add templates to its `Templates` folder. It renames, retypes or deletes a database's property in every row and in the table at once, as the web app does.
 - **It can't** delete, move, rename or share pages or folders, rewrite a whole page, or open a password-locked folder (even one you've unlocked in your browser).
 - **Every change is in the page's history**, marked "via" the connection's name, and the text from before a connection's first change is always kept.

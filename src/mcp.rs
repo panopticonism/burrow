@@ -578,7 +578,25 @@ fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<O
         "edit_note" => {
             let p = page_path(need("path")?);
             let (old, new) = (need("old_text")?, need("new_text")?);
-            change_note(st, &scope, &w, &p, |cur| replace_once(cur, old, new)).unwrap_or_else(|e| explain(e, &p))
+            let before = note_real(&scope, &p).and_then(|r| read_note(st, &r)).ok();
+            let mut out = change_note(st, &scope, &w, &p, |cur| replace_once(cur, old, new)).unwrap_or_else(|e| explain(e, &p));
+            // a heading renamed: links to it on other pages follow, as when it's renamed in the editor
+            if !out.error
+                && let Some(b) = before
+                && let Ok(real) = note_real(&scope, &p)
+                && let Ok(a) = read_note(st, &real)
+                && let Some((from, to)) = renamed_heading(&String::from_utf8_lossy(&b), &String::from_utf8_lossy(&a))
+            {
+                let spaces: Vec<String> = st.users.lock().unwrap().users.iter().map(|u| crate::users::space_of(&u.id)).collect();
+                let updated = {
+                    let _w = st.write_lock.lock().unwrap();
+                    crate::links::after_heading_rename(&st.root, &real, &from, &to, &spaces, &[], &|x| scope.can_edit_at(x))
+                };
+                if !updated.is_empty() {
+                    out.text.push_str(&format!(" Links to the heading \"{from}\" now point to \"{to}\" ({} updated).", rows_word(updated.len())));
+                }
+            }
+            out
         }
         _ => unreachable!(),
     })
@@ -944,6 +962,67 @@ fn change_pages(st: &AppState, scope: &Scope, w: &Writer, pages: &[String], f: &
 
 fn rows_word(n: usize) -> String {
     format!("{n} {}", if n == 1 { "page" } else { "pages" })
+}
+
+/// The headings of a page, in order, as links write them (md.js `headingRef`): outside its front
+/// matter and code blocks, without formatting.
+fn headings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = text.lines().peekable();
+    if lines.peek().is_some_and(|l| l.trim_end() == "---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if matches!(l.trim_end(), "---" | "...") {
+                break;
+            }
+        }
+    }
+    let mut fence: Option<String> = None;
+    for l in lines {
+        let t = l.trim_start_matches(' ');
+        if l.len() - t.len() > 3 {
+            continue;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            let mark: String = t.chars().take_while(|c| *c == t.as_bytes()[0] as char).collect();
+            match &fence {
+                Some(f) if mark.len() >= f.len() && t[mark.len()..].trim().is_empty() && mark.starts_with(&f[..1]) => fence = None,
+                None => fence = Some(mark),
+                _ => {}
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let n = t.chars().take_while(|c| *c == '#').count();
+        if !(1..=6).contains(&n) || !(t.len() == n || t[n..].starts_with([' ', '\t'])) {
+            continue;
+        }
+        let h = t[n..].trim();
+        let h = h.trim_end_matches('#').trim_end();
+        let plain: String = h.replace("**", "").replace("__", "").replace("==", "").replace("~~", "").chars().filter(|c| !matches!(c, '`' | '*')).collect();
+        let r: String = plain.chars().map(|c| if matches!(c, '[' | ']' | '#' | '|' | '^' | '\\') { ' ' } else { c }).collect();
+        out.push(r.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    out
+}
+
+/// The one heading an edit renamed (from, to), as the web app tells one apart: the same headings
+/// but one, and no other heading still called by the old name.
+pub fn renamed_heading(before: &str, after: &str) -> Option<(String, String)> {
+    let (a, b) = (headings(before), headings(after));
+    if a.len() != b.len() {
+        return None;
+    }
+    let key = crate::links::heading_key;
+    let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+    let [i] = diff[..] else { return None };
+    let (from, to) = (&a[i], &b[i]);
+    if from.is_empty() || to.is_empty() || key(from) == key(to) || b.iter().any(|t| key(t) == key(from)) {
+        return None;
+    }
+    Some((from.clone(), to.clone()))
 }
 
 /// Rename, retype or delete a database's property everywhere: its base first, then every row and
@@ -1390,6 +1469,21 @@ pub async fn post(State(st): St, headers: HeaderMap, body: Bytes) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heading_renames() {
+        let page = "---\ntitle: x\n---\n# Plan\n\n## Who to call\n\n```\n# not a heading\n```\n## Budget ##\n";
+        assert_eq!(renamed_heading(page, &page.replace("Who to call", "Contacts")), Some(("Who to call".into(), "Contacts".into())));
+        assert_eq!(renamed_heading(page, &page.replace("## Budget ##", "## **Money**")), Some(("Budget".into(), "Money".into())));
+        // not a rename: text edits, case only, a heading added, two changed, code
+        assert_eq!(renamed_heading(page, &page.replace("title: x", "title: y")), None);
+        assert_eq!(renamed_heading(page, &page.replace("Who to call", "who to call")), None);
+        assert_eq!(renamed_heading(page, &format!("{page}## New\n")), None);
+        assert_eq!(renamed_heading(page, &page.replace("Plan", "P").replace("Budget", "B")), None);
+        assert_eq!(renamed_heading(page, &page.replace("# not a heading", "# changed")), None);
+        // another heading still has the old name: links to it stay right
+        assert_eq!(renamed_heading("## A\n## A\n", "## A\n## B\n"), None);
+    }
 
     #[test]
     fn templates_fill_in() {
