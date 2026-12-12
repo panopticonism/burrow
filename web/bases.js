@@ -818,7 +818,7 @@ export function runView(config, notes, opts = {}) {
   } else groups = [{ key: null, label: '', value: null, rows: shown.map(mk) }]
   return {
     views: views.map((v, i) => ({ name: names[i], type: VIEW_TYPES.has(v.type) ? v.type : 'table' })),
-    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, columnSize: isObj(V.columnSize) ? V.columnSize : null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null, propKeys, hasOrder: Array.isArray(V.order) && V.order.length > 0 },
+    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, columnSize: isObj(V.columnSize) ? V.columnSize : null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null, propKeys, rowPaths: seen.map(n => n.path), hasOrder: Array.isArray(V.order) && V.order.length > 0 },
     errors: [...base.errs],
   }
 }
@@ -909,6 +909,81 @@ function emitItem(x, ind) {
  *   {type:'view-duplicate', view, name}                 (the copy goes right after it)
  * `view` is a view name or index. Unchanged values return the text as is.
  */
+// ------------------------------------------------------------ renaming a property
+const NS_IDS = new Set(['note', 'file', 'formula', 'this'])
+const isIdent = s => /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(s) && !NS_IDS.has(s) && !['true', 'false', 'null'].includes(s)
+/** an expression with note property `from` renamed `to` (bare `from`, `note.from` and `note["from"]`) */
+export function renameInExpr(src, from, to) {
+  src = String(src ?? '')
+  if (from === to || NS_IDS.has(from)) return src
+  let T
+  try { T = lex(src) } catch { return src }
+  const ref = isIdent(to) ? to : `note[${JSON.stringify(to)}]`, noteRef = isIdent(to) ? 'note.' + to : `note[${JSON.stringify(to)}]`
+  const isOp = (t, v) => t && t.k === 'op' && t.v === v
+  const edits = []
+  T.forEach((t, i) => {
+    const a = T[i - 1], b = T[i - 2]
+    if (t.k === 'id' && t.v === from) {
+      if (isOp(a, '.')) { if (b?.k === 'id' && b.v === 'note' && !isOp(T[i - 3], '.')) edits.push([b.at, t.at + from.length, noteRef]) }
+      else if (!isOp(T[i + 1], '(')) edits.push([t.at, t.at + from.length, ref])
+    } else if (t.k === 'str' && t.v === from && isOp(a, '[') && b?.k === 'id' && b.v === 'note' && isOp(T[i + 1], ']')) {
+      edits.push([b.at, T[i + 1].at + 1, noteRef])
+    }
+  })
+  for (const [x, y, r] of edits.reverse()) src = src.slice(0, x) + r + src.slice(y)
+  return src
+}
+/**
+ * A base with note property `from` renamed `to` everywhere it's used: its property settings, every
+ * view's columns, sort, grouping, card image and column widths, and the filters and formulas. Only
+ * the top-level entries that change are rewritten.
+ */
+export function renamePropInBase(text, from, to) {
+  text = String(text ?? '')
+  const { doc } = yaml(text)
+  if (!doc || doc.k !== 'map' || from === to || !from || !to) return text
+  const C = doc.v, id = x => x === from ? to : x === 'note.' + from ? 'note.' + to : x
+  const ex = f => Array.isArray(f) ? f.map(ex) : isObj(f) ? Object.fromEntries(Object.entries(f).map(([k, v]) => [k, ex(v)])) : typeof f === 'string' ? renameInExpr(f, from, to) : f
+  const next = {}
+  // its settings move to the new name, without its old display name (the name is now its own);
+  // a rollup over it as a relation follows
+  const prop = v => {
+    if (!isObj(v)) return v
+    const w = { ...v }
+    if (isObj(v.rollup) && (v.rollup.relation === from || v.rollup.relation === 'note.' + from)) w.rollup = { ...v.rollup, relation: id(v.rollup.relation) }
+    return w
+  }
+  if (isObj(C.properties)) next.properties = Object.fromEntries(Object.entries(C.properties).map(([k, v]) => {
+    if (id(k) === k || own(C.properties, id(k))) return [k, prop(v)]
+    const w = prop(v)
+    if (isObj(w)) delete w.displayName
+    return [id(k), isObj(w) && !Object.keys(w).length ? null : w]
+  }).filter(([, v]) => v !== null))
+  if (C.filters != null) next.filters = ex(C.filters)
+  if (isObj(C.formulas)) next.formulas = Object.fromEntries(Object.entries(C.formulas).map(([k, v]) => [k, typeof v === 'string' ? renameInExpr(v, from, to) : v]))
+  if (Array.isArray(C.views)) next.views = C.views.map(v => {
+    if (!isObj(v)) return v
+    const w = { ...v }
+    if (Array.isArray(v.order)) w.order = v.order.map(x => typeof x === 'string' ? id(x) : x)
+    if (v.sort != null) w.sort = arr(v.sort).map(x => typeof x === 'string' ? id(x) : isObj(x) && typeof x.property === 'string' ? { ...x, property: id(x.property) } : x)
+    if (isObj(v.groupBy) && typeof v.groupBy.property === 'string') w.groupBy = { ...v.groupBy, property: id(v.groupBy.property) }
+    else if (typeof v.groupBy === 'string') w.groupBy = id(v.groupBy)
+    if (typeof v.image === 'string') w.image = id(v.image)
+    if (isObj(v.columnSize)) w.columnSize = Object.fromEntries(Object.entries(v.columnSize).map(([k, n]) => [id(k), n]))
+    if (v.filters != null) w.filters = ex(v.filters)
+    return w
+  })
+  const cr = /\r\n/.test(text) ? '\r' : '', L = text.split('\n')
+  const changed = doc.entries.filter(e => own(next, e.key) && JSON.stringify(next[e.key]) !== JSON.stringify(C[e.key])).sort((a, b) => b.line - a.line)
+  for (const e of changed) {
+    const lines = emit(e.key, next[e.key], e.ind).map(l => l + cr)
+    const last = e.end >= L.length && !/\r$/.test(L.at(-1) ?? '')
+    if (last && lines.length) lines[lines.length - 1] = lines.at(-1).replace(/\r$/, '')
+    L.splice(e.line, e.end - e.line, ...lines)
+  }
+  return L.join('\n')
+}
+
 export function editBase(text, edit) {
   text = String(text ?? '')
   const { doc } = yaml(text), L = text.split('\n'), cr = /\r\n/.test(text) ? '\r' : ''

@@ -791,6 +791,52 @@ export function fmParse(fm) {
     }) : [],
   }
 }
+/**
+ * A property's value converted to another type (fmParse's {type, value} -> to: text number select
+ * multi list bool date): {value, text (fmSet's opt.text), items (the value split into options)}.
+ * value is null when nothing converts (an empty number or date).
+ */
+export function convertProp(p, to) {
+  const vals = p.type === 'list' ? p.value.map(String) : p.type === 'empty' ? [] : [String(p.value)]
+  const items = p.type === 'list' ? vals : vals.flatMap(x => x.split(',')).map(x => x.trim()).filter(Boolean)
+  const first = vals[0]?.trim() || ''
+  let value = null, text = false
+  if (to === 'text') { value = vals.join(', '); text = true }
+  else if (to === 'number') { const n = Number(first.replace(/\s/g, '').replace(',', '.')); value = first && Number.isFinite(n) ? n : null }
+  else if (to === 'select') value = items[0] ?? null
+  else if (to === 'multi' || to === 'list') value = items
+  else if (to === 'bool') value = /^(true|yes|y|1|x|on|done|checked)$/i.test(first)
+  else if (to === 'date') {
+    const d = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}.*)?$/.test(first) ? first : first && !isNaN(Date.parse(first)) ? new Date(Date.parse(first)) : null
+    value = d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : d
+  }
+  return { value, text, items }
+}
+/**
+ * A database row's front matter with property `key` converted to the column type `type` (a base's:
+ * text number select multiselect checkbox date). Values already of that kind, empty ones and ones
+ * that don't convert (a date column's "soon") are left alone; text and relation columns change nothing.
+ */
+export function retypeFm(fm, key, type) {
+  const to = { number: 'number', select: 'select', multiselect: 'multi', checkbox: 'bool', date: 'date' }[type]
+  if (!to || !fm) return fm
+  const P = fmParse(fm), p = P.ok && P.props.find(x => x.key === key)
+  if (!p || p.type === 'empty' || p.type === 'link' || (p.type === 'list' && p.value.some(x => /^\[\[[^\]]+\]\]$/.test(String(x))))) return fm
+  const already = { number: ['number'], bool: ['bool'], date: ['date', 'datetime'], select: ['text', 'number'], multi: ['list'] }[to]
+  if (already.includes(p.type)) return fm
+  const { value, text } = convertProp(p, to)
+  if (value == null || (Array.isArray(value) && !value.length)) return fm
+  return fmSet(fm, key, value, { text })
+}
+/** front matter with property `from` renamed `to` (and its `from.options` list); unchanged if it has a `to` */
+export function renameFm(fm, from, to) {
+  if (!fm) return fm
+  const P = fmParse(fm)
+  if (!P.ok || !P.props.some(x => x.key === from) || P.props.some(x => x.key === to)) return fm
+  let next = fmRename(fm, from, to)
+  if (P.props.some(x => x.key === from + '.options') && !P.props.some(x => x.key === to + '.options')) next = fmRename(next, from + '.options', to + '.options')
+  return next
+}
 /** a property name the subset can write */
 export const fmKeyOk = k => typeof k === 'string' && k === k.trim() && !!k && !/[\n\r]/.test(k) && YKEY.test(k + ':') && YKEY.exec(k + ':')[1] === k
 /**

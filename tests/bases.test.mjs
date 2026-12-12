@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType, dbRow } from '../web/bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType, dbRow, renameInExpr, renamePropInBase } from '../web/bases.js'
 import { fmSet } from '../web/md.js'
 
 const NOW = new Date(2026, 10, 22, 12, 0, 0)
@@ -938,4 +938,75 @@ test('a base never lists the pages in its Templates folder', () => {
   const { config } = parseBase('filters:\n  and:\n    - file.inFolder("W")\n')
   const r = runView(config, toNotes([row('W/A.md', ''), row('W/Templates/T.md', '')]), { basePath: 'W/Mixed.base', now: NOW })
   assert.deepEqual(rows(r), ['W/A.md'])
+})
+
+test('renaming a property in expressions', () => {
+  const r = (s, a = 'status', b = 'state') => renameInExpr(s, a, b)
+  assert.equal(r('status == "Open" && note.status != "x" && note["status"]'), 'state == "Open" && note.state != "x" && note.state')
+  // other names, method calls, related rows' properties and strings stay
+  assert.equal(r('statusx && list(status).map(value.status) && "status" && file.status'), 'statusx && list(state).map(value.status) && "status" && file.status')
+  assert.equal(r('status == 1', 'status', 'read on'), 'note["read on"] == 1')
+  assert.equal(r('note.status', 'status', 'read on'), 'note["read on"]')
+  assert.equal(r('status(', 'status', 'x'), 'status(')
+  assert.equal(r('file.name', 'file', 'x'), 'file.name')
+})
+
+test('renaming a property in a base', () => {
+  const base = [
+    'filters:',
+    '  and:',
+    '    - file.inFolder("P")',
+    '    - due != null',
+    'formulas:',
+    '  Late: "if(due < today(), \\"late\\")"',
+    '  Hours: "list(tasks).map(value.asFile().properties.hours)"',
+    'properties:',
+    '  due:',
+    '    displayName: Due',
+    '    type: date',
+    '  status:',
+    '    displayName: Status',
+    '  formula.Hours:',
+    '    rollup:',
+    '      relation: tasks',
+    '      property: hours',
+    'views:',
+    '  - type: table',
+    '    name: All',
+    '    order:',
+    '      - file.name',
+    '      - due',
+    '    sort:',
+    '      - property: due',
+    '        direction: ASC',
+    '    columnSize:',
+    '      note.due: 120',
+    '  - type: list',
+    '    name: By due',
+    '    groupBy:',
+    '      property: due',
+    '      direction: ASC',
+    '',
+  ].join('\n')
+  const out = renamePropInBase(base, 'due', 'deadline')
+  const { config, errors } = parseBase(out)
+  assert.deepEqual(errors, [])
+  assert.deepEqual(config.filters, { and: ['file.inFolder("P")', 'deadline != null'] })
+  assert.equal(config.formulas.Late, 'if(deadline < today(), "late")')
+  assert.equal(config.formulas.Hours, base.match(/Hours: "(.*)"/)[1])
+  assert.deepEqual(config.properties.deadline, { type: 'date' })
+  assert.equal(config.properties.due, undefined)
+  assert.deepEqual(config.properties.status, { displayName: 'Status' })
+  assert.deepEqual(config.views[0].order, ['file.name', 'deadline'])
+  assert.deepEqual(config.views[0].sort, [{ property: 'deadline', direction: 'ASC' }])
+  assert.deepEqual(config.views[0].columnSize, { 'note.deadline': 120 })
+  assert.equal(config.views[1].groupBy.property, 'deadline')
+  // a relation renamed: its rollups follow
+  assert.equal(parseBase(renamePropInBase(base, 'tasks', 'work')).config.properties['formula.Hours'].rollup.relation, 'work')
+  // nothing else moves, and an unused name changes nothing
+  assert.equal(renamePropInBase(base, 'nope', 'x'), base)
+  // a property whose only setting was its display name leaves properties (its name is its own now)
+  const st = renamePropInBase(base, 'status', 'state')
+  assert.deepEqual(base.split('\n').filter(l => !st.split('\n').includes(l)), ['  status:', '    displayName: Status'])
+  assert.equal(st.split('\n').length, base.split('\n').length - 2)
 })

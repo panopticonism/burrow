@@ -1,8 +1,8 @@
 // Bases: renders a .base file's views (table, cards, list) from the notes' front matter.
 // renderBase(host, {text, path, thisPath, viewName, readOnly, embed, data}); `data` is the shell's
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows } from './bases.js'
-import { fmParse } from './md.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows } from './bases.js'
+import { fmParse, fmKeyOk } from './md.js'
 import { asSheet } from './touch.js'
 import { buildPicker } from './picker.js'
 const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
@@ -516,7 +516,12 @@ export function renderBase(host, o) {
       }
       if (c.field?.type && propKey(c.id) && canSave()) {
         el.append(h('hr'), h('div', 'bv-pop-label', 'Property type'))
-        const set = ty => () => { P.close(false, true); change(t => editBase(t, { type: 'property', id: c.id, key: 'type', value: ty })) }
+        // a new type converts the values in every row (and template), as changing it in a page does
+        const set = ty => () => {
+          P.close(false, true)
+          const paths = v.rowPaths || [], k = propKey(c.id)
+          change(t => editBase(t, { type: 'property', id: c.id, key: 'type', value: ty }), () => data.retypeRows?.(paths, k, ty))
+        }
         const auto = h('span'); auto.append('Automatic', h('span', 'bv-mi-note', TYPE_LABEL[c.field.inferred] || 'Text'))
         el.append(mi(auto, TYPE_IC[c.field.inferred] || TYPE_IC.text, set(null), !c.field.configured))
         // the database list takes this menu's place (no closing and reopening)
@@ -574,16 +579,32 @@ export function renderBase(host, o) {
     return setOrder(v, ids).then(() => refocus && host.querySelector(`[data-col-head="${CSS.escape(id)}"] .bv-th`)?.focus({ preventScroll: true }))
   }
   // the header menu turns into a name field; clearing it (or the property's own name) drops displayName
+  // A property column renames the property itself: in the base and in every row (and template),
+  // as renaming it in a page does. File and formula columns get a display name instead.
   function renameCol(el, P, v, c) {
     el.replaceChildren()
-    const f = h('form', 'bv-pop-form'), inp = h('input', 'bv-pop-input'), lab = h('label', 'bv-pop-label', 'Column name')
+    const key = propKey(c.id), whole = !!(key && data.renameRows)
+    const f = h('form', 'bv-pop-form'), inp = h('input', 'bv-pop-input'), lab = h('label', 'bv-pop-label', whole ? 'Property name' : 'Column name')
     const id = 'bv-r' + Math.random().toString(36).slice(2, 8)
-    inp.id = id; lab.htmlFor = id; inp.value = c.label || ''; inp.autocomplete = 'off'; inp.spellcheck = false
+    inp.id = id; lab.htmlFor = id; inp.value = whole ? c.label || key : c.label || ''; inp.autocomplete = 'off'; inp.spellcheck = false
     inp.placeholder = c.prop || c.id
     f.append(lab, inp)
+    if (whole) f.append(h('p', 'bv-pop-empty', 'Renames it in every row.'))
+    inp.oninput = () => inp.setCustomValidity('')
     f.onsubmit = e => {
       e.preventDefault()
       const t = inp.value.trim(), dflt = c.prop || c.id
+      if (whole) {
+        if (t === (c.label || key)) return P.close(false, true)
+        const taken = t !== key && ((v.propKeys || []).includes(t) || Object.keys(parsed.config?.properties || {}).some(x => propKey(x) === t))
+        const msg = !t ? 'Name the property.' : taken ? 'A property with this name already exists.' : !fmKeyOk(t) ? 'This name can’t be used as a property name.' : ''
+        if (msg) { inp.setCustomValidity(msg); inp.reportValidity(); return }
+        P.close(false, true)
+        if (t === key) return change(x => editBase(x, { type: 'property', id: c.id, key: 'displayName', value: null }))
+        const paths = v.rowPaths || []
+        change(x => renamePropInBase(x, key, t), () => data.renameRows(paths, key, t))
+        return
+      }
       P.close(false, true)
       if (t === (c.label || '')) return
       change(x => editBase(x, { type: 'property', id: c.id, key: 'displayName', value: t && t !== dflt ? t : null }))

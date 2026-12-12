@@ -4,7 +4,7 @@
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
-  fmParse, fmSet, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, blockIdOf, withBlockId, ID_TYPES, ID_AFTER, ownLineId, headingRef, embedInfo, HEADINGS, optionColor, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
+  fmParse, fmSet, convertProp, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, blockIdOf, withBlockId, ID_TYPES, ID_AFTER, ownLineId, headingRef, embedInfo, HEADINGS, optionColor, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
 import { loadKatex, katexReady, mathHtml } from './math.js'
 import { propPairs, printUrl } from './print.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
@@ -474,7 +474,7 @@ export class Editor {
     this.doc = { frontmatter: null }
     this.propsOpen = true
     this.propFields = new Map() // from the shell: key -> {type: select|multiselect, options} of the database this page is a row of
-    this.propDb = null // that database: {name, setType(key, type)} (setType null when it can't be changed here)
+    this.propDb = null // that database: {name, setType(key, type), rename(key, to)} (null ones when it can't be changed here)
     this.typeHint = new Map()
     this.keptOpts = new Map()
     try { this.propsOpen = localStorage.getItem('burrow.props') !== 'closed' } catch {}
@@ -1648,6 +1648,8 @@ export class Editor {
         let fm = fmRename(this.doc.frontmatter, p.key, nk)
         if (all.some(x => x.key === p.key + OPTS) && !all.some(x => x.key === nk + OPTS)) fm = fmRename(fm, p.key + OPTS, nk + OPTS)
         this.propStep(fm, [nk, 'key'])
+        // a page in a database: the other rows, and the database's column, follow
+        this.propDb?.rename?.(p.key, nk)
         return true
       }
       ki.oninput = () => { ki.setCustomValidity(''); ki.removeAttribute('aria-invalid') }
@@ -1683,26 +1685,14 @@ export class Editor {
     const types = [['text', 'Text'], ['number', 'Number'], ['select', 'Select'], ['multi', 'Multi-select'], ['list', 'List'], ['bool', 'Checkbox'], ['date', 'Date']]
     openMenu(btn, {
       label: 'Type',
-      note: db?.setType ? `Changes the column in ${db.name} too.` : col ? `${db.name}’s column decides this; it can’t be changed here.` : null,
+      note: db?.setType ? `Changes it in every row of ${db.name}.` : col ? `${db.name}’s column decides this; it can’t be changed here.` : null,
       items: types.map(([t, label]) => ({ label, icon: PICON[TYPE_ICON[t]], checked: t === now, on: () => this.changeType(p, t, all, sel) })),
     })
   }
   changeType(p, to, all, sel) {
     const key = p.key, db = this.propDb
     if (db && !db.setType && this.propFields.has(key)) return
-    const vals = p.type === 'list' ? p.value.map(String) : p.type === 'empty' ? [] : [String(p.value)]
-    const items = p.type === 'list' ? vals : vals.flatMap(x => x.split(',')).map(x => x.trim()).filter(Boolean)
-    const first = vals[0]?.trim() || ''
-    let value, text = false
-    if (to === 'text') { value = vals.join(', '); text = true }
-    else if (to === 'number') { const n = Number(first.replace(/\s/g, '').replace(',', '.')); value = first && Number.isFinite(n) ? n : null }
-    else if (to === 'select') value = items[0] ?? null
-    else if (to === 'multi' || to === 'list') value = items
-    else if (to === 'bool') value = /^(true|yes|y|1|x|on|done|checked)$/i.test(first)
-    else if (to === 'date') {
-      const d = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}.*)?$/.test(first) ? first : first && !isNaN(Date.parse(first)) ? new Date(Date.parse(first)) : null
-      value = d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : d
-    }
+    const { value, text, items } = convertProp(p, to)
     let fm = fmSet(this.doc.frontmatter, key, value, { text })
     const pick = to === 'select' || to === 'multi', ok = key + OPTS
     if (db?.setType) {

@@ -1,5 +1,5 @@
 import { Editor } from './editor.js';
-import { splitFrontmatter, fmSet, fmAdd, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
+import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
 import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
@@ -3087,15 +3087,75 @@ function dbOf(path) {
   return bp && S.nodes.get(bp) ? { bp, dir } : null;
 }
 // a page's property type changed: so does its database's column (the other pages keep their values)
-async function setColumnType(bp, key, type) {
+// one edit of a .base file, from its latest text (retried when it changed meanwhile)
+async function editBaseFile(bp, make) {
+  for (let i = 0; ; i++) {
+    const text = await baseText(bp), next = make(text);
+    if (next === text) return;
+    try { const r = await api('PUT', '/api/text', { path: bp, content: next, version: textVer.get(bp) ?? null }); textVer.set(bp, r.version); return; }
+    catch (e) { if (e.status !== 409 || i >= 2) throw e; }
+  }
+}
+// A change to many pages' front matter at once (a database's rows): f(frontmatter) -> new front
+// matter, each page from its latest text, a few at a time. Every page gets its own history entry.
+async function bulkFm(paths, f) {
+  paths = [...new Set(paths)];
+  const open = cur && !cur.file && paths.includes(cur.path) ? cur.path : null;
+  if (open) await flush();
+  let changed = 0, failed = 0;
+  const one = async path => {
+    for (let i = 0; i < 3; i++) {
+      let r;
+      try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); } catch { failed++; return; }
+      const fm = splitFrontmatter(r.content);
+      const next = fm && f(fm);
+      if (!fm || next === fm) return;
+      try { await api('PUT', '/api/note', { path, content: next + r.content.slice(fm.length), version: r.version }); changed++; return; }
+      catch (e) { if (e.status !== 409 || e.message === 'deleted') { failed++; return; } }
+    }
+    failed++;
+  };
+  const q = [...paths];
+  await Promise.all(Array.from({ length: Math.min(6, q.length) }, async () => { while (q.length) await one(q.shift()); }));
+  if (open && cur && cur.path === open && !cur.dirty) await reloadNote();
+  propsChanged();
+  return { changed, failed };
+}
+const rowsWord = n => n + (n === 1 ? ' row' : ' rows');
+function bulkToast(r, what) {
+  if (r.failed) toast(`${what} in ${rowsWord(r.changed)}; ${rowsWord(r.failed)} couldn’t be changed.`, 'err');
+  else if (r.changed) toast(`${what} in ${rowsWord(r.changed)}.`);
+}
+// a database's rows (and its templates), for changes that apply to all of them
+async function dbRowPaths(bp, dir) {
+  const B = await import('./bases.js');
+  const rows = (await propsRows()).filter(r => r.path?.startsWith(dir + '/') && B.dbRow(bp, r.path)).map(r => r.path);
+  return rows.concat(templatesIn(dir).map(t => t.path));
+}
+// A property renamed or retyped in one place changes everywhere: the base (columns, sorts, filters,
+// formulas) and the value in every row. `skip`: a page that makes the change itself (the open one).
+async function renameRows(paths, from, to) {
+  const r = await bulkFm(paths, fm => renameFm(fm, from, to));
+  bulkToast(r, `Renamed “${from}” to “${to}”`);
+}
+async function retypeRows(paths, key, type) {
+  if (!type || type === 'text' || type === 'relation') return;
+  const r = await bulkFm(paths, fm => retypeFm(fm, key, type));
+  bulkToast(r, `Converted “${key}”`);
+}
+async function renameColumn(bp, dir, from, to, skip) {
+  try {
+    const { renamePropInBase } = await import('./bases.js');
+    await editBaseFile(bp, t => renamePropInBase(t, from, to));
+    await renameRows((await dbRowPaths(bp, dir)).filter(p => p !== skip), from, to);
+  } catch (e) { toastErr(e); }
+  propsChanged();
+}
+async function setColumnType(bp, dir, key, type, skip) {
   try {
     const { editBase } = await import('./bases.js');
-    for (let i = 0; ; i++) {
-      const text = await baseText(bp), next = editBase(text, { type: 'property', id: key, key: 'type', value: type });
-      if (next === text) break;
-      try { const r = await api('PUT', '/api/text', { path: bp, content: next, version: textVer.get(bp) ?? null }); textVer.set(bp, r.version); break; }
-      catch (e) { if (e.status !== 409 || i >= 2) throw e; }
-    }
+    await editBaseFile(bp, t => editBase(t, { type: 'property', id: key, key: 'type', value: type }));
+    await retypeRows((await dbRowPaths(bp, dir)).filter(p => p !== skip), key, type);
   } catch (e) { toastErr(e); }
   propsChanged();
 }
@@ -3105,7 +3165,11 @@ async function refreshFields() {
   let m = new Map();
   try { m = await dbFields(path); } catch {}
   const d = dbOf(path);
-  const db = d && { name: base(d.dir), setType: editAt(d.bp) ? (k, t) => setColumnType(d.bp, k, t) : null };
+  const db = d && {
+    name: base(d.dir),
+    setType: editAt(d.bp) ? (k, t) => setColumnType(d.bp, d.dir, k, t, path) : null,
+    rename: editAt(d.bp) ? (k, to) => renameColumn(d.bp, d.dir, k, to, path) : null,
+  };
   if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m, db);
 }
 PROPS.subs.add(() => { if (cur && !cur.file) refreshFields(); });
@@ -3124,6 +3188,9 @@ function baseData(path) {
     ...BASE_DATA,
     createNote: manageIn(parentOf(path)) ? (folder, props, tpl) => { if (!manageIn(folder)) throw new Error('You can’t add pages there.'); return createBaseNote(folder, props, tpl); } : null,
     templates: () => templatesIn(parentOf(path)),
+    // a column renamed or retyped from the table: every row the base sees, and its templates
+    renameRows: editAt(path) ? (paths, from, to) => renameRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), from, to) : null,
+    retypeRows: editAt(path) ? (paths, key, type) => retypeRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), key, type) : null,
     newDay: manageIn(parentOf(path)) ? tpl => newDay(parentOf(path), tpl) : null,
     deleteRow: S.canManage ? p => deleteRow(p) : null,
     duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,

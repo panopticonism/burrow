@@ -1015,3 +1015,18 @@ test('mentions, dates and reminders: atoms that keep their markdown', async () =
   assert.equal(dateLabel('2026-12-10', now), 'Tomorrow')
   assert.equal(dateLabel('2027-01-02', now), 'Jan 2, 2027')
 })
+
+test('a database property renamed or retyped in a row', async () => {
+  const { renameFm, retypeFm } = await import('../web/md.js')
+  const fm = '---\nstatus: Open\nstatus.options: [Open, Done]\ndue: soon\ntags: a, b\nn: "5"\n---\n'
+  assert.equal(renameFm(fm, 'status', 'state'), '---\nstate: Open\nstate.options: [Open, Done]\ndue: soon\ntags: a, b\nn: "5"\n---\n')
+  assert.equal(renameFm(fm, 'nope', 'x'), fm)
+  assert.equal(renameFm(fm, 'status', 'due'), fm) // the row has one already: left alone
+  assert.equal(retypeFm(fm, 'tags', 'multiselect'), '---\nstatus: Open\nstatus.options: [Open, Done]\ndue: soon\ntags:\n  - a\n  - b\nn: "5"\n---\n')
+  assert.equal(retypeFm(fm, 'n', 'number'), fm.replace('n: "5"', 'n: 5'))
+  assert.equal(retypeFm(fm, 'due', 'date'), fm) // doesn't convert: kept
+  assert.equal(retypeFm(fm, 'status', 'select'), fm) // already one value
+  assert.equal(retypeFm(fm, 'status', 'text'), fm)
+  assert.equal(retypeFm(fm, 'missing', 'number'), fm)
+  assert.equal(retypeFm('---\nx: [[A]]\n---\n', 'x', 'number'), '---\nx: [[A]]\n---\n')
+})
