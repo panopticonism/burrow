@@ -207,7 +207,11 @@ export function openMenu(anchor, { label, note, items }) {
   if (label) el.append(h('div', 'bv-pop-label', label))
   const btns = items.map(it => {
     const b = h('button', 'bv-mi')
-    b.type = 'button'; b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(!!it.checked))
+    b.type = 'button'
+    // it.sep: starts a group of plain actions (Move up, …) after the choices
+    if (it.sep || it.action) b.setAttribute('role', 'menuitem')
+    else { b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', String(!!it.checked)) }
+    if (it.sep) b.classList.add('bv-mi-sep')
     if (it.icon) b.append(Object.assign(h('span', 'bv-mi-ic'), { innerHTML: it.icon }))
     b.append(h('span', 'bv-mi-t', it.label))
     if (it.checked) b.append(Object.assign(h('span', 'bv-mi-check'), { innerHTML: IC.check }))

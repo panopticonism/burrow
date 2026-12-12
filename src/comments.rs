@@ -177,22 +177,27 @@ pub async fn list(State(st): St, headers: HeaderMap, Q(q): Q<ListQuery>) -> ApiR
 }
 
 /// One change: `op` is new | reply | edit | delete | resolve | reopen.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct Change {
-    path: String,
-    op: String,
+    pub path: String,
+    pub op: String,
     #[serde(default)]
-    thread: String,
+    pub thread: String,
     #[serde(default)]
-    message: String,
+    pub message: String,
     #[serde(default)]
-    text: String,
+    pub text: String,
     #[serde(default)]
-    quote: String,
+    pub quote: String,
     #[serde(default)]
-    prefix: String,
+    pub prefix: String,
     #[serde(default)]
-    suffix: String,
+    pub suffix: String,
+}
+
+/// The threads of the page at `real`, as `viewer` sees them.
+pub(crate) fn threads(st: &AppState, real: &str, viewer: &Writer, owner: bool) -> Value {
+    view(st, &load(st, real), viewer, owner)
 }
 
 pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiResult<Json<Value>> {
@@ -203,9 +208,17 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
     }
     let me = Writer::from_scope(&scope);
     let owner = scope.is_owner();
-    let v = blocking(move || {
+    let v = blocking(move || apply(&st, &real, &me, owner, &b)).await?;
+    Ok(Json(v))
+}
+
+/// Make change `b` to the comments of the page at `real` as `me`: the threads after it (and the
+/// new thread's id as `thread`).
+pub(crate) fn apply(st: &AppState, real: &str, me: &Writer, owner: bool, b: &Change) -> ApiResult<Value> {
+    let (st, me) = (st, me.clone());
+    {
         let _w = st.write_lock.lock().unwrap();
-        let mut d = load(&st, &real);
+        let mut d = load(st, real);
         let now = now_ms();
         let find = |d: &mut Doc, id: &str| d.threads.iter().position(|t| t.id == id).ok_or_else(|| ApiError::not_found("comment not found"));
         let mut made = None;
@@ -248,7 +261,7 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
             "edit" | "delete" => {
                 let i = find(&mut d, &b.thread)?;
                 let j = d.threads[i].messages.iter().position(|m| m.id == b.message).ok_or_else(|| ApiError::not_found("comment not found"))?;
-                let mine = same(&d.threads[i].messages[j].by, &me, &st);
+                let mine = same(&d.threads[i].messages[j].by, &me, st);
                 if b.op == "edit" {
                     if !mine {
                         return Err(ApiError::forbidden("only its author can edit a comment"));
@@ -275,18 +288,16 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
             }
             _ => return Err(ApiError::bad("unknown change")),
         }
-        store(&st, &real, &d)?;
+        store(st, real, &d)?;
         if let Some((old, new)) = &said {
-            crate::notify::on_comment(&st, &real, old, new, &me);
+            crate::notify::on_comment(st, real, old, new, &me);
         }
-        let mut v = view(&st, &d, &me, owner);
+        let mut v = view(st, &d, &me, owner);
         if let Some(id) = made {
             v["thread"] = json!(id);
         }
         Ok(v)
-    })
-    .await?;
-    Ok(Json(v))
+    }
 }
 
 #[cfg(test)]

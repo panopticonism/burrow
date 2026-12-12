@@ -422,6 +422,24 @@ pub async fn list(State(st): St, headers: HeaderMap, Q(q): Q<ListQuery>) -> ApiR
     Ok(Json(json!(out)))
 }
 
+/// The versions of `real`, newest first: (id, label of who made it, size).
+pub(crate) fn versions(st: &AppState, real: &str, viewer: &Writer) -> ApiResult<Vec<(u64, String, u64)>> {
+    let d = history_dir(st, real)?;
+    let shares = st.shares.lock().unwrap().clone();
+    let users = st.users.lock().unwrap().clone();
+    let mut out = Vec::new();
+    for id in ids(&d).into_iter().rev() {
+        let Ok(meta) = fs::metadata(d.join(format!("{id}.md"))) else { continue };
+        out.push((id, label(&read_writer(&d.join(format!("{id}.json"))), viewer, &shares, &users).1, meta.len()));
+    }
+    Ok(out)
+}
+
+/// The text of version `id` of `real`.
+pub(crate) fn version_text(st: &AppState, real: &str, id: u64) -> ApiResult<Vec<u8>> {
+    fs::read(history_dir(st, real)?.join(format!("{id}.md"))).map_err(|_| ApiError::not_found("version not found"))
+}
+
 #[derive(Deserialize)]
 pub struct VersionQuery {
     path: String,

@@ -293,6 +293,33 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
   .bw-editor:not(.bw-ro) .bw-table { padding-top: 38px; }
   .bw-tmenu-btn { opacity: 1; bottom: calc(100% + 4px); border-radius: 6px; }
 }
+/* + to add rows and columns (editor.js renderTable): strips under and right of the table add one at the
+   end; a small round + on the row or column boundary nearest the pointer inserts one there, with a line
+   showing where. On hover only; on touch screens the end strips show while the table has the caret. */
+.bw-tadd { position: absolute; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--faint);
+  cursor: pointer; opacity: 0; transition: opacity .12s, background-color .12s, color .12s; -webkit-user-select: none; user-select: none; }
+.bw-tadd:hover { background: var(--hover); color: var(--fg); }
+/* above the next block, and only clickable while they show (never a hidden hit area over the next line);
+   they touch the table, so moving onto one keeps the hover */
+.bw-tadd-row { left: 0; right: 0; top: 100%; height: 18px; z-index: 2; pointer-events: none; }
+.bw-tadd-col { top: 0; bottom: 0; left: 100%; width: 18px; z-index: 2; pointer-events: none; }
+.bw-table-box:hover > :is(.bw-tadd-row, .bw-tadd-col) { opacity: 1; pointer-events: auto; }
+.bw-tins { width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 1px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--muted); z-index: 2; pointer-events: none; }
+.bw-tins:hover { background: var(--bg); color: var(--accent); border-color: var(--accent); }
+.bw-tins-row { left: 0; }
+.bw-tins-col { top: 0; }
+.bw-tins-r > .bw-tins-row, .bw-tins-c > .bw-tins-col { opacity: 1; pointer-events: auto; }
+.bw-tins::after { content: ''; position: absolute; background: var(--accent); opacity: 0; transition: opacity .12s; pointer-events: none; }
+.bw-tins-row::after { left: 17px; top: 7px; width: calc(var(--tw, 0px) - 9px); height: 2px; }
+.bw-tins-col::after { top: 17px; left: 7px; height: calc(var(--th, 0px) - 9px); width: 2px; }
+.bw-tins:hover::after { opacity: 1; }
+@media (hover: none) {
+  .bw-tins { display: none; }
+  .bw-table:focus-within .bw-table-box > :is(.bw-tadd-row, .bw-tadd-col) { opacity: 1; pointer-events: auto; }
+  .bw-tadd-row { height: 30px; }
+  .bw-tadd-col { width: 30px; }
+}
+@media (prefers-reduced-motion: reduce) { .bw-tadd, .bw-tins::after { transition: none; } }
 /* the cell the menu acts on, when the caret is elsewhere */
 .bw-cell.bw-cell-doomed { background: var(--danger-tint); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
 .bw-cell.bw-cell-target { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
@@ -362,6 +389,15 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
   border-radius: var(--radius); }
 .bw-ro .bw-prop { grid-template-columns: minmax(7rem, 11.5rem) minmax(0, 1fr); }
 .bw-prop:hover, .bw-prop:focus-within { background: var(--hover); }
+/* the handle a property is dragged by, in the margin left of it (as the block handle is) */
+.bw-prop { position: relative; }
+.bw-prop-grip { position: absolute; left: -22px; top: 6px; width: 18px; height: 22px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px;
+  background: none; color: var(--faint); cursor: grab; touch-action: none; opacity: 0; transition: opacity .12s; }
+.bw-prop:hover .bw-prop-grip, .bw-prop-grip:focus-visible, .bw-prop-drag .bw-prop-grip { opacity: 1; }
+.bw-prop-grip:hover { background: var(--hover); color: var(--fg); }
+.bw-prop-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+.bw-prop-drag { background: var(--hover); box-shadow: 0 1px 6px rgb(0 0 0 / .25); z-index: 1; }
+.bw-prop-drag .bw-prop-grip { cursor: grabbing; }
 .bw-prop-k { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 30px; padding-left: 6px; color: var(--muted); }
 .bw-prop-ic { flex: none; display: grid; place-items: center; width: 16px; color: var(--faint); }
 button.bw-prop-ic { width: 22px; height: 22px; margin: 0 -3px; padding: 0; border: 0; border-radius: 4px; background: none; cursor: pointer; }
@@ -432,12 +468,12 @@ div.bw-sel { cursor: auto; }
 .bw-props-raw { display: block; box-sizing: border-box; width: 100%; resize: none; overflow: hidden; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--code-bg); color: var(--fg); font: 13px/1.55 var(--mono, ui-monospace, Menlo, monospace); white-space: pre; overflow-x: auto; outline: none; tab-size: 2; }
 .bw-props-raw:focus { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
-@media (hover: none) { .bw-prop-del { opacity: 1; } }
+@media (hover: none) { .bw-prop-del { opacity: 1; } .bw-prop-grip { display: none; } }
 @media (max-width: 520px) {
   .bw-prop, .bw-ro .bw-prop { grid-template-columns: minmax(5.5rem, 34%) minmax(0, 1fr) 26px; gap: 4px; }
   .bw-ro .bw-prop { grid-template-columns: minmax(5.5rem, 34%) minmax(0, 1fr); }
 }
-@media (prefers-reduced-motion: reduce) { .bw-props-head svg, .bw-prop-del, .bw-props-none .bw-prop-add { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .bw-props-head svg, .bw-prop-del, .bw-prop-grip, .bw-props-none .bw-prop-add { transition: none; } }
 
 /* ```dashboard <name>: computed, read-only tables (source shows while editing, like diagrams).
    Styled after the original finance.css snippet; breaks out of the text column to use the

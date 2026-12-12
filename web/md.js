@@ -844,6 +844,20 @@ export function removeFm(fm, key) {
   if (!P.ok || !P.props.some(x => x.key === key)) return fm
   return fmRemove(fmRemove(fm, key), key + '.options')
 }
+/**
+ * front matter with the properties named in `order` in that order, in the places they take up now
+ * (others, comments, blank lines and `x.options` lists stay where they are; every line is kept as it is)
+ */
+export function orderFm(fm, order) {
+  if (!fm || !Array.isArray(order)) return fm
+  const P = fmModel(fm)
+  if (!P.ok) return fm
+  const rank = new Map(order.map((k, i) => [k, i]))
+  const slots = P.ents.flatMap((e, i) => !e.gap && rank.has(e.key) && !e.key.endsWith('.options') ? [i] : [])
+  const sorted = slots.map(i => P.ents[i]).sort((x, y) => rank.get(x.key) - rank.get(y.key))
+  slots.forEach((i, j) => { P.ents[i] = sorted[j] })
+  return fmText(P)
+}
 /** a property name the subset can write */
 export const fmKeyOk = k => typeof k === 'string' && k === k.trim() && !!k && !/[\n\r]/.test(k) && YKEY.test(k + ':') && YKEY.exec(k + ':')[1] === k
 /**

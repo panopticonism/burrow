@@ -2692,6 +2692,114 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
     Ok(Ok(out))
 }
 
+/// A view's rows, for Claude: the rows the view shows, sorted as it sorts them, each with its
+/// properties as text.
+pub struct Query {
+    pub view: String,
+    pub views: Vec<String>,
+    /// The note properties the view shows as columns.
+    pub columns: Vec<String>,
+    /// (real path, [(key, text)]) of each row.
+    pub rows: Vec<(String, Vec<(String, String)>)>,
+}
+
+pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, view: Option<&str>) -> ApiResult<Unsup<Query>> {
+    let doc = yaml(text);
+    let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
+    let views = view_list(&config);
+    let names: Vec<String> = views.iter().enumerate().map(|(i, v)| v.get("name").filter(|n| **n != Y::Null).map_or_else(|| format!("View {}", i + 1), y_string)).collect();
+    let vi = pick_view(&views, view);
+    let v = &views[vi];
+    let (global, local) = match (compile_filter(config.get("filters")), compile_filter(v.get("filters"))) {
+        (Ok(g), Ok(l)) => (g, l),
+        (Err(d), _) | (_, Err(d)) => return Ok(Err(d)),
+    };
+    let mut list = Vec::new();
+    let files = match space {
+        Some(sp) => {
+            let abs = resolve(&st.root, sp)?;
+            if abs.is_dir() {
+                notes::md_files(&abs, sp, &mut list);
+            }
+            links::space_files(&st.root, sp)?
+        }
+        None => {
+            notes::md_files(&st.root, "", &mut list);
+            links::vault_files(&st.root)?
+        }
+    };
+    let locks = st.locks.all(st);
+    list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
+    let notes: Vec<Note> = crate::props::rows(list).into_iter().map(to_note).collect();
+    let this = Note { path: base_real.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
+    let mut hits: Vec<&Note> = Vec::new();
+    for note in &notes {
+        if !db_row(base_real, &note.path) {
+            continue;
+        }
+        let cx = Cx { cur: note, this: &this, files: &files, base_path: base_real };
+        match test(&global, &cx).and_then(|g| if g { test(&local, &cx) } else { Ok(false) }) {
+            Ok(true) => hits.push(note),
+            Ok(false) => {}
+            Err(d) => return Ok(Err(d)),
+        }
+    }
+    // the view's sort: by note properties and the file's name
+    let key_of = |id: &str| id.strip_prefix("note.").unwrap_or(id).to_string();
+    let sorts: Vec<(String, bool)> = v
+        .get("sort")
+        .map(arr)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| match s {
+            Y::Str(p) => Some((p.clone(), false)),
+            Y::Map(_) => s.get("property").filter(|p| **p != Y::Null).map(|p| (y_string(p), s.get("direction").is_some_and(|d| y_string(d).to_lowercase().starts_with("desc")))),
+            _ => None,
+        })
+        .filter(|(id, _)| !id.starts_with("formula.") && (!id.starts_with("file.") || id == "file.name"))
+        .collect();
+    let val = |n: &Note, id: &str| if id == "file.name" { V::Str(strip_md_ci(basename(&n.path)).to_string()) } else { prop(n, &key_of(id)) };
+    let mut bad = None;
+    hits.sort_by(|a, b| {
+        for (id, desc) in &sorts {
+            let (x, y) = (val(a, id), val(b, id));
+            let o = match (is_empty(&x), is_empty(&y)) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => return std::cmp::Ordering::Greater,
+                (false, true) => return std::cmp::Ordering::Less,
+                _ => match cmp(&x, &y) {
+                    Ok(Some(c)) => c.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal),
+                    Ok(None) => std::cmp::Ordering::Equal,
+                    Err(d) => {
+                        bad.get_or_insert(d);
+                        std::cmp::Ordering::Equal
+                    }
+                },
+            };
+            let o = if *desc { o.reverse() } else { o };
+            if o != std::cmp::Ordering::Equal {
+                return o;
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    if let Some(d) = bad {
+        return Ok(Err(d));
+    }
+    let mut columns: Vec<String> = v.get("order").map(|o| arr(o).into_iter().map(y_string).collect()).unwrap_or_default();
+    if columns.is_empty()
+        && let Some(Y::Map(p)) = config.get("properties")
+    {
+        columns = p.iter().map(|(k, _)| k.clone()).collect();
+    }
+    let columns: Vec<String> = columns.into_iter().filter(|c| !c.starts_with("file.") && !c.starts_with("formula.")).map(|c| key_of(&c)).collect();
+    let rows = hits
+        .into_iter()
+        .map(|n| (n.path.clone(), n.props.iter().map(|(k, v)| (k.clone(), str_of(v).unwrap_or_else(|_| "?".into()))).filter(|(_, t)| !t.is_empty()).collect()))
+        .collect();
+    Ok(Ok(Query { view: names[vi].clone(), views: names, columns, rows }))
+}
+
 #[derive(Deserialize)]
 pub struct BaseRowsQuery {
     #[serde(rename = "ref")]

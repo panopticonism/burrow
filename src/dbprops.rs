@@ -86,6 +86,29 @@ pub fn remove_fm(inner: &str, key: &str) -> Option<String> {
     Some(out)
 }
 
+/// The front matter with the properties in `order` in that order, in the places they take up now
+/// (md.js `orderFm`): the others, comments, blank lines and `x.options` lists stay where they are,
+/// and every line is kept as it is. None: nothing moves.
+pub fn order_fm(inner: &str, order: &[String]) -> Option<String> {
+    let es = ents(inner)?;
+    let rank = |k: &str| if k.ends_with(".options") { None } else { order.iter().position(|o| o == k) };
+    let slots: Vec<&(usize, FmEnt)> = es.iter().filter(|(_, e)| rank(&e.key).is_some()).collect();
+    let mut sorted = slots.clone();
+    sorted.sort_by_key(|(_, e)| rank(&e.key));
+    if sorted.iter().zip(&slots).all(|(a, b)| a.0 == b.0) {
+        return None;
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut at = 0;
+    for ((i, e), (_, put)) in slots.iter().map(|x| (&x.0, &x.1)).zip(sorted.iter().map(|x| (&x.0, &x.1))) {
+        out.push_str(&inner[at..*i]);
+        out.push_str(&put.lines);
+        at = i + e.lines.len();
+    }
+    out.push_str(&inner[at..]);
+    Some(out)
+}
+
 fn is_date(v: &str) -> bool {
     let b = v.as_bytes();
     b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
@@ -679,6 +702,18 @@ pub fn used_in_base(text: &str, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_reorder() {
+        let o = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let fm = "title: A\n# a comment\ntags:\n  - x\n  - \"y\"\nstatus: Done\nstatus.options: [Done, Open]\n\nrating: 5\n";
+        let moved = order_fm(fm, &o(&["rating", "status", "tags", "title"])).unwrap();
+        assert_eq!(moved, "rating: 5\n# a comment\nstatus: Done\ntags:\n  - x\n  - \"y\"\nstatus.options: [Done, Open]\n\ntitle: A\n");
+        assert_eq!(order_fm(&moved, &o(&["title", "tags", "status", "rating"])).unwrap(), fm);
+        assert_eq!(order_fm("b: 2\nz: 0\na: 1\n", &o(&["a", "b"])).unwrap(), "a: 1\nz: 0\nb: 2\n");
+        assert_eq!(order_fm("a: 1\nb: 2\n", &o(&["a", "b"])), None);
+        assert_eq!(order_fm("a: 1\r\nb: 2\r\n", &o(&["b", "a"])).unwrap(), "b: 2\r\na: 1\r\n");
+    }
 
     #[test]
     fn rows_change() {

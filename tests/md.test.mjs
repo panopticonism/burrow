@@ -1038,3 +1038,18 @@ test('a database property deleted from a row', async () => {
   assert.equal(removeFm(fm, 'owner'), '---\nstatus: Open\nstatus.options: [Open, Done]\n---\n')
   assert.equal(removeFm(fm, 'nope'), fm)
 })
+
+test('orderFm: properties take a new order in their own places, every line kept', async () => {
+  const { orderFm } = await import('../web/md.js')
+  const fm = '---\ntitle: A\n# a comment\ntags:\n  - x\n  - "y"\nstatus: Done\nstatus.options: [Done, Open]\n\nrating: 5\n---\n'
+  assert.equal(orderFm(fm, ['rating', 'status', 'tags', 'title']),
+    '---\nrating: 5\n# a comment\nstatus: Done\ntags:\n  - x\n  - "y"\nstatus.options: [Done, Open]\n\ntitle: A\n---\n')
+  // back again, byte for byte
+  assert.equal(orderFm(orderFm(fm, ['rating', 'status', 'tags', 'title']), ['title', 'tags', 'status', 'rating']), fm)
+  // a row with only some of them orders those, the rest stay put
+  assert.equal(orderFm('---\nb: 2\nz: 0\na: 1\n---\n', ['a', 'b']), '---\na: 1\nz: 0\nb: 2\n---\n')
+  assert.equal(orderFm('---\r\nb: 2\r\na: 1\r\n---\r\n', ['a', 'b']), '---\r\na: 1\r\nb: 2\r\n---\r\n')
+  // unparsed front matter is left alone
+  const odd = '---\na: [1,\n---\n'
+  assert.equal(orderFm(odd, ['a']), odd)
+})

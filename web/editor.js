@@ -4,7 +4,7 @@
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
 import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
-  fmParse, fmSet, convertProp, fmAdd, fmRemove, fmRename, fmWithInner, fmKeyOk, wikiTarget, blockIdOf, withBlockId, ID_TYPES, ID_AFTER, ownLineId, headingRef, embedInfo, HEADINGS, optionColor, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
+  fmParse, fmSet, convertProp, fmAdd, fmRemove, fmRename, orderFm, fmWithInner, fmKeyOk, wikiTarget, blockIdOf, withBlockId, ID_TYPES, ID_AFTER, ownLineId, headingRef, embedInfo, HEADINGS, optionColor, wikilinkMd, mathAt, mathSplit, fmtSpec, normFmt } from './md.js'
 import { loadKatex, katexReady, mathHtml } from './math.js'
 import { propPairs, printUrl } from './print.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
@@ -138,6 +138,9 @@ const PICON = {
   url: pi('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
   edit: pi('<path d="M10.5 2.75l2.75 2.75L6 12.75H3.25V10z"/>'),
   plus: pi('<path d="M8 3.5v9M3.5 8h9"/>'),
+  up: pi('<path d="M8 13V3.5M4 7.25l4-4 4 4"/>'),
+  down: pi('<path d="M8 3v9.5M4 8.75l4 4 4-4"/>'),
+  grip: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor"><circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/></svg>',
   x: pi('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
 }
 const TYPE_ICON = { text: 'text', empty: 'text', number: 'num', link: 'link', bool: 'check', date: 'date', datetime: 'date', list: 'list', select: 'select', multi: 'multi', url: 'url' }
@@ -173,6 +176,7 @@ const CHECK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" strok
 const tmSvg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
 const TM_IC = {
   more: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
+  plus: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>',
   rowAbove: tmSvg('<rect x="2.5" y="8.5" width="11" height="5" rx="1"/><path d="M8 2.25v4.5M5.75 4.5h4.5"/>'),
   rowBelow: tmSvg('<rect x="2.5" y="2.5" width="11" height="5" rx="1"/><path d="M8 9.25v4.5M5.75 11.5h4.5"/>'),
   delRow: tmSvg('<rect x="2.5" y="5.5" width="11" height="5" rx="1"/><path d="M6.75 6.75l2.5 2.5M9.25 6.75l-2.5 2.5"/>'),
@@ -474,7 +478,7 @@ export class Editor {
     this.doc = { frontmatter: null }
     this.propsOpen = true
     this.propFields = new Map() // from the shell: key -> {type: select|multiselect, options} of the database this page is a row of
-    this.propDb = null // that database: {name, setType(key, type), rename(key, to), remove(key) -> deleted?} (null ones when it can't be changed here)
+    this.propDb = null // that database: {name, setType(key, type), rename(key, to), remove(key) -> deleted?, reorder(keys)} (null ones when it can't be changed here)
     this.typeHint = new Map()
     this.keptOpts = new Map()
     try { this.propsOpen = localStorage.getItem('burrow.props') !== 'closed' } catch {}
@@ -1633,6 +1637,7 @@ export class Editor {
       ic.setAttribute('aria-label', 'Type of ' + p.key + ': ' + (TYPE_NAME[shown] || 'Text'))
       ic.onclick = () => this.typeMenu(ic, p, all, sel, shown)
     }
+    if (!ro) r.append(this.propGrip(r, p, all))
     k.append(ic)
     if (ro) k.append(h('span', 'bw-prop-name', p.key))
     else {
@@ -1680,6 +1685,72 @@ export class Editor {
     return r
   }
 
+  /** the shown properties' keys, in order */
+  propOrder(all) { return all.filter(x => !this.isOptsList(x, all)).map(x => x.key) }
+  /** properties in a new order (`keys`); for a page in a database, every row follows */
+  reorderProps(keys, focus) {
+    const fm = orderFm(this.doc.frontmatter, keys)
+    if (fm === this.doc.frontmatter) return
+    this.propStep(fm, focus)
+    this.propDb?.reorder?.(keys)
+  }
+  moveProp(p, all, by, part = 'type') {
+    const keys = this.propOrder(all), i = keys.indexOf(p.key), j = i + by
+    if (i < 0 || j < 0 || j >= keys.length) return
+    keys.splice(j, 0, keys.splice(i, 1)[0])
+    this.reorderProps(keys, [p.key, part])
+  }
+  moveItems(p, all) {
+    const keys = this.propOrder(all), i = keys.indexOf(p.key), out = []
+    if (i > 0) out.push({ label: 'Move up', icon: PICON.up, action: true, on: () => this.moveProp(p, all, -1) })
+    if (i >= 0 && i < keys.length - 1) out.push({ label: 'Move down', icon: PICON.down, action: true, on: () => this.moveProp(p, all, 1) })
+    if (out[0]) out[0].sep = true
+    return out
+  }
+  /** the handle a property is dragged by (arrow keys move it too) */
+  propGrip(r, p, all) {
+    const g = h('button', 'bw-prop-grip')
+    g.type = 'button'
+    g.innerHTML = PICON.grip
+    g.dataset.part = 'grip'
+    g.title = 'Drag to move'
+    g.setAttribute('aria-label', `Move ${p.key} (arrow keys)`)
+    g.onkeydown = e => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+      e.preventDefault()
+      this.moveProp(p, all, e.key === 'ArrowUp' ? -1 : 1, 'grip')
+    }
+    g.onpointerdown = e => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      const body = r.parentElement, rows = () => [...body.querySelectorAll(':scope > .bw-prop[data-key]')]
+      const before = rows().map(x => x.dataset.key).join('\n')
+      // on the document: moving the row in the page would drop a pointer capture on the handle
+      r.classList.add('bw-prop-drag')
+      const move = ev => {
+        if (ev.pointerId !== e.pointerId) return
+        const others = rows().filter(x => x !== r)
+        const next = others.find(x => { const b = x.getBoundingClientRect(); return ev.clientY < b.top + b.height / 2 })
+        if (next) { if (r.nextElementSibling !== next) body.insertBefore(r, next) }
+        else if (others.length && others.at(-1).nextElementSibling !== r) others.at(-1).after(r)
+      }
+      const end = () => {
+        document.removeEventListener('pointermove', move)
+        document.removeEventListener('pointerup', end)
+        document.removeEventListener('pointercancel', end)
+        r.classList.remove('bw-prop-drag')
+        const keys = rows().map(x => x.dataset.key)
+        if (keys.join('\n') === before) return
+        // hidden `x.options` lists stay where they are; the shown properties take the new order
+        this.reorderProps(keys.concat(this.propOrder(all).filter(k => !keys.includes(k))), null)
+      }
+      document.addEventListener('pointermove', move)
+      document.addEventListener('pointerup', end)
+      document.addEventListener('pointercancel', end)
+    }
+    return g
+  }
+
   /** the type menu of a property: converting its value, and for a page in a database, the column's type */
   typeMenu(btn, p, all, sel, shown) {
     const now = { empty: 'text', url: 'text', link: 'text', datetime: 'date' }[shown] || shown
@@ -1688,7 +1759,10 @@ export class Editor {
     openMenu(btn, {
       label: 'Type',
       note: db?.setType ? `Changes it in every row of ${db.name}.` : col ? `${db.name}’s column decides this; it can’t be changed here.` : null,
-      items: types.map(([t, label]) => ({ label, icon: PICON[TYPE_ICON[t]], checked: t === now, on: () => this.changeType(p, t, all, sel) })),
+      items: [
+        ...types.map(([t, label]) => ({ label, icon: PICON[TYPE_ICON[t]], checked: t === now, on: () => this.changeType(p, t, all, sel) })),
+        ...this.moveItems(p, all),
+      ],
     })
   }
   changeType(p, to, all, sel) {
@@ -2408,6 +2482,54 @@ export class Editor {
       mb.setAttribute('aria-expanded', String(this.tmenu?.id === b.id || this.fmenu?.id === b.id))
       mb.innerHTML = TM_IC.more
       box.append(mb)
+      // + to add rows and columns: strips below and right of the table add one at the end; on hover, a
+      // small + on the nearest row or column boundary inserts one there
+      const plus = (cls, act, label) => {
+        const x = h('button', 'bw-tadd ' + cls)
+        x.type = 'button'
+        x.tabIndex = -1
+        x.contentEditable = 'false'
+        x.dataset.act = act
+        x.title = label
+        x.setAttribute('aria-label', label)
+        x.innerHTML = TM_IC.plus
+        return x
+      }
+      const insR = plus('bw-tins bw-tins-row', 'ins-row', 'Insert a row here'), insC = plus('bw-tins bw-tins-col', 'ins-col', 'Insert a column here')
+      box.append(plus('bw-tadd-row', 'end-row', 'Add a row'), plus('bw-tadd-col', 'end-col', 'Add a column'), insR, insC)
+      box.addEventListener('mousemove', e => this.tableHover(box, t, insR, insC, e))
+      box.addEventListener('mouseleave', () => box.classList.remove('bw-tins-r', 'bw-tins-c'))
+    }
+  }
+  /** the + on the row and column boundaries nearest the pointer */
+  tableHover(box, t, insR, insC, e) {
+    if (e.target.closest?.('.bw-tins')) return
+    const td = e.target.closest?.('.bw-cell')
+    if (!td || !t.contains(td)) return box.classList.remove('bw-tins-r', 'bw-tins-c')
+    const br = box.getBoundingClientRect(), cr = td.getBoundingClientRect(), r = +td.dataset.r, c = +td.dataset.c
+    const nr = t.rows.length, head = t.rows[0].cells, nc = head.length
+    // a new row goes at index ri (never above the header row), a new column at ci
+    const ri = Math.max(1, e.clientY > cr.top + cr.height / 2 ? r + 1 : r)
+    const ci = e.clientX > cr.left + cr.width / 2 ? c + 1 : c
+    box.style.setProperty('--tw', t.getBoundingClientRect().width + 'px')
+    box.style.setProperty('--th', t.getBoundingClientRect().height + 'px')
+    // the end of the table has its own strips
+    box.classList.toggle('bw-tins-r', ri < nr)
+    box.classList.toggle('bw-tins-c', ci < nc)
+    insR.dataset.at = ri
+    insR.dataset.c = c
+    insR.style.top = (t.rows[ri - 1].getBoundingClientRect().bottom - br.top) + 'px'
+    insC.dataset.at = ci
+    insC.dataset.r = r
+    insC.style.left = ((ci < nc ? head[ci].getBoundingClientRect().left : head[nc - 1].getBoundingClientRect().right) - br.left) + 'px'
+  }
+  tableAdd(b, btn) {
+    const nr = b.rows.length, nc = b.rows[0]?.length || 1, at = +btn.dataset.at
+    switch (btn.dataset.act) {
+      case 'end-row': return this.tableAct(b, 'rowBelow', { r: nr - 1, c: 0 })
+      case 'end-col': return this.tableAct(b, 'colRight', { r: 0, c: nc - 1 })
+      case 'ins-row': return this.tableAct(b, 'rowBelow', { r: Math.min(Math.max(at - 1, 0), nr - 1), c: Math.min(+btn.dataset.c || 0, nc - 1) })
+      case 'ins-col': return at < nc ? this.tableAct(b, 'colLeft', { r: +btn.dataset.r || 0, c: at }) : this.tableAct(b, 'colRight', { r: +btn.dataset.r || 0, c: nc - 1 })
     }
   }
 
@@ -3909,7 +4031,7 @@ export class Editor {
     if (mx && this.root.contains(mx)) { e.preventDefault(); return this.openMath(mx, 'end') }
     // keep focus in the table cell when using the table menu
     if (!this.ro && e.button === 2 && e.target.closest?.('.bw-cell') && this.root.contains(e.target) && !e.shiftKey) e.preventDefault()
-    if (e.target.closest?.('.bw-tmenu-btn, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
+    if (e.target.closest?.('.bw-tmenu-btn, .bw-tadd, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
     // buttons in an embedded base (view tabs, toolbar, headers): no caret in the page around them, which on
     // phones would bring up the keyboard (the base redraws, the tapped button goes and the caret stays)
     if (baseChrome(e.target) && e.target.closest('button, [role="button"], [role="tab"]')) e.preventDefault()
@@ -3955,6 +4077,7 @@ export class Editor {
       if (ic && !this.ro) return this.kmenu ? this.kmenu() : this.openKinds(c.b, ic)
     }
     if (c?.b.type === 'table' && tgt.closest('.bw-tmenu-btn') && !this.ro) return this.openTableMenu(c.b, { kb: e.detail === 0 })
+    if (c?.b.type === 'table' && tgt.closest('.bw-tadd') && !this.ro) return this.tableAdd(c.b, tgt.closest('.bw-tadd'))
     // Clicking a diagram edits its source. A dashboard has nothing to edit: its tables are just read and selected.
     if (((c?.b.type === 'code' && c.b.lang === 'mermaid') || c?.b.type === 'math') && tgt.closest('.bw-diagram') && !this.ro) return this.focus(c.b.id, 'end')
     if (tgt === this.root && !this.ro) {

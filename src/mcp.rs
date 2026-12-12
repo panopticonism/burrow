@@ -4,8 +4,8 @@
 //!
 //! A connection is an access token an account creates in Settings → Claude (`.burrow/mcp.json` keeps
 //! only its SHA-256). It acts as that account, with two limits: password-locked folders stay locked,
-//! and it can only read, search, create pages, append to them and replace exact text in them (never
-//! delete, move, share or rewrite a page wholesale). A read-only connection gets the read tools only.
+//! and it can read, search, create, append, replace exact text, move, comment and restore versions
+//! (never delete, share or rewrite a page wholesale). A read-only connection gets the read tools only.
 //! Every write goes through `write_versioned`, so history keeps the text from before it, labelled
 //! "… · via <connection name>".
 //!
@@ -239,7 +239,7 @@ pub fn manifest(url: &str) -> Value {
         "display_name": "Burrow",
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Read, search and write your Burrow notes.",
-        "long_description": "Connects Claude to your Burrow server. Claude can search and read your notes, create pages, append to them and replace text in them. It can't delete, move or share anything, and password-locked folders stay closed. Every change is kept in the page's history.",
+        "long_description": "Connects Claude to your Burrow server. Claude can search and read your notes, create pages, append to them, replace text in them, move them, comment on them and restore earlier versions. It can't delete or share anything, and password-locked folders stay closed. Every change is kept in the page's history.",
         "author": { "name": "Burrow" },
         "icon": "icon.png",
         "server": {
@@ -403,7 +403,7 @@ const TOOLS: &[Tool] = &[
         description: "Rename a property of a database in every row and template and in its table (columns, sorting, grouping, filters, formulas), in one step. Always use this to rename a database's property; editing the pages one by one leaves the table on the old name.",
         schema: || {
             json!({ "type": "object", "properties": {
-                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\", or a .base file's path." },
                 "from": { "type": "string", "description": "The property's current name, exactly." },
                 "to": { "type": "string", "description": "Its new name." }
             }, "required": ["database", "from", "to"], "additionalProperties": false })
@@ -416,7 +416,7 @@ const TOOLS: &[Tool] = &[
         description: "Set the type of a database's property (its table column) and convert the value in every row and template: \"a, b\" becomes two options for multiselect, \"yes\" becomes checked for checkbox, and so on. Values that don't convert are kept as they are.",
         schema: || {
             json!({ "type": "object", "properties": {
-                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\", or a .base file's path." },
                 "property": { "type": "string", "description": "The property's name." },
                 "type": { "type": "string", "enum": ["text", "number", "select", "multiselect", "checkbox", "date"] }
             }, "required": ["database", "property", "type"], "additionalProperties": false })
@@ -429,16 +429,162 @@ const TOOLS: &[Tool] = &[
         description: "Delete a property from a database: from every row and template, and from its table. Only when the user asks for it; each page keeps the old value in its history.",
         schema: || {
             json!({ "type": "object", "properties": {
-                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\", or a .base file's path." },
                 "property": { "type": "string", "description": "The property's name." }
             }, "required": ["database", "property"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "reorder_properties",
+        short: "Reorder a database's properties",
+        write: true,
+        description: "Put a database's properties in a new order in every row and template (the order they show in at the top of each page). Properties left out keep their places.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "order": { "type": "array", "items": { "type": "string" }, "minItems": 2, "description": "Property names in the order they should go, e.g. [\"author\", \"status\", \"rating\"]." }
+            }, "required": ["database", "order"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "query_database",
+        short: "Read a database's table",
+        write: false,
+        description: "The rows of a database view, as its table shows them (its filters and sort), each with its properties. Use it to answer questions about a database (\"which books are still to read?\") instead of reading every page.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\", or a .base file's path." },
+                "view": { "type": "string", "description": "A view's name (the first view when left out)." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Rows to return (default 100)." }
+            }, "required": ["database"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "backlinks",
+        short: "Find links to a page",
+        write: false,
+        description: "The pages that link to or embed a page or file ([[Page]], [[Page#Heading]], ![[photo.png]] or a Markdown link).",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's or file's path." }
+            }, "required": ["path"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "read_file",
+        short: "Read an attachment",
+        write: false,
+        description: "Read an attachment: an image is shown, a text file (CSV, TXT, JSON) returned as text. Other files (PDFs, audio, video) are described but can't be read from here. list_notes lists attachments with their kind.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The file's path, e.g. \"Attachments/plan.png\"." }
+            }, "required": ["path"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "read_comments",
+        short: "Read a page's comments",
+        write: false,
+        description: "The comment threads on a page: the text each is about, its messages with who wrote them and when, and whether it's resolved.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." }
+            }, "required": ["path"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "add_comment",
+        short: "Comment on a page",
+        write: true,
+        description: "Start a comment thread on a piece of a page's text. The page doesn't change; comments sit beside it.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." },
+                "quote": { "type": "string", "description": "The exact text of the page the comment is about (a few words to a sentence)." },
+                "text": { "type": "string", "description": "The comment. @username mentions notify people." }
+            }, "required": ["path", "quote", "text"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "reply_to_comment",
+        short: "Reply to a comment",
+        write: true,
+        description: "Reply in a comment thread (from read_comments). A reply opens a resolved thread again.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." },
+                "thread": { "type": "string", "description": "The thread's id." },
+                "text": { "type": "string", "description": "The reply." }
+            }, "required": ["path", "thread", "text"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "resolve_comment",
+        short: "Resolve a comment",
+        write: true,
+        description: "Mark a comment thread resolved, or open it again.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." },
+                "thread": { "type": "string", "description": "The thread's id." },
+                "reopen": { "type": "boolean", "description": "Open it again instead." }
+            }, "required": ["path", "thread"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "list_versions",
+        short: "List a page's versions",
+        write: false,
+        description: "A page's earlier versions, newest first, with when and by whom. Read one with read_version.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path (or a .base file's)." }
+            }, "required": ["path"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "read_version",
+        short: "Read an earlier version",
+        write: false,
+        description: "The text of one of a page's earlier versions (an id from list_versions).",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." },
+                "version": { "type": "string", "description": "The version's id." }
+            }, "required": ["path", "version"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "restore_version",
+        short: "Restore an earlier version",
+        write: true,
+        description: "Put an earlier version of a page back. The current text is kept as a version first, so this can be undone the same way.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." },
+                "version": { "type": "string", "description": "The version's id." }
+            }, "required": ["path", "version"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "move_page",
+        short: "Move or rename a page",
+        write: true,
+        description: "Move or rename a page, a folder, a database or an attachment. Links to it everywhere follow, and its history and comments go with it. A page with pages inside (Ideas/Ideas.md) or a database moves and renames with its folder. Missing folders on the way are created.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "from": { "type": "string", "description": "What to move, e.g. \"Inbox/Idea.md\" or \"Books\"." },
+                "to": { "type": "string", "description": "Its new path, e.g. \"Projects/Idea.md\" or \"Reading/Books\"." }
+            }, "required": ["from", "to"], "additionalProperties": false })
         },
     },
 ];
 
 const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
 
-Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so rename, retype or delete one with rename_property, change_property_type or delete_property, never by editing the pages. Don't link pages to a base with a property, and don't make template pages anywhere else.";
+Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so rename, retype, delete or reorder them with rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
+
+Also: backlinks finds what links to a page; read_file reads an attachment (images and text files); read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. Nothing can be deleted from here: ask the user to delete pages in Burrow.";
 
 fn tool_list(write: bool) -> Vec<Value> {
     TOOLS
@@ -467,14 +613,16 @@ fn tool_list(write: bool) -> Vec<Value> {
 struct Out {
     text: String,
     error: bool,
+    /// An image to show with the text: (mime type, standard base64).
+    image: Option<(String, String)>,
 }
 
 fn ok(text: impl Into<String>) -> Out {
-    Out { text: text.into(), error: false }
+    Out { text: text.into(), error: false, image: None }
 }
 
 fn fail(text: impl Into<String>) -> Out {
-    Out { text: text.into(), error: true }
+    Out { text: text.into(), error: true, image: None }
 }
 
 /// An `ApiError` as something the model can act on.
@@ -559,6 +707,52 @@ fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<O
                 _ => PropOp::Delete(need("property")?.trim().to_string()),
             };
             db_property(st, &scope, &w, db, &op).unwrap_or_else(|e| explain(e, db))
+        }
+        "reorder_properties" => {
+            let db = need("database")?;
+            let order: Vec<String> = a.get("order").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+            if order.len() < 2 {
+                return Ok(fail("Give at least two property names, in the order they should go."));
+            }
+            reorder_properties(st, &scope, &w, db, &order).unwrap_or_else(|e| explain(e, db))
+        }
+        "query_database" => {
+            let db = need("database")?;
+            let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 500) as usize;
+            query_database(st, &scope, db, arg(a, "view"), limit).unwrap_or_else(|e| explain(e, db))
+        }
+        "backlinks" => {
+            // a page, or a file as it's named (Attachments/plan.png, Books/Books.base)
+            let raw = need("path")?.trim().trim_matches('/').to_string();
+            let is_file = scope.to_real(&raw).ok().and_then(|r| resolve(&st.root, &r).ok()).is_some_and(|a| a.is_file());
+            let p = if is_file { raw } else { page_path(&raw) };
+            backlinks(st, &scope, &p).unwrap_or_else(|e| explain(e, &p))
+        }
+        "read_file" => {
+            let p = need("path")?.trim().trim_start_matches('/').to_string();
+            read_file(st, &scope, &p).unwrap_or_else(|e| explain(e, &p))
+        }
+        "read_comments" | "add_comment" | "reply_to_comment" | "resolve_comment" => {
+            let p = page_path(need("path")?);
+            let change = match tool.name {
+                "read_comments" => None,
+                "add_comment" => Some(crate::comments::Change { op: "new".into(), quote: need("quote")?.to_string(), text: need("text")?.to_string(), ..Default::default() }),
+                "reply_to_comment" => Some(crate::comments::Change { op: "reply".into(), thread: need("thread")?.to_string(), text: need("text")?.to_string(), ..Default::default() }),
+                _ => {
+                    let reopen = a.get("reopen").and_then(Value::as_bool).unwrap_or(false);
+                    Some(crate::comments::Change { op: if reopen { "reopen" } else { "resolve" }.into(), thread: need("thread")?.to_string(), ..Default::default() })
+                }
+            };
+            comments(st, &scope, &w, &c.to, &p, change).unwrap_or_else(|e| explain(e, &p))
+        }
+        "list_versions" | "read_version" | "restore_version" => {
+            let p = page_path(need("path")?);
+            let id = if tool.name == "list_versions" { None } else { Some(need("version")?) };
+            versions(st, &scope, &w, &c.to, &p, tool.name, id).unwrap_or_else(|e| explain(e, &p))
+        }
+        "move_page" => {
+            let (from, to) = (need("from")?, need("to")?);
+            move_page(st, &scope, from, to).unwrap_or_else(|e| explain(e, from))
         }
         "create_database" => {
             let f = need("folder")?.trim().trim_matches('/').to_string();
@@ -669,6 +863,11 @@ fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
                 walk(&kids, lines, kids.iter().any(is_base), is_base);
             } else if p.ends_with(".md") || is_base(n) {
                 lines.push(p.to_string());
+            } else {
+                // an attachment: read_file reads images and text files
+                let mime = crate::files::mime_for(p);
+                let kind = mime.split('/').next().filter(|k| ["image", "audio", "video", "text"].contains(k)).unwrap_or(if mime == "application/pdf" { "pdf" } else { "file" });
+                lines.push(format!("{p} ({kind})"));
             }
         }
     }
@@ -1093,6 +1292,340 @@ fn db_property(st: &AppState, scope: &Scope, w: &Writer, db: &str, op: &PropOp) 
     Ok(ok(msg))
 }
 
+/// Put a database's properties in a new order in every row and template.
+fn reorder_properties(st: &AppState, scope: &Scope, w: &Writer, db: &str, order: &[String]) -> ApiResult<Out> {
+    use crate::dbprops as P;
+    let (dir, _, _) = match database_of(st, scope, db) {
+        Ok(x) => x,
+        Err(out) => return Ok(out),
+    };
+    let pages = db_pages(st, scope, &dir);
+    let texts: Vec<String> = pages.iter().filter_map(|p| read_text(st, scope, p)).collect();
+    let unknown: Vec<&String> = order.iter().filter(|k| !texts.iter().any(|t| P::with_fm(t, |f| P::remove_fm(f, k)).is_some())).collect();
+    if !unknown.is_empty() {
+        let names: Vec<String> = unknown.iter().map(|k| format!("{k:?}")).collect();
+        return Ok(fail(format!("No page in {dir} has {}. Read a row to see the exact names (they're case-sensitive).", names.join(", "))));
+    }
+    let (changed, failed) = change_pages(st, scope, w, &pages, &|t| P::with_fm(t, |f| P::order_fm(f, order)));
+    let mut msg = if changed == 0 {
+        format!("The properties of {} are already in that order.", basename(&dir))
+    } else {
+        format!("Put the properties of {} in that order in {}. The table's columns have their own order, in each view.", basename(&dir), rows_word(changed))
+    };
+    if failed > 0 {
+        msg.push_str(&format!(" {} couldn't be changed (locked or read only).", rows_word(failed)));
+    }
+    Ok(ok(msg))
+}
+
+/// Who made a change or wrote a comment, for Claude: labels are written for the person reading
+/// them ("You", "You · via <connection>").
+fn who(label: &str) -> String {
+    let (person, via) = match label.split_once(" · via ") {
+        Some((p, v)) => (p, Some(v)),
+        None => (label, None),
+    };
+    let person = if person == "You" { "the user" } else { person };
+    match via {
+        Some(v) => format!("Claude for {person} ({v} connection)"),
+        None => person.to_string(),
+    }
+}
+
+/// A time (unix ms) in the account's time zone, as "2026-12-12 14:05".
+fn when(st: &AppState, acct: &str, ms: u64) -> String {
+    jiff::Timestamp::from_millisecond(ms as i64).map(|t| t.to_zoned(crate::notify::zone_of(st, acct)).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
+}
+
+/// Whether the connection can see the note at real path `p` (inside its account, not locked).
+fn visible(scope: &Scope, p: &str) -> Option<String> {
+    let c = scope.to_client(p)?;
+    scope.to_real(&c).ok().map(|_| c)
+}
+
+fn query_database(st: &AppState, scope: &Scope, db: &str, view: Option<&str>, limit: usize) -> ApiResult<Out> {
+    // a database, or any base file (Projects/Meetings.base: a table of notes from anywhere)
+    let plain = db.trim().trim_matches('/');
+    let named = if plain.to_ascii_lowercase().ends_with(".base") { plain.to_string() } else { format!("{plain}.base") };
+    let (dir, bp, text) = match database_of(st, scope, db) {
+        Ok(x) => x,
+        Err(out) => match read_text(st, scope, &named) {
+            Some(t) => (named.trim_end_matches(".base").to_string(), named.clone(), t),
+            None => return Ok(out),
+        },
+    };
+    let base_real = scope.to_real(&bp)?;
+    let q = match crate::bases::query(st, &text, &base_real, None, view)? {
+        Ok(q) => q,
+        Err(d) => return Ok(fail(format!("Burrow can't compute this view here ({d}). List {dir} with list_notes and read the pages instead."))),
+    };
+    let rows: Vec<(String, Vec<(String, String)>)> = q.rows.into_iter().filter_map(|(p, props)| visible(scope, &p).map(|c| (c, props))).collect();
+    let mut s = format!("{} — view {:?} ({} of {}): {}.", basename(&dir), q.view, q.views.iter().position(|v| *v == q.view).unwrap_or(0) + 1, q.views.len(), rows_word(rows.len()).replace("page", "row"));
+    if q.views.len() > 1 {
+        s.push_str(&format!(" Views: {}.", q.views.join(", ")));
+    }
+    if !q.columns.is_empty() {
+        s.push_str(&format!(" Columns: {}.", q.columns.join(", ")));
+    }
+    s.push('\n');
+    for (p, props) in rows.iter().take(limit) {
+        let ps: Vec<String> = props.iter().map(|(k, v)| format!("{k}: {}", clip(v, 200))).collect();
+        s.push_str(&format!("\n- {p}{}{}", if ps.is_empty() { "" } else { " — " }, ps.join("; ")));
+    }
+    if rows.len() > limit {
+        s.push_str(&format!("\n\n… and {} more (raise limit).", rows.len() - limit));
+    }
+    Ok(ok(s))
+}
+
+fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
+    let real = scope.to_real(p)?;
+    if !resolve(&st.root, &real)?.is_file() {
+        return Err(ApiError::not_found("not found"));
+    }
+    let files = crate::links::note_files(&st.root, scope, &real)?;
+    let mut list = Vec::new();
+    crate::notes::md_files(&st.root, "", &mut list);
+    let mut hits = Vec::new();
+    for (np, abs) in list {
+        if np == real {
+            continue;
+        }
+        let Some(c) = visible(scope, &np) else { continue };
+        let Ok(text) = fs::read_to_string(abs) else { continue };
+        if !text.contains("[[") && !text.contains("](") {
+            continue;
+        }
+        let n = crate::links::refs(&text, &np, &files).iter().filter(|r| matches!(&r.target, crate::links::Target::Note(t) | crate::links::Target::File(t) if *t == real)).count();
+        if n > 0 {
+            hits.push(c);
+        }
+    }
+    if hits.is_empty() {
+        return Ok(ok(format!("No page links to {p}.")));
+    }
+    hits.sort();
+    Ok(ok(format!("{} link to {p}:\n\n{}", rows_word(hits.len()), hits.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n"))))
+}
+
+fn read_file(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
+    let real = scope.to_real(p)?;
+    let abs = resolve(&st.root, &real)?;
+    let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
+    if meta.is_dir() {
+        return Ok(fail(format!("{p} is a folder. Use list_notes to see what's in it.")));
+    }
+    let size = meta.len();
+    let kb = |n: u64| if n >= 1 << 20 { format!("{:.1} MB", n as f64 / 1048576.0) } else { format!("{} KB", n.div_ceil(1024)) };
+    let mime = crate::files::mime_for(&real);
+    if crate::notes::is_md(&real) || crate::files::is_text_file(&real) || mime.starts_with("text/") || mime == "image/svg+xml" {
+        if size > MAX_NOTE as u64 {
+            return Ok(fail(format!("{p} is too big to read here ({}).", kb(size))));
+        }
+        return Ok(ok(String::from_utf8_lossy(&fs::read(&abs)?).into_owned()));
+    }
+    if matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+        if size > 5 << 20 {
+            return Ok(fail(format!("{p} is an image of {}, too big to show here (5 MB at most).", kb(size))));
+        }
+        let mut o = ok(format!("{p} (an image, {})", kb(size)));
+        o.image = Some((mime.to_string(), b64_std(&fs::read(&abs)?)));
+        return Ok(o);
+    }
+    let kind = match mime.split('/').next() {
+        Some("audio") => "an audio file".to_string(),
+        Some("video") => "a video".to_string(),
+        _ if mime == "application/pdf" => "a PDF".to_string(),
+        _ => format!("a file ({mime})"),
+    };
+    Ok(ok(format!("{p} is {kind} of {}. Its contents can't be read from here; the user can open it in Burrow.", kb(size))))
+}
+
+/// Read a page's comments, or make a change to them (then show them).
+fn comments(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, change: Option<crate::comments::Change>) -> ApiResult<Out> {
+    let real = note_real(scope, p)?;
+    let text = String::from_utf8_lossy(&read_note(st, &real)?).into_owned();
+    let owner = scope.is_owner();
+    let viewer = Writer::from_scope(scope);
+    let mut done = String::new();
+    if let Some(mut ch) = change {
+        if ch.op == "new" {
+            let q = ch.quote.trim_matches('\n');
+            let Some(i) = text.find(q).filter(|_| !q.trim().is_empty()) else {
+                return Ok(fail(format!("{p} doesn't contain that exact text. Read it and quote a piece of it as it's written.")));
+            };
+            let pre: Vec<char> = text[..i].chars().collect();
+            ch.prefix = pre[pre.len().saturating_sub(64)..].iter().collect();
+            ch.suffix = text[i + q.len()..].chars().take(64).collect();
+            ch.quote = q.to_string();
+        }
+        ch.path = p.to_string();
+        match crate::comments::apply(st, &real, w, owner, &ch) {
+            Ok(v) => {
+                done = match ch.op.as_str() {
+                    "new" => format!("Added a comment (thread {}). ", v["thread"].as_str().unwrap_or("")),
+                    "reply" => "Replied. ".into(),
+                    "resolve" => "Resolved. ".into(),
+                    _ => "Opened it again. ".into(),
+                };
+            }
+            Err(e) => return Ok(fail(format!("Couldn't change the comments on {p}: {}.", e.msg))),
+        }
+    }
+    let v = crate::comments::threads(st, &real, &viewer, owner);
+    let ts = v["threads"].as_array().cloned().unwrap_or_default();
+    if ts.is_empty() {
+        return Ok(ok(format!("{done}{p} has no comments.")));
+    }
+    let mut s = format!("{done}{} on {p}:\n", if ts.len() == 1 { "1 thread".to_string() } else { format!("{} threads", ts.len()) });
+    for t in &ts {
+        let state = t["resolved"].as_object().map(|r| format!(" — resolved by {}", who(r.get("who").and_then(Value::as_str).unwrap_or("someone")))).unwrap_or_default();
+        let found = if text.contains(t["quote"].as_str().unwrap_or("\u{0}")) { "" } else { " (that text is no longer in the page)" };
+        s.push_str(&format!("\nThread {} on \"{}\"{found}{state}\n", t["id"].as_str().unwrap_or(""), clip(t["quote"].as_str().unwrap_or(""), 120)));
+        for m in t["messages"].as_array().into_iter().flatten() {
+            s.push_str(&format!("  - {} ({}): {}\n", who(m["who"].as_str().unwrap_or("")), when(st, acct, m["at"].as_u64().unwrap_or(0)), m["text"].as_str().unwrap_or("")));
+        }
+    }
+    Ok(ok(s))
+}
+
+/// List a page's versions, read one, or restore one.
+fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, op: &str, id: Option<&str>) -> ApiResult<Out> {
+    let p = if p.to_ascii_lowercase().ends_with(".base.md") { p.trim_end_matches(".md").to_string() } else { p.to_string() };
+    let real = crate::history::target(scope, &p)?;
+    let viewer = Writer::from_scope(scope);
+    let Some(id) = id else {
+        let vs = crate::history::versions(st, &real, &viewer)?;
+        if vs.is_empty() {
+            return Ok(ok(format!("{p} has no earlier versions yet.")));
+        }
+        let mut s = format!("Earlier versions of {p}, newest first:\n");
+        for (id, by, size) in vs.iter().take(50) {
+            s.push_str(&format!("\n- {id}: {} by {} ({size} bytes)", when(st, acct, *id), who(by)));
+        }
+        if vs.len() > 50 {
+            s.push_str(&format!("\n… and {} older.", vs.len() - 50));
+        }
+        return Ok(ok(s));
+    };
+    let missing = || Ok(fail(format!("{p} has no version {id}. Use list_versions to see its versions.")));
+    let Ok(n) = crate::history::parse_id(id.trim()) else { return missing() };
+    let Ok(b) = crate::history::version_text(st, &real, n) else { return missing() };
+    if op == "read_version" {
+        return Ok(ok(format!("{p} as it was on {}:\n\n{}", when(st, acct, n), String::from_utf8_lossy(&b))));
+    }
+    if !scope.can_edit_at(&real) {
+        return Err(ApiError::forbidden("read only"));
+    }
+    let cur = read_note(st, &real)?;
+    crate::history::restore_real(st, &real, n, &version(&cur), w, crate::history::now_ms())?;
+    Ok(ok(format!("Restored {p} to how it was on {}. The text it replaced is kept as a version too.", when(st, acct, n))))
+}
+
+/// Create the missing folders of real folder `d` (each inside what the account can manage).
+fn make_dirs(st: &AppState, scope: &Scope, d: &str) -> ApiResult<Result<(), Out>> {
+    let mut dirs = Vec::new();
+    let mut d = d.to_string();
+    while !d.is_empty() && scope.can_manage_at(&d) && scope.root_of(&d).is_some_and(|r| r.real != d) {
+        dirs.push(d.clone());
+        d = parent(&d).to_string();
+    }
+    let _w = st.write_lock.lock().unwrap();
+    for d in dirs.iter().rev() {
+        crate::notes::clean(basename(d))?;
+        let abs = resolve(&st.root, d)?;
+        if abs.is_file() {
+            return Ok(Err(fail(format!("{} is a page, not a folder.", client_path(scope, d)))));
+        }
+        if !abs.exists() {
+            fs::create_dir(&abs)?;
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// Move or rename `from` to `to`, as the web app does: links follow (the server rewrites them), and
+/// a page with pages inside, or a database, goes with its folder.
+fn move_page(st: &AppState, scope: &Scope, from: &str, to: &str) -> ApiResult<Out> {
+    let clean = |p: &str| p.trim().trim_matches('/').to_string();
+    let (mut from, mut to) = (clean(from), clean(to));
+    if from.is_empty() || to.is_empty() || scope.client_clean(&from)?.is_empty() || scope.client_clean(&to)?.is_empty() {
+        return Ok(fail("Give both where it is and where it goes."));
+    }
+    let exists = |p: &str| scope.to_real(p).ok().and_then(|r| resolve(&st.root, &r).ok()).is_some_and(|a| a.exists());
+    if !exists(&from) && exists(&format!("{from}.md")) {
+        from.push_str(".md");
+    }
+    let rf = scope.to_real(&from)?;
+    let af = resolve(&st.root, &rf)?;
+    if !af.exists() {
+        return Err(ApiError::not_found("not found"));
+    }
+    let is_dir = af.is_dir();
+    let ext = |p: &str| p.rsplit_once('.').map(|(_, e)| format!(".{}", e.to_ascii_lowercase())).unwrap_or_default();
+    if !is_dir && !to.contains('.') || (!is_dir && ext(&to) != ext(&from) && matches!(ext(&from).as_str(), ".md" | ".base")) {
+        to = format!("{to}{}", &from[from.rfind('.').unwrap_or(from.len())..]);
+    }
+    // a page with pages inside (Ideas/Ideas.md) or a database's base: its folder moves, renamed
+    let lead_dir = {
+        let d = parent(&from);
+        (!is_dir && !d.is_empty() && basename(d) == stem(&from)).then(|| d.to_string())
+    };
+    let (src, dst, inner) = match &lead_dir {
+        Some(d) => {
+            let pt = parent(&to);
+            let home = if pt == d.as_str() { parent(d).to_string() } else { pt.to_string() };
+            let nd = join(&home, stem(&to));
+            (d.clone(), nd.clone(), Some((join(&nd, basename(&from)), join(&nd, &format!("{}{}", stem(&to), ext(&from))))))
+        }
+        None if is_dir => {
+            let lead = ["md", "base"].iter().map(|e| join(&from, &format!("{}.{e}", basename(&from)))).find(|p| exists(p));
+            let inner = lead.filter(|_| basename(&from) != basename(&to)).map(|l| (join(&to, basename(&l)), join(&to, &format!("{}{}", basename(&to), ext(&l)))));
+            (from.clone(), to.clone(), inner)
+        }
+        None => (from.clone(), to.clone(), None),
+    };
+    if src == dst && inner.is_none() {
+        return Ok(ok("It's already there."));
+    }
+    if scope.at_virtual_root(&src) || scope.at_virtual_root(&dst) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
+    let rs = scope.to_real(&src)?;
+    let rd = match scope.to_real(&dst) {
+        Ok(r) => r,
+        Err(e) => return Ok(explain(e, &dst)),
+    };
+    if !scope.can_manage_at(&rs) || !scope.can_manage_at(&rd) || !scope.same_root(&rs, &rd) {
+        return Err(ApiError::forbidden("not allowed"));
+    }
+    if src != dst && resolve(&st.root, &rd)?.exists() {
+        return Ok(fail(format!("{dst} already exists. Pick another name.")));
+    }
+    if let Err(out) = make_dirs(st, scope, parent(&rd))? {
+        return Ok(out);
+    }
+    let mut updated = if src != dst { crate::api::move_real(st, &rs, &rd)? } else { Vec::new() };
+    if let Some((a, b)) = &inner
+        && a != b
+    {
+        let (ra, rb) = (scope.to_real(a)?, scope.to_real(b)?);
+        updated.extend(crate::api::move_real(st, &ra, &rb)?);
+    }
+    updated.sort();
+    updated.dedup();
+    let where_now = inner.as_ref().map(|(_, b)| b.clone()).filter(|_| lead_dir.is_some()).unwrap_or_else(|| dst.clone());
+    let mut s = format!("Moved {from} to {where_now}.");
+    if !updated.is_empty() {
+        s.push_str(&format!(" Links in {} were updated.", rows_word(updated.len())));
+    }
+    Ok(ok(s))
+}
+
 /// The base text of a new database in client folder `folder` (`dbText` in app.js), with `cols`.
 pub fn db_text(folder: &str, cols: &[String]) -> String {
     let f = format!("file.inFolder({})", serde_json::to_string(folder).unwrap_or_default());
@@ -1420,7 +1953,13 @@ pub async fn post(State(st): St, headers: HeaderMap, body: Bytes) -> Response {
             let args = params.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
             let (st2, c2) = (st.clone(), conn.clone());
             match tokio::task::spawn_blocking(move || call(&st2, &c2, &name, &args)).await {
-                Ok(Ok(o)) => Ok(json!({ "content": [{ "type": "text", "text": o.text }], "isError": o.error })),
+                Ok(Ok(o)) => {
+                    let mut content = vec![json!({ "type": "text", "text": o.text })];
+                    if let Some((mime, data)) = o.image {
+                        content.push(json!({ "type": "image", "data": data, "mimeType": mime }));
+                    }
+                    Ok(json!({ "content": content, "isError": o.error }))
+                }
                 Ok(Err(m)) => Err((-32602, m)),
                 Err(_) => Err((-32603, "Internal error".into())),
             }
@@ -1603,9 +2142,17 @@ mod tests {
     }
 
     #[test]
+    fn labels_for_claude() {
+        assert_eq!(who("You"), "the user");
+        assert_eq!(who("You · via Test"), "Claude for the user (Test connection)");
+        assert_eq!(who("Sam · via Laptop"), "Claude for Sam (Laptop connection)");
+        assert_eq!(who("Shared link (Can edit)"), "Shared link (Can edit)");
+    }
+
+    #[test]
     fn read_only_tools() {
         let names = |w| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(false), ["search_notes", "list_notes", "read_note"]);
-        assert_eq!(names(true).len(), 10);
+        assert_eq!(names(false), ["search_notes", "list_notes", "read_note", "query_database", "backlinks", "read_file", "read_comments", "list_versions", "read_version"]);
+        assert_eq!(names(true).len(), 22);
     }
 }

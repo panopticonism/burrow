@@ -216,6 +216,8 @@
 .bv-menu { width: max-content; min-width: 200px; max-width: min(280px, calc(100vw - 16px)); padding: 4px; overflow-y: auto; }
 .bv-menu .bv-pop-label { padding: 8px 10px 4px; }
 /* menu rows match the app's .menu-item: 30px, 4px radius, 14px */
+.bv-mi-sep { position: relative; margin-top: 7px; }
+.bv-mi-sep::before { content: ''; position: absolute; left: 6px; right: 6px; top: -4px; border-top: 1px solid var(--border); pointer-events: none; }
 .bv-mi { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--fg); font-size: 14px; text-align: left; }
 .bv-mi:hover, .bv-mi:focus-visible { background: var(--hover); outline: none; }
 .bv-mi-ic { display: grid; flex: none; color: var(--muted); }

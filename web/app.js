@@ -1,5 +1,5 @@
 import { Editor } from './editor.js';
-import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, removeFm, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
+import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, removeFm, orderFm, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
 import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
@@ -3182,6 +3182,20 @@ async function renameColumn(bp, dir, from, to, skip) {
   } catch (e) { toastErr(e); }
   propsChanged();
 }
+// properties put in a new order in one row: every row and template takes it (a row without some of them
+// orders the ones it has). A few moves in a row make one change, a moment after the last.
+const reorderWait = new Map();
+function reorderColumns(bp, dir, keys, skip) {
+  clearTimeout(reorderWait.get(bp));
+  reorderWait.set(bp, setTimeout(async () => {
+    reorderWait.delete(bp);
+    try {
+      const r = await bulkFm((await dbRowPaths(bp, dir)).filter(p => p !== skip), fm => orderFm(fm, keys));
+      bulkToast(r, 'Reordered properties');
+    } catch (e) { toastErr(e); }
+    propsChanged();
+  }, 1200));
+}
 async function setColumnType(bp, dir, key, type, skip) {
   try {
     const { editBase } = await import('./bases.js');
@@ -3201,6 +3215,7 @@ async function refreshFields() {
     setType: editAt(d.bp) ? (k, t) => setColumnType(d.bp, d.dir, k, t, path) : null,
     rename: editAt(d.bp) ? (k, to) => renameColumn(d.bp, d.dir, k, to, path) : null,
     remove: editAt(d.bp) ? k => removeColumn(d.bp, d.dir, k, path) : null,
+    reorder: keys => reorderColumns(d.bp, d.dir, keys, path),
   };
   if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m, db);
 }
