@@ -208,6 +208,7 @@ Each runs on the device and talks to Burrow directly, so a server on your home n
 
 A connection acts as the account that made it, with limits:
 - **It can** search, list and read what the account can see, create pages (and the folders on the way), add to the end of a page or of one of its sections, and replace an exact piece of a page's text.
+- **It knows databases:** it can make a folder a database, add a row from one of the database's templates (filled in as **New ▾** does, `{{title}}`, `{{date}}` and `{{time}}` included), and add templates to its `Templates` folder.
 - **It can't** delete, move, rename or share anything, rewrite a whole page, or open a password-locked folder (even one you've unlocked in your browser).
 - **Every change is in the page's history**, marked "via" the connection's name, and the text from before a connection's first change is always kept.
 - **@mentions it writes notify people**, as yours do.

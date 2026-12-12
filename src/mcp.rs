@@ -327,7 +327,7 @@ const TOOLS: &[Tool] = &[
         name: "list_notes",
         short: "List pages and folders",
         write: false,
-        description: "List the pages and folders, as paths. Give a folder to list only what's inside it.",
+        description: "List the pages and folders, as paths. Databases are marked (database), with their base file and their templates folder (templates). Give a folder to list only what's inside it.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "folder": { "type": "string", "description": "A folder path, e.g. \"Projects\". Leave out for everything." }
@@ -338,10 +338,10 @@ const TOOLS: &[Tool] = &[
         name: "read_note",
         short: "Read a page",
         write: false,
-        description: "Read a page's full Markdown.",
+        description: "Read a page's full Markdown, or a database's .base file (its filters, columns and views).",
         schema: || {
             json!({ "type": "object", "properties": {
-                "path": { "type": "string", "description": "The page's path, e.g. \"Projects/Plan.md\"." }
+                "path": { "type": "string", "description": "The page's path, e.g. \"Projects/Plan.md\", or a base file's, e.g. \"Projects/Projects.base\"." }
             }, "required": ["path"], "additionalProperties": false })
         },
     },
@@ -349,12 +349,13 @@ const TOOLS: &[Tool] = &[
         name: "create_note",
         short: "Create a page",
         write: true,
-        description: "Create a new page. Missing folders on the way are created. Fails if the page exists (use append_to_note or edit_note to change it).",
+        description: "Create a new page. Missing folders on the way are created. Fails if the page exists (use append_to_note or edit_note to change it). To add a row to a database, create the page in the database's folder, from one of its templates when it has them: Burrow fills in the template and the properties the database needs, as its New button does.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "path": { "type": "string", "description": "Where, e.g. \"Projects/Launch plan.md\"." },
-                "content": { "type": "string", "description": "The page's Markdown. Start with the text, not a # title: the file name is the title." }
-            }, "required": ["path", "content"], "additionalProperties": false })
+                "content": { "type": "string", "description": "The page's Markdown. Start with the text, not a # title: the file name is the title. With a template, this is added after the template's text." },
+                "template": { "type": "string", "description": "A template's name from the Templates folder beside the new page, e.g. \"Project brief\" for Projects/Templates/Project brief.md." }
+            }, "required": ["path"], "additionalProperties": false })
         },
     },
     Tool {
@@ -383,9 +384,23 @@ const TOOLS: &[Tool] = &[
             }, "required": ["path", "old_text", "new_text"], "additionalProperties": false })
         },
     },
+    Tool {
+        name: "create_database",
+        short: "Create a database",
+        write: true,
+        description: "Make a folder a database: a table of the pages in it, one row each, with their properties as columns. Creates the folder if it's missing; the pages already in it become rows. Use this instead of linking pages to a base by hand.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "folder": { "type": "string", "description": "The folder, e.g. \"Reading/Books\"." },
+                "columns": { "type": "array", "items": { "type": "string" }, "maxItems": 30, "description": "Properties to show as columns after the name, e.g. [\"status\", \"author\"]." }
+            }, "required": ["folder"], "additionalProperties": false })
+        },
+    },
 ];
 
-const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.";
+const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
+
+Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them. To start a database, use create_database; to add a template, create a page in its Templates folder. Don't link pages to a base with a property, and don't make template pages anywhere else.";
 
 fn tool_list(write: bool) -> Vec<Value> {
     TOOLS
@@ -445,7 +460,8 @@ fn arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
 /// A page path as Claude may write it: leading slashes off, `.md` added.
 fn page_path(p: &str) -> String {
     let p = p.trim().trim_start_matches('/').trim_end_matches('/');
-    if p.to_ascii_lowercase().ends_with(".md") { p.to_string() } else { format!("{p}.md") }
+    let l = p.to_ascii_lowercase();
+    if l.ends_with(".md") || l.ends_with(".base") { p.to_string() } else { format!("{p}.md") }
 }
 
 /// Run tool `name`. `Err` is a protocol error (unknown tool, bad arguments).
@@ -469,7 +485,8 @@ fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<O
         "list_notes" => list_notes(st, &scope, arg(a, "folder").unwrap_or("")),
         "read_note" => {
             let p = page_path(need("path")?);
-            match note_real(&scope, &p).and_then(|real| read_note(st, &real)) {
+            let real = if p.to_ascii_lowercase().ends_with(".base") { scope.to_real(&p) } else { note_real(&scope, &p) };
+            match real.and_then(|real| read_note(st, &real)) {
                 Ok(b) if b.is_empty() => ok(format!("{p} is empty.")),
                 Ok(b) => ok(String::from_utf8_lossy(&b).into_owned()),
                 Err(e) => explain(e, &p),
@@ -477,7 +494,24 @@ fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<O
         }
         "create_note" => {
             let p = page_path(need("path")?);
-            create(st, &scope, &w, &p, need("content")?).unwrap_or_else(|e| explain(e, &p))
+            if p.to_ascii_lowercase().ends_with(".base") {
+                return Ok(fail("Use create_database to make a database."));
+            }
+            let template = arg(a, "template").map(str::trim).filter(|t| !t.is_empty());
+            let content = arg(a, "content");
+            if template.is_none() && content.is_none() {
+                return Err("content is required (or a template)".into());
+            }
+            new_page(st, &scope, &w, &c.to, &p, template, content.unwrap_or("")).unwrap_or_else(|e| explain(e, &p))
+        }
+        "create_database" => {
+            let f = need("folder")?.trim().trim_matches('/').to_string();
+            let cols: Vec<String> = match a.get("columns") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(l)) => l.iter().filter_map(Value::as_str).map(|x| x.trim().to_string()).collect(),
+                Some(_) => return Err("columns must be a list of property names".into()),
+            };
+            create_database(st, &scope, &w, &f, &cols).unwrap_or_else(|e| explain(e, &f))
         }
         "append_to_note" => {
             let p = page_path(need("path")?);
@@ -517,7 +551,7 @@ fn search(st: &AppState, scope: &Scope, q: &str, limit: usize) -> Out {
 
 fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
     let folder = folder.trim().trim_matches('/');
-    let tree = match crate::api::tree_value(st, scope, false) {
+    let tree = match crate::api::tree_value(st, scope, true) {
         Ok(v) => v,
         Err(e) => return explain(e, "the notes"),
     };
@@ -534,11 +568,12 @@ fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
         match cur {
             None => return fail(format!("There's no folder {folder}. Use list_notes without a folder to see them all.")),
             Some(n) if n["lock"] == json!("locked") => return fail(format!("{folder} is a password-locked folder, which can't be opened from here.")),
-            Some(n) => nodes = n["children"].as_array().cloned().unwrap_or_default(),
+            Some(n) => nodes = vec![n],
         }
     }
     let mut lines = Vec::new();
-    fn walk(nodes: &[Value], lines: &mut Vec<String>) {
+    let is_base = |n: &Value| n["dir"] != json!(true) && n["name"].as_str().is_some_and(|x| x.to_ascii_lowercase().ends_with(".base"));
+    fn walk(nodes: &[Value], lines: &mut Vec<String>, beside_base: bool, is_base: &dyn Fn(&Value) -> bool) {
         for n in nodes {
             let Some(p) = n["path"].as_str() else { continue };
             if n["dir"] == json!(true) {
@@ -546,17 +581,26 @@ fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
                     lines.push(format!("{p}/ (password-locked)"));
                     continue;
                 }
-                lines.push(format!("{p}/"));
-                if let Some(c) = n["children"].as_array() {
-                    walk(c, lines);
-                }
-            } else if p.ends_with(".md") {
+                let kids = n["children"].as_array().cloned().unwrap_or_default();
+                let name = n["name"].as_str().unwrap_or("");
+                let db = kids.iter().any(|k| is_base(k) && k["name"].as_str() == Some(&format!("{name}.base")));
+                let note = if db {
+                    " (database)"
+                } else if beside_base && name == "Templates" {
+                    " (templates)"
+                } else {
+                    ""
+                };
+                lines.push(format!("{p}/{note}"));
+                walk(&kids, lines, kids.iter().any(is_base), is_base);
+            } else if p.ends_with(".md") || is_base(n) {
                 lines.push(p.to_string());
             }
         }
     }
-    walk(&nodes, &mut lines);
-    if lines.is_empty() {
+    let top_base = nodes.iter().any(is_base);
+    walk(&nodes, &mut lines, top_base, &is_base);
+    if lines.is_empty() || (!folder.is_empty() && lines.len() == 1) {
         return ok(if folder.is_empty() { "There are no pages yet." } else { "That folder is empty." });
     }
     let n = lines.len();
@@ -568,14 +612,15 @@ fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
     ok(s)
 }
 
-/// Create page `p` (and missing folders) with `content`.
-fn create(st: &AppState, scope: &Scope, w: &Writer, p: &str, content: &str) -> ApiResult<Out> {
+/// Create file `p` (a page or a base, and missing folders on the way) with `content`.
+/// `Ok(Err(out))`: a refusal for the model.
+fn create_file(st: &AppState, scope: &Scope, w: &Writer, p: &str, content: &str) -> ApiResult<Result<String, Out>> {
     if content.len() > MAX_NOTE {
-        return Ok(fail("That's too long for one page (1 MB at most)."));
+        return Ok(Err(fail("That's too long for one page (1 MB at most).")));
     }
     if scope.at_virtual_root(p) || scope.client_clean(p)?.is_empty() {
         let hint = if scope.is_owner() { String::new() } else { " Put it inside a folder you can edit, such as \"My notes/\".".into() };
-        return Ok(fail(format!("Can't create a page at {p}.{hint}")));
+        return Ok(Err(fail(format!("Can't create {p} there.{hint}"))));
     }
     let real = scope.to_real(p)?;
     if !scope.can_manage_at(&real) {
@@ -595,7 +640,7 @@ fn create(st: &AppState, scope: &Scope, w: &Writer, p: &str, content: &str) -> A
             crate::notes::clean(basename(d))?;
             let abs = resolve(&st.root, d)?;
             if abs.is_file() {
-                return Ok(fail(format!("{} is a page, not a folder.", client_path(scope, d))));
+                return Ok(Err(fail(format!("{} is a page, not a folder.", client_path(scope, d)))));
             }
             if !abs.exists() {
                 fs::create_dir(&abs)?;
@@ -609,7 +654,230 @@ fn create(st: &AppState, scope: &Scope, w: &Writer, p: &str, content: &str) -> A
         }
     }
     write_versioned(st, &real, content, Some(&version(b"")), w)?;
-    Ok(ok(format!("Created {}.", client_path(scope, &real))))
+    Ok(Ok(client_path(scope, &real)))
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
+}
+
+fn stem(path: &str) -> &str {
+    let b = basename(path);
+    b.rsplit_once('.').map_or(b, |(s, _)| s)
+}
+
+/// A text file at client path `p`, if it's there and readable.
+fn read_text(st: &AppState, scope: &Scope, p: &str) -> Option<String> {
+    let real = scope.to_real(p).ok()?;
+    let b = read_note(st, &real).ok()?;
+    Some(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The files directly in client folder `dir` (names), if it's readable.
+fn names_in(st: &AppState, scope: &Scope, dir: &str) -> Vec<(String, bool)> {
+    let Ok(real) = (if dir.is_empty() { Ok(String::new()) } else { scope.to_real(dir) }) else { return Vec::new() };
+    let Ok(abs) = resolve(&st.root, &real) else { return Vec::new() };
+    let Ok(rd) = fs::read_dir(abs) else { return Vec::new() };
+    let mut v: Vec<(String, bool)> = rd
+        .flatten()
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?.is_dir())))
+        .filter(|(n, _)| !n.starts_with('.'))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The templates for new pages in client folder `dir`: the pages in `dir/Templates`.
+fn templates_in(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
+    names_in(st, scope, &join(dir, "Templates")).into_iter().filter(|(n, d)| !d && n.ends_with(".md")).map(|(n, _)| stem(&n).to_string()).collect()
+}
+
+/// The base whose rows are made in client folder `dir`: the folder's database
+/// (`Books/Books.base`), else the only base in it. `(path, text)`.
+fn base_for(st: &AppState, scope: &Scope, dir: &str) -> Option<(String, String)> {
+    if !dir.is_empty() {
+        let p = join(dir, &format!("{}.base", basename(dir)));
+        if let Some(t) = read_text(st, scope, &p) {
+            return Some((p, t));
+        }
+    }
+    let bases: Vec<String> = names_in(st, scope, dir).into_iter().filter(|(n, d)| !d && n.to_ascii_lowercase().ends_with(".base")).map(|(n, _)| n).collect();
+    match bases.as_slice() {
+        [one] => {
+            let p = join(dir, one);
+            read_text(st, scope, &p).map(|t| (p, t))
+        }
+        _ => None,
+    }
+}
+
+/// `{{title}}`, `{{date}}` and `{{time}}` filled in (`fromTemplate` in app.js).
+pub fn fill_template(text: &str, title: &str, date: &str, time: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let hit = after.find("}}").and_then(|j| {
+            let v = match after[..j].trim().to_ascii_lowercase().as_str() {
+                "title" => title,
+                "date" => date,
+                "time" => time,
+                _ => return None,
+            };
+            Some((v, j))
+        });
+        match hit {
+            Some((v, j)) => {
+                out.push_str(v);
+                rest = &after[j + 2..];
+            }
+            None => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `props` added to the front matter where it lacks them (`withProps` in app.js).
+pub fn with_props(text: &str, props: &[(String, String)]) -> String {
+    if props.is_empty() {
+        return text.to_string();
+    }
+    let line = |(k, v): &(String, String)| format!("{}: {v}", crate::bases::yaml_str(k));
+    let first = text.split_inclusive('\n').next().unwrap_or("");
+    let fm_end = (first.trim_end() == "---").then(|| {
+        let mut at = first.len();
+        for l in text[first.len()..].split_inclusive('\n') {
+            if l.trim_end() == "---" {
+                return Some(at);
+            }
+            at += l.len();
+        }
+        None
+    });
+    let Some(Some(end)) = fm_end else {
+        return format!("---\n{}\n---\n{text}", props.iter().map(line).collect::<Vec<_>>().join("\n"));
+    };
+    let have: Vec<&str> = text[first.len()..end]
+        .lines()
+        .filter(|l| l.chars().next().is_some_and(|c| !c.is_whitespace() && c != '#' && c != ':'))
+        .filter_map(|l| l.split_once(':').map(|(k, _)| k.trim()))
+        .collect();
+    let add: Vec<String> = props.iter().filter(|(k, _)| !have.iter().any(|h| h == k || h.trim_matches('"') == k)).map(line).collect();
+    if add.is_empty() {
+        return text.to_string();
+    }
+    format!("{first}{}\n{}", add.join("\n"), &text[first.len()..])
+}
+
+/// A new page at `p`: from `template` (a page in the Templates folder beside it) and/or `content`,
+/// with the properties the base it's a row of needs, as the web app's New does.
+fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, template: Option<&str>, content: &str) -> ApiResult<Out> {
+    let dir = parent(p).to_string();
+    let in_templates = basename(&dir) == "Templates";
+    let mut text = content.to_string();
+    let mut used = None;
+    if let Some(t) = template {
+        let tp = if t.contains('/') { page_path(t) } else { join(&join(&dir, "Templates"), &page_path(t)) };
+        let Some(body) = read_text(st, scope, &tp) else {
+            let ts = templates_in(st, scope, &dir);
+            return Ok(fail(if ts.is_empty() {
+                format!("There's no template {t:?}: {} has no templates. Create the page without one, or add a template page in {}/.", if dir.is_empty() { "the top folder" } else { &dir }, join(&dir, "Templates"))
+            } else {
+                format!("There's no template {t:?} for {}. Its templates: {}.", if dir.is_empty() { "the top folder" } else { &dir }, ts.join(", "))
+            }));
+        };
+        let now = jiff::Zoned::now().with_time_zone(crate::notify::zone_of(st, acct));
+        let filled = fill_template(&body, stem(p), &now.strftime("%Y-%m-%d").to_string(), &now.strftime("%H:%M").to_string());
+        text = match content.trim() {
+            "" => filled,
+            c if filled.ends_with('\n') => format!("{filled}\n{c}\n"),
+            c => format!("{filled}\n\n{c}\n"),
+        };
+        used = Some(stem(&tp).to_string());
+    }
+    let base = if in_templates { None } else { base_for(st, scope, &dir) };
+    if let Some((_, bt)) = &base {
+        text = with_props(&text, &crate::bases::new_note_props(bt));
+    }
+    let path = match create_file(st, scope, w, p, &text)? {
+        Ok(path) => path,
+        Err(out) => return Ok(out),
+    };
+    let mut msg = format!("Created {path}");
+    if let Some(t) = used {
+        msg.push_str(&format!(" from the template {t}"));
+    }
+    if let Some((bp, _)) = base {
+        msg.push_str(&format!(", a row of {bp}"));
+    }
+    msg.push('.');
+    if template.is_none() && !in_templates {
+        let ts = templates_in(st, scope, &dir);
+        if !ts.is_empty() {
+            msg.push_str(&format!(" (This folder has templates: {}. Next time, pass one as template.)", ts.join(", ")));
+        }
+    }
+    Ok(ok(msg))
+}
+
+/// The base text of a new database in client folder `folder` (`dbText` in app.js), with `cols`.
+pub fn db_text(folder: &str, cols: &[String]) -> String {
+    let f = format!("file.inFolder({})", serde_json::to_string(folder).unwrap_or_default());
+    let needs_quote = f.contains(": ") || f.contains(" #") || f.starts_with([' ', '\'', '"']) || f.ends_with(char::is_whitespace);
+    let f = if needs_quote { format!("'{}'", f.replace('\'', "''")) } else { f };
+    let mut s = format!("filters:\n  and:\n    - {f}\n    - file.ext == \"md\"\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n");
+    for c in cols {
+        s.push_str(&format!("      - {}\n", crate::bases::yaml_str(c)));
+    }
+    s
+}
+
+fn create_database(st: &AppState, scope: &Scope, w: &Writer, folder: &str, cols: &[String]) -> ApiResult<Out> {
+    if folder.is_empty() {
+        return Ok(fail("Name the folder, e.g. \"Books\"."));
+    }
+    if basename(folder) == "Templates" {
+        return Ok(fail("A Templates folder holds a database's templates; it can't be a database itself."));
+    }
+    let name = basename(folder).to_string();
+    let bp = join(folder, &format!("{name}.base"));
+    if read_text(st, scope, &bp).is_some() {
+        return Ok(fail(format!("{folder} is already a database ({bp}). Read that file to see its columns.")));
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for c in cols {
+        let c = c.strip_prefix("note.").unwrap_or(c);
+        if !c.is_empty() && c != "file.name" && c.len() <= 100 && !seen.iter().any(|x| x == c) {
+            seen.push(c.to_string());
+        }
+    }
+    let text = db_text(folder, &seen);
+    let path = match create_file(st, scope, w, &bp, &text)? {
+        Ok(path) => path,
+        Err(out) => return Ok(out),
+    };
+    let entries = names_in(st, scope, folder);
+    // pages directly in it, and the main page of a row with pages inside (Books/Dune/Dune.md)
+    let rows = entries
+        .iter()
+        .filter(|(n, d)| match d {
+            false => n.ends_with(".md"),
+            true => n != "Templates" && names_in(st, scope, &join(folder, n)).iter().any(|(m, _)| *m == format!("{n}.md")),
+        })
+        .count();
+    let ts = templates_in(st, scope, folder);
+    let mut msg = format!("Created the {name} database ({path}). Its rows are the pages directly in {folder}/: {rows} so far.");
+    if ts.is_empty() {
+        msg.push_str(&format!(" To give it a template, create a page in {folder}/Templates/ (it may use {{{{title}}}}, {{{{date}}}} and {{{{time}}}})."));
+    } else {
+        msg.push_str(&format!(" Its templates: {}.", ts.join(", ")));
+    }
+    Ok(ok(msg))
 }
 
 /// Read page `p`, change its text with `f` (Err = a message for the model), write it back unless
@@ -935,6 +1203,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn templates_fill_in() {
+        let f = |t: &str| fill_template(t, "Dune", "2026-12-12", "09:05");
+        assert_eq!(f("# {{title}}\nRead {{ date }} at {{TIME}}"), "# Dune\nRead 2026-12-12 at 09:05");
+        assert_eq!(f("{{other}} {{title"), "{{other}} {{title");
+        assert_eq!(f("{{}}{{title}}}"), "{{}}Dune}");
+    }
+
+    #[test]
+    fn props_join_the_front_matter() {
+        let p = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let props = [p("status", "Planned"), p("tags", "[book]")];
+        assert_eq!(with_props("Text\n", &props), "---\nstatus: Planned\ntags: [book]\n---\nText\n");
+        assert_eq!(with_props("---\nstatus: Done\nauthor:\n---\nText\n", &props), "---\ntags: [book]\nstatus: Done\nauthor:\n---\nText\n");
+        assert_eq!(with_props("---\nstatus: x\ntags: [a]\n---\n", &props), "---\nstatus: x\ntags: [a]\n---\n");
+        assert_eq!(with_props("---\r\na: 1\r\n---\r\nT", &[p("b", "2")]), "---\r\nb: 2\na: 1\r\n---\r\nT");
+        // no closing line: not front matter
+        assert_eq!(with_props("---\nnot closed\n", &[p("b", "2")]), "---\nb: 2\n---\n---\nnot closed\n");
+        assert_eq!(with_props("T", &[]), "T");
+    }
+
+    #[test]
+    fn new_databases() {
+        let t = db_text("Reading/Books", &["status".into(), "read on".into(), "yes".into()]);
+        assert_eq!(
+            t,
+            "filters:\n  and:\n    - file.inFolder(\"Reading/Books\")\n    - file.ext == \"md\"\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - status\n      - read on\n      - \"yes\"\n"
+        );
+        assert!(db_text("A: b", &[]).contains("- 'file.inFolder(\"A: b\")'"));
+        // the base it makes lists the folder's pages, and needs nothing of a new one
+        assert!(crate::bases::new_note_props(&t).is_empty());
+    }
+
+    #[test]
+    fn rows_get_what_the_filters_need() {
+        let b = "filters:\n  and:\n    - file.hasTag(\"#meeting\")\n    - status == \"Open\"\n    - note.done == false\n    - pinned\n    - '!archived'\n    - file.inFolder(\"X\")\nviews:\n  - type: table\n    filters: 'kind == \"call\" && tags.contains(\"work\")'\n";
+        let got = crate::bases::new_note_props(b);
+        let want: Vec<(String, String)> = [("tags", "[work]"), ("status", "Open"), ("done", "false"), ("pinned", "true"), ("archived", "false"), ("kind", "call")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(got, want);
+        assert!(crate::bases::new_note_props("not: [valid").is_empty());
+    }
+
+    #[test]
+    fn tools_by_access() {
+        let names = |w: bool| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert!(names(true).contains(&"create_database".to_string()));
+        assert!(!names(false).contains(&"create_database".to_string()));
+        assert_eq!(page_path("Books/Books.base"), "Books/Books.base");
+        assert_eq!(page_path("Books/Dune"), "Books/Dune.md");
+    }
+
+    #[test]
     fn appends() {
         assert_eq!(append("a\n", "b", None).unwrap(), "a\n\nb\n");
         assert_eq!(append("", "b", None).unwrap(), "b\n");
@@ -1001,6 +1323,6 @@ mod tests {
     fn read_only_tools() {
         let names = |w| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(false), ["search_notes", "list_notes", "read_note"]);
-        assert_eq!(names(true).len(), 6);
+        assert_eq!(names(true).len(), 7);
     }
 }

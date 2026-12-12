@@ -2215,6 +2215,129 @@ fn test(f: &F, cx: &Cx) -> Unsup<bool> {
     })
 }
 
+// ============================================================ new rows
+
+/// A YAML scalar for a front matter value (`yq` in bases.js): plain when that reads back as the
+/// same string, else JSON-quoted.
+pub fn yaml_str(s: &str) -> String {
+    let mut c = s.chars();
+    let plain = c.next().is_some_and(|f| f.is_alphabetic() || f == '_')
+        && c.all(|x| x.is_alphanumeric() || " _./()-".contains(x))
+        && !s.ends_with(char::is_whitespace)
+        && !["true", "false", "null", "yes", "no", "on", "off"].contains(&s.to_ascii_lowercase().as_str());
+    if plain { s.to_string() } else { serde_json::to_string(s).unwrap_or_default() }
+}
+
+fn yaml_val(v: &V) -> Option<String> {
+    Some(match v {
+        V::Null => "null".into(),
+        V::Bool(b) => b.to_string(),
+        V::Num(n) => js_num(*n),
+        V::Str(s) => yaml_str(s),
+        _ => return None,
+    })
+}
+
+/// The properties a new note needs to pass the base's equality filters and its first view's
+/// (`newNoteProps` in bases.js, without the `this` and `link()` forms): `(key, YAML value)`.
+pub fn new_note_props(base_text: &str) -> Vec<(String, String)> {
+    fn put(out: &mut Vec<(String, String)>, k: String, v: String) {
+        match out.iter_mut().find(|(x, _)| *x == k) {
+            Some(e) => e.1 = v,
+            None => out.push((k, v)),
+        }
+    }
+    fn prop_of(e: &E) -> Option<String> {
+        match e {
+            E::Id(n) if !["note", "file", "formula", "this"].contains(&n.as_str()) => Some(n.clone()),
+            E::Mem(o, n) if matches!(&**o, E::Id(x) if x == "note") => Some(n.clone()),
+            E::Idx(o, i) if matches!(&**o, E::Id(x) if x == "note") => match &**i {
+                E::Lit(V::Str(s)) => Some(s.clone()),
+                E::Lit(V::Num(n)) => Some(js_num(*n)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn yaml_of(e: &E) -> Option<String> {
+        match e {
+            E::Lit(V::Null) => None,
+            E::Lit(v) => yaml_val(v),
+            E::Arr(items) => {
+                let v: Option<Vec<String>> = items.iter().map(|x| if let E::Lit(v) = x { yaml_val(v) } else { None }).collect();
+                Some(format!("[{}]", v?.join(", ")))
+            }
+            _ => None,
+        }
+    }
+    fn conj(e: &E, out: &mut Vec<(String, String)>) {
+        match e {
+            E::Bin("&&", a, b) => {
+                conj(a, out);
+                conj(b, out);
+            }
+            E::Bin("==", a, b) => {
+                let (k, v) = match prop_of(a) {
+                    Some(k) => (Some(k), b),
+                    None => (prop_of(b), a),
+                };
+                if let (Some(k), Some(y)) = (k, yaml_of(v)) {
+                    put(out, k, y);
+                }
+            }
+            E::Un('!', a) if prop_of(a).is_some() => put(out, prop_of(a).unwrap(), "false".into()),
+            E::Call(f, args) => {
+                if let E::Mem(o, name) = &**f {
+                    if name == "hasTag" && matches!(&**o, E::Id(x) if x == "file") {
+                        let first = args.iter().find_map(|x| match x {
+                            E::Lit(V::Null) => None,
+                            E::Lit(V::Str(s)) => Some(s.trim_start_matches('#').to_string()),
+                            E::Lit(V::Num(n)) => Some(js_num(*n)),
+                            E::Lit(V::Bool(b)) => Some(b.to_string()),
+                            _ => None,
+                        });
+                        if let Some(t) = first {
+                            put(out, "tags".into(), format!("[{}]", yaml_str(&t)));
+                        }
+                    }
+                    if name == "contains"
+                        && let (Some(k), Some(a0)) = (prop_of(o), args.first())
+                        && let Some(y) = yaml_of(a0)
+                    {
+                        put(out, k, format!("[{y}]"));
+                    }
+                }
+            }
+            _ => {
+                if let Some(k) = prop_of(e) {
+                    put(out, k, "true".into());
+                }
+            }
+        }
+    }
+    fn visit(f: Option<&Y>, out: &mut Vec<(String, String)>) {
+        match f {
+            None | Some(Y::Null) => {}
+            Some(Y::List(l)) => l.iter().for_each(|x| visit(Some(x), out)),
+            Some(m @ Y::Map(_)) => {
+                if let Some(a) = m.get("and") {
+                    arr(a).into_iter().for_each(|x| visit(Some(x), out));
+                }
+            }
+            Some(other) => {
+                if let Ok(e) = parse_expr(&y_string(other)) {
+                    conj(&e, out);
+                }
+            }
+        }
+    }
+    let config = yaml(base_text).v;
+    let mut out = Vec::new();
+    visit(config.get("filters"), &mut out);
+    visit(view_list(&config)[0].get("filters"), &mut out);
+    out
+}
+
 // ============================================================ views and displayed keys
 
 fn view_list(config: &Y) -> Vec<Y> {

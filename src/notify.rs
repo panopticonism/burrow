@@ -463,13 +463,15 @@ fn all_reminders(st: &AppState) -> Vec<(String, Arc<Vec<Reminder>>)> {
     out
 }
 
+/// `acct`'s time zone, as their browser last reported it (else the server's).
+pub fn zone_of(st: &AppState, acct: &str) -> jiff::tz::TimeZone {
+    let ib: Inbox = read_json(&st.root.join(INBOX));
+    ib.accounts.get(acct).and_then(|a| a.tz.clone()).and_then(|t| jiff::tz::TimeZone::get(&t).ok()).unwrap_or_else(jiff::tz::TimeZone::system)
+}
+
 /// When a reminder is due for `acct`: its local time in their time zone (else the server's), in ms.
 fn due_ms(st: &AppState, acct: &str, r: &Reminder) -> Option<u64> {
-    let tz = {
-        let ib: Inbox = read_json(&st.root.join(INBOX));
-        ib.accounts.get(acct).and_then(|a| a.tz.clone())
-    };
-    let zone = tz.and_then(|t| jiff::tz::TimeZone::get(&t).ok()).unwrap_or_else(jiff::tz::TimeZone::system);
+    let zone = zone_of(st, acct);
     let dt: jiff::civil::DateTime = format!("{}T{}:00", r.date, r.time).parse().ok()?;
     let z = dt.to_zoned(zone).ok()?;
     u64::try_from(z.timestamp().as_millisecond()).ok()
