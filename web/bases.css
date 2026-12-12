@@ -89,7 +89,32 @@
 .bv-table td.bv-edit { cursor: text; }
 .bv-table td.bv-edit:hover { background: var(--hover); }
 .bv-table td.bv-edit:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 0; }
-.bv-table td.bv-editing { padding: 3px 5px; background: var(--bg); }
+/* editing keeps the cell exactly as it was (padding, size, where the text sits): the field inside is bare
+   text and the cell itself shows the highlight */
+.bv-table td.bv-editing { background: var(--bg); box-shadow: inset 0 0 0 2px var(--accent); }
+.bv-table td.bv-editing .bv-cellin { display: block; width: 100%; min-width: 0; height: auto; margin: 0; padding: 0; border: 0; border-radius: 0;
+  background: transparent; box-shadow: none; color: inherit; font: inherit; line-height: inherit; letter-spacing: inherit; resize: none; overflow: hidden; }
+/* a date cell's calendar (bases-view.js calendar): under the cell, the field in the cell keeps the keyboard */
+.bv-calpop { width: 248px; max-height: none; padding: 8px; }
+.bv-cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.bv-cal-title { font-weight: 600; font-size: 13.5px; }
+.bv-cal-nav { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.bv-cal-nav svg { width: 14px; height: 14px; }
+.bv-cal-nav:hover { background: var(--hover); color: var(--fg); }
+.bv-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.bv-cal-wd { display: grid; place-items: center; height: 24px; color: var(--faint); font-size: 11.5px; }
+.bv-cal-day { display: grid; place-items: center; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--fg); font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.bv-cal-day:hover { background: var(--hover); }
+.bv-cal-out { color: var(--faint); }
+.bv-cal-today { box-shadow: inset 0 0 0 1px var(--accent); }
+.bv-cal-sel, .bv-cal-sel:hover { background: var(--accent); color: var(--accent-fg); }
+.bv-cal-foot { display: flex; justify-content: space-between; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.bv-cal-btn { padding: 4px 8px; border: 0; border-radius: 6px; background: none; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; }
+.bv-cal-btn:hover { background: var(--hover); }
+.bv-cal :focus-visible, .bv-calpop :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: none) { .bv-cal-day { height: 40px; font-size: 15px; } }
+.bv-table td.bv-editing .bv-listedit .bv-cellin { flex: 1; width: auto; min-width: 3rem; }
+.bv-table td.bv-editing textarea.bv-cellin { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bv-table tbody tr:hover td { background: color-mix(in srgb, var(--fg) 2%, transparent); }
 .bv-group th { padding: 10px 10px 5px; background: var(--bg); text-align: left; }
 .bv-group-l, .bv-ghead .bv-group-l { font-weight: 600; font-size: 13px; }

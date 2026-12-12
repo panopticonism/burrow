@@ -135,7 +135,12 @@ export function renderBase(host, o) {
     host.addEventListener(t, e => e.stopPropagation())
 
   const unsub = data.subscribe?.(() => { if (!host.isConnected) return stop(); load() })
-  function stop() { alive = false; unsub?.(); unshare(); pop?.close(false) }
+  function stop() {
+    alive = false; unsub?.(); unshare(); pop?.close(false)
+    document.removeEventListener('pointerdown', onDown, true)
+    document.removeEventListener('pointerup', onUp, true)
+    document.removeEventListener('pointercancel', onUp, true)
+  }
 
   // Shared pages (data.viewRows): the server sends each view's rows already filtered, without paths;
   // they're fetched per view and cached. Everything is read-only and nothing links anywhere.
@@ -158,6 +163,7 @@ export function renderBase(host, o) {
     }
     try { const r = await data.props(); if (!alive) return; if (r !== rows) { rows = r; notes = toNotes(r, resolverFor(data)); fmCache.clear() } err = null }
     catch (e) { if (!alive) return; err = e }
+    if (busy()) { stale = true; return }
     draw()
   }
 
@@ -1259,8 +1265,88 @@ export function renderBase(host, o) {
     try { await data.updateProp(path, k, val) } catch (e) { toast(e); draw() }
   }
 
-  // inline editor for one property cell
-  function edit(td, v, id, row) {
+  // A redraw that comes in (a save, a change elsewhere) while a cell is edited, or in the middle of a click,
+  // waits: it would take the cell or the clicked one away. settle() does it once both are over.
+  let stale = false, down = false
+  const onDown = () => { down = true }, onUp = () => setTimeout(() => { down = false; settle() })
+  document.addEventListener('pointerdown', onDown, true)
+  document.addEventListener('pointerup', onUp, true)
+  document.addEventListener('pointercancel', onUp, true)
+  const busy = () => down || !!host.querySelector('.bv-editing')
+  function settle() { if (stale && alive && !busy()) { stale = false; draw() } }
+
+  // A month calendar under a date cell, for the text field in it (which keeps the keyboard): a day saves
+  // it (pick), Today and Clear too; done: closed from outside. -> {show(iso), close()}
+  function calendar(td, iso, pick, done) {
+    const loc = navigator.language || undefined
+    const first = (() => { try { const l = new Intl.Locale(loc || 'en'); return ((l.getWeekInfo?.() || l.weekInfo)?.firstDay ?? 1) % 7 } catch { return 1 } })()
+    const p2 = n => String(n).padStart(2, '0'), ymd = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate())
+    const parse = t => ISO.test(t || '') ? new Date(+t.slice(0, 4), +t.slice(5, 7) - 1, +t.slice(8, 10)) : null
+    let sel = parse(iso), month = sel || new Date(), body = null
+    const paint = () => {
+      if (!body) return
+      const y = month.getFullYear(), m = month.getMonth(), today = ymd(new Date())
+      const head = h('div', 'bv-cal-head'), prev = h('button', 'bv-cal-nav'), next = h('button', 'bv-cal-nav')
+      prev.type = next.type = 'button'
+      prev.innerHTML = svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'); prev.setAttribute('aria-label', 'Previous month')
+      next.innerHTML = svg('<path d="M6 3.5L10.5 8 6 12.5"/>'); next.setAttribute('aria-label', 'Next month')
+      prev.onclick = () => { month = new Date(y, m - 1, 1); paint() }
+      next.onclick = () => { month = new Date(y, m + 1, 1); paint() }
+      head.append(prev, h('span', 'bv-cal-title', new Intl.DateTimeFormat(loc, { month: 'long', year: 'numeric' }).format(new Date(y, m, 1))), next)
+      const grid = h('div', 'bv-cal-grid')
+      grid.setAttribute('role', 'grid')
+      const wd = new Intl.DateTimeFormat(loc, { weekday: 'narrow' })
+      for (let i = 0; i < 7; i++) grid.append(h('span', 'bv-cal-wd', wd.format(new Date(2024, 0, 7 + ((first + i) % 7)))))
+      const start = new Date(y, m, 1 - ((new Date(y, m, 1).getDay() - first + 7) % 7))
+      for (let i = 0; i < 42; i++) {
+        const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), key = ymd(d)
+        if (i === 35 && d.getMonth() !== m) break
+        const b = h('button', 'bv-cal-day', String(d.getDate()))
+        b.type = 'button'
+        b.setAttribute('aria-label', new Intl.DateTimeFormat(loc, { dateStyle: 'full' }).format(d))
+        if (d.getMonth() !== m) b.classList.add('bv-cal-out')
+        if (key === today) b.classList.add('bv-cal-today')
+        if (sel && key === ymd(sel)) { b.classList.add('bv-cal-sel'); b.setAttribute('aria-selected', 'true') }
+        b.onclick = () => pick(key)
+        grid.append(b)
+      }
+      const foot = h('div', 'bv-cal-foot'), t = h('button', 'bv-cal-btn', 'Today'), c = h('button', 'bv-cal-btn', 'Clear')
+      t.type = c.type = 'button'
+      t.onclick = () => pick(today)
+      c.onclick = () => pick('')
+      foot.append(t, c)
+      body.replaceChildren(head, grid, foot)
+      P.place()
+    }
+    const P = openPop(td, null, el => {
+      body = el
+      // the field keeps the focus (and the keyboard): nothing in here takes it
+      el.addEventListener('mousedown', e => e.preventDefault())
+    }, { cls: 'bv-calpop', onClose: () => done() })
+    paint()
+    return {
+      show(t) { const d = parse(t); if (d) { sel = d; month = d; paint() } },
+      close() { if (!P.closed) P.close(false) },
+    }
+  }
+
+  // where in a cell's shown text a click landed (characters from its start), or null
+  function clickOffset(td, e) {
+    if (!e) return null
+    let node, off
+    const cp = document.caretPositionFromPoint?.(e.clientX, e.clientY)
+    if (cp) { node = cp.offsetNode; off = cp.offset }
+    else { const r = document.caretRangeFromPoint?.(e.clientX, e.clientY); node = r?.startContainer; off = r?.startOffset }
+    if (!node || !td.contains(node)) return null
+    const rg = document.createRange()
+    rg.setStart(td, 0); rg.setEnd(node, off)
+    return rg.toString().length
+  }
+
+  // inline editor for one property cell. It takes the cell's place without moving anything: same
+  // padding, same size, the text where it was; a click puts the caret where it landed (`e`), Enter or F2
+  // selects it all.
+  function edit(td, v, id, row, e) {
     const k = keyOf(v, id)
     if (o.readOnly || !k || td.classList.contains('bv-editing')) return
     const p = fmProp(row.path, k)
@@ -1270,15 +1356,30 @@ export function renderBase(host, o) {
     if (field?.type === 'relation') return relPick(td, v, id, row, p, field)
     const type = field?.configured ? { checkbox: 'bool', date: 'date', number: 'number', text: p?.type === 'list' ? 'list' : 'text' }[field.type] : p && p.type !== 'empty' ? p.type : colType(v, k)
     if (type === 'bool') return
+    const shown = td.textContent, at = clickOffset(td, e), box = td.getBoundingClientRect()
+    // the cell keeps its size while it's edited (its column and row don't shift)
+    td.style.width = box.width + 'px'
+    td.style.minWidth = box.width + 'px'
+    td.style.height = box.height + 'px'
     td.classList.add('bv-editing')
+    // ending an edit never redraws the table: a click on another cell blurs this one first, and a redraw
+    // there would take that cell away before the click lands (two clicks to edit it)
+    const was = [...td.childNodes]
     const old = td.replaceChildren.bind(td), done = val => {
       td.classList.remove('bv-editing')
-      if (val === undefined) return draw()
-      save(row.path, k, val)
+      td.style.width = td.style.minWidth = td.style.height = ''
+      if (val === undefined) td.replaceChildren(...was)
+      else {
+        row.cells[id] = val
+        try { td.replaceChildren(value(v, id, row)) } catch { td.replaceChildren(...was) }
+        save(row.path, k, val)
+      }
+      settle()
     }
     if (type === 'list') {
       const items = p && Array.isArray(p.value) ? [...p.value] : p && p.value ? [p.value] : []
-      const wrap = h('div', 'bv-listedit'), inp = h('input', 'bv-input')
+      td.style.height = ''
+      const wrap = h('div', 'bv-listedit'), inp = h('input', 'bv-input bv-cellin')
       inp.placeholder = 'Add…'; inp.setAttribute('aria-label', label(v, id))
       const paint = () => { wrap.replaceChildren(...items.map((x, i) => { const c = h('span', 'bv-chip', x), b = h('button', 'bv-chip-x'); b.type = 'button'; b.innerHTML = IC.x; b.setAttribute('aria-label', 'Remove ' + x); b.onmousedown = e => e.preventDefault(); b.onclick = () => { items.splice(i, 1); paint(); inp.focus() }; c.append(b); return c }), inp) }
       let fin = false
@@ -1291,17 +1392,38 @@ export function renderBase(host, o) {
       wrap.addEventListener('focusout', e => { if (!wrap.contains(e.relatedTarget)) setTimeout(() => !wrap.contains(document.activeElement) && finish(true)) })
       paint(); old(wrap); inp.focus(); return
     }
-    const inp = h('input', 'bv-input')
     const raw = p ? (Array.isArray(p.value) ? p.value.join(', ') : String(p.value ?? '')) : ''
-    inp.type = type === 'date' && (!raw || ISO.test(raw)) ? 'date' : 'text'
+    const isDate = type === 'date' && (!raw || ISO.test(raw))
+    // text wraps as the cell did (a one-line field would reflow it); Enter still saves
+    // a date is typed as it's shown (2026-08-11) with its calendar beside it: a native date field is
+    // wider than the column
+    const inp = h(isDate || type === 'number' ? 'input' : 'textarea', 'bv-input bv-cellin')
+    if (inp.tagName === 'INPUT') inp.type = 'text'
+    else { inp.rows = 1; inp.spellcheck = false }
+    let cal = null
     if (type === 'number') inp.inputMode = 'decimal'
+    // a phone picks a date from the calendar: no keyboard over it
+    if (isDate && coarse()) inp.inputMode = 'none'
     inp.value = raw; inp.setAttribute('aria-label', label(v, id))
+    const grow = () => { if (inp.tagName !== 'TEXTAREA') return; inp.style.height = '0'; inp.style.height = inp.scrollHeight + 'px'; td.style.height = '' }
+    inp.addEventListener('input', grow)
     let fin = false
-    const finish = keep => { if (fin) return; fin = true; const t = inp.value.trim(); done(!keep || t === raw ? undefined : t || null) }
+    // a typed date that isn't one is dropped, never saved as text
+    const finish = keep => { if (fin) return; fin = true; cal?.close(); const t = inp.value.trim(); done(!keep || t === raw || (isDate && t && !ISO.test(t)) ? undefined : t || null) }
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true) } else if (e.key === 'Escape') { e.preventDefault(); finish(false) } }
     inp.onblur = () => finish(true)
-    if (inp.type === 'date') inp.onchange = () => { if (document.activeElement !== inp) finish(true) }
-    old(inp); inp.focus(); if (inp.type === 'text') inp.select()
+    if (isDate) inp.addEventListener('input', () => cal?.show(inp.value.trim()))
+    old(inp)
+    grow()
+    inp.focus({ preventScroll: true })
+    // a date: its calendar under the cell (the keyboard still types into the field)
+    if (isDate) cal = calendar(td, raw, iso => { inp.value = iso; finish(true) }, () => finish(true))
+    {
+      // the caret where the click landed, when the cell showed the value as it's written; else at the end
+      if (e && at != null && shown.trim() === raw.trim()) { const k = Math.min(raw.length, Math.max(0, at - (shown.length - shown.trimStart().length))); inp.setSelectionRange(k, k) }
+      else if (e) inp.setSelectionRange(raw.length, raw.length)
+      else inp.select()
+    }
   }
 
   // select / multi-select dropdown over a cell: search or create, pick, colour an option.
@@ -1456,7 +1578,7 @@ export function renderBase(host, o) {
           if (colWidth(v, c.id)) sizeCell(td, colWidth(v, c.id))
           if (!isTitle(c.id) && k && !o.readOnly) {
             td.classList.add('bv-edit'); if (isPick(c.field)) td.classList.add('bv-pickcell'); td.tabIndex = 0
-            td.onclick = e => { if (e.target.closest('a, input, button')) return; edit(td, v, c.id, row) }
+            td.onclick = e => { if (e.target.closest('a, input, textarea, button')) return; edit(td, v, c.id, row, e) }
             td.onkeydown = e => { if (e.target === td && (e.key === 'Enter' || e.key === 'F2')) { e.preventDefault(); edit(td, v, c.id, row) } }
           }
           td.append(value(v, c.id, row)); tr.append(td)
