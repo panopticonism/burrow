@@ -161,8 +161,11 @@ export function renderBase(host, o) {
       } catch (e) { if (!alive) return; err = e }
       return draw()
     }
+    // the same rows as shown (a change elsewhere, or nothing new): nothing to draw
+    const had = rows, hadErr = err
     try { const r = await data.props(); if (!alive) return; if (r !== rows) { rows = r; notes = toNotes(r, resolverFor(data)); fmCache.clear() } err = null }
     catch (e) { if (!alive) return; err = e }
+    if (rows === had && !err && !hadErr && host.childElementCount) return
     if (busy()) { stale = true; return }
     draw()
   }
@@ -1471,8 +1474,11 @@ export function renderBase(host, o) {
     const finish = async keep => {
       if (fin) return; fin = true
       const t = inp.value.trim().replace(/[\\/]/g, '-')
+      // the name goes back in place (no redraw: a click elsewhere in the table that ended this must land);
+      // a rename redraws once the tree and the rows have it
+      if (inp.isConnected) inp.replaceWith(a)
       if (keep && t && t !== old) { try { await data.rename(path, (parentOf(path) ? parentOf(path) + '/' : '') + t + '.md') } catch (e) { toast(e) } }
-      draw()
+      settle()
     }
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true) } else if (e.key === 'Escape') { e.preventDefault(); finish(false) } }
     inp.onblur = () => finish(true)

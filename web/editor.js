@@ -2429,7 +2429,9 @@ export class Editor {
       // formulas in the Data tables count as the values they show
       try { const now = new Date(); body = dashboardHtml(d.compute(evalMarkdown(this.markdown(), now), now, { skip })) }
       catch (e) { body = `<p class="bw-dash-msg bw-dash-err"><b>Dashboard error:</b> ${escapeHtml(`${e.name}: ${e.message}`)}</p>` }
-      el.innerHTML = `<div class="bw-dash-cap">${escapeHtml(d.title)} · calculated from this page</div>${body}`
+      // the same result (typing elsewhere on the page): left as it is, with its scroll and selection
+      const html = `<div class="bw-dash-cap">${escapeHtml(d.title)} · calculated from this page</div>${body}`
+      if (el.bwHtml !== html) { el.innerHTML = html; el.bwHtml = html }
     }, () => { el.dataset.tok = tok; el.innerHTML = '<p class="bw-dash-msg bw-dash-err">Could not load this dashboard.</p>' })
   }
   redrawDashboards() {

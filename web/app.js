@@ -918,8 +918,17 @@ function renderTree() {
     if (S.inTree && S.inTree.length) sharedSection(S.inTree);
   }
 
+  // the same tree as shown (the 30-second refresh, a re-render that changed nothing): left as it is, with
+  // its focus, hover and open menu
+  const html = out.map(n => n ? n.outerHTML : '').join('\n');
+  if (html === S.treeHtml && U.tree.childElementCount) { markActive(); return; }
+  S.treeHtml = html;
+  // the row with the keyboard focus keeps it
+  const f = document.activeElement?.closest?.('.row');
+  const fk = f && U.tree.contains(f) ? [f.dataset.path, f.classList.contains('in-fav')] : null;
   U.tree.replaceChildren(...out);
   markActive();
+  if (fk) [...U.tree.querySelectorAll('.row')].find(r => r.dataset.path === fk[0] && r.classList.contains('in-fav') === fk[1])?.focus({ preventScroll: true });
 }
 
 function markActive() {
@@ -1305,6 +1314,7 @@ function renameInline(n, after) {
   const old = label(n.path, n.dir);
   const inp = el('input.rename', { type: 'text', value: old, 'aria-label': 'New name', spellcheck: 'false' });
   S.renaming = true; row.draggable = false;
+  S.treeHtml = null; // the row is changed in place: the next render redraws it whatever it is
   name.replaceWith(inp); inp.focus();
   // Files: select the name, not the extension.
   const dot = isFile(n) ? old.lastIndexOf('.') : -1;
