@@ -230,7 +230,7 @@ The **⋯** button in the page's top bar has **Print…** and **Export › Markd
 
 ## Tables
 
-Tables are ordinary markdown tables. Cells that start with `=` are formulas: `=B2*C2`, `=SUM(D2:D9)`, `=IF(D7>300, "Over", "OK")`, cross-table references by the heading above a table (`='Weekly shopping'!D7`), and the usual functions (SUM, AVERAGE, IF, SUMIFS, XLOOKUP, INDEX/MATCH, ROUND, dates and text). Write `\=` for a cell that should start with a literal `=`.
+Tables are ordinary markdown tables. Cells that start with `=` are formulas: `=B2*C2`, `=SUM(D2:D9)`, `=IF(D7>300, "Over", "OK")`, references to other tables on the page by name (`=SUM(Trips!B2:B4)`, `='Weekly shopping'!D7`): a table's own name from its **⋯** menu → **Name** (kept as `<!-- burrow:name Trips -->` above it), else the heading above it, and the usual functions (SUM, AVERAGE, IF, SUMIFS, XLOOKUP, INDEX/MATCH, ROUND, dates and text). Write `\=` for a cell that should start with a literal `=`.
 
 Table settings are kept in hidden HTML comments on their own line right above the table, so other markdown viewers ignore them:
 

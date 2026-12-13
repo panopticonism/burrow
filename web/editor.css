@@ -828,3 +828,8 @@ mark.md-hl:not([class*="md-hl-"]) { background: none; }
 .bw-ccheck:disabled { cursor: default; }
 .bw-cdone { color: var(--muted); text-decoration: line-through; }
 @media (hover: none) and (pointer: coarse) { .bw-ccheck { width: 1.25em; height: 1.25em; } }
+
+.bw-tm-name { display: block; width: calc(100% - 16px); margin: 2px 8px 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 14px; }
+.bw-tm-name:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.bw-tm-hint { padding: 0 10px 6px; color: var(--muted); font-size: 12px; max-width: 240px; }
+.bw-tm-hint.bw-err { color: var(--danger, #c0392b); }

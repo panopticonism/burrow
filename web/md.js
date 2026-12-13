@@ -46,6 +46,12 @@ export const XWIDE = '<!-- burrow:extra-wide -->' // table using the main area's
 // the file's cells. A line that does not read exactly like this is kept as an ordinary paragraph.
 // On a table block: b.fmt, an array by column index of the entries' values as written ('kr:0').
 const FMT_LINE = /^<!--[ \t]+burrow:format[ \t]+(.*?)[ \t]+-->$/
+// A table's own name, for formulas on the page (Groceries!B2): `<!-- burrow:name Groceries -->` above it.
+// Without one, the heading above names it. On a table block: b.name.
+const NAME_LINE = /^<!--[ \t]+burrow:name[ \t]+(.+?)[ \t]+-->$/
+/** a name a table can take: 1–40 characters, no ! (it ends a reference), no brackets or comment ends */
+export const tableNameOk = s => typeof s === 'string' && s === s.trim() && /^[^!\[\]\n|<>]{1,40}$/.test(s) && !s.includes('--')
+export const nameLine = name => '<!-- burrow:name ' + name + ' -->'
 const CUR = /^[^\s\d:=<>"'`|\\%+\-.,][^\s:=<>"'`|\\%]{0,7}$/u
 const fmtCol = s => { let n = 0; for (const ch of s) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1 }
 const fmtName = c => { let s = ''; c++; while (c > 0) { const m = (c - 1) % 26; s = String.fromCharCode(65 + m) + s; c = (c - m - 1) / 26 } return s }
@@ -90,8 +96,14 @@ export function formatLine(fmt) {
   const a = normFmt(fmt)
   return a ? '<!-- burrow:format ' + a.map((v, c) => v == null ? null : fmtName(c) + '=' + v).filter(Boolean).join(' ') + ' -->' : ''
 }
-const metaOf = t => t === WIDE ? { t: 'wide', kind: true } : t === XWIDE ? { t: 'wide', kind: 'extra' } : (t = parseFormatLine(t)) ? { t: 'fmt', fmt: t } : null
-// marker lines (wide, format) from line i down to a table, one blank line allowed after each
+const metaOf = t => {
+  if (t === WIDE) return { t: 'wide', kind: true }
+  if (t === XWIDE) return { t: 'wide', kind: 'extra' }
+  const n = NAME_LINE.exec(t)
+  if (n) return tableNameOk(n[1]) ? { t: 'name', name: n[1] } : null
+  return (t = parseFormatLine(t)) ? { t: 'fmt', fmt: t } : null
+}
+// marker lines (name, wide, format) from line i down to a table, one blank line allowed after each
 function metaGroup(lines, i) {
   const items = []
   for (let k = i; ;) {
@@ -105,7 +117,7 @@ function metaGroup(lines, i) {
     k = j
   }
 }
-const metaSig = b => JSON.stringify([b.wide || null, !!(b.wide && b.wideSep), normFmt(b.fmt)])
+const metaSig = b => JSON.stringify([b.wide || null, !!(b.wide && b.wideSep), normFmt(b.fmt), b.name || null])
 
 export function mk(type = 'p', text = '', indent = 0, extra) {
   const b = { id: uid(), type, text, indent }
@@ -350,7 +362,8 @@ function region(lines, raws, base, out) {
       b = mk('table', '', indent, { rows, align })
       let meta = null
       if (wide) {
-        const w = wide.items.find(x => x.t === 'wide'), f = wide.items.find(x => x.t === 'fmt')
+        const w = wide.items.find(x => x.t === 'wide'), f = wide.items.find(x => x.t === 'fmt'), n = wide.items.find(x => x.t === 'name')
+        if (n) b.name = n.name
         if (w) { b.wide = w.kind; if (wide.items[wide.items.indexOf(w) + 1]?.t === 'blank') b.wideSep = true }
         if (f) b.fmt = f.fmt
         meta = { lines: raws.slice(wide.s, h), items: wide.items.map(x => ({ ...x, raw: raws[x.k], k: undefined })), sig: metaSig(b) }
@@ -508,7 +521,7 @@ function ser(bs, i, end, shift, L, ctx, base) {
     // a paragraph that reads as a table marker (wide, format) must not attach to the next table. One
     // kept as written before a table that has markers of its own was not attached in the file either.
     const nx = i + 1 < end ? bs[i + 1] : null
-    if (b.type === 'p' && nx?.type === 'table' && L.at(-1).startsWith(pad) && metaOf(L.at(-1).slice(pad.length)) && (!same || !(nx.wide || normFmt(nx.fmt))))
+    if (b.type === 'p' && nx?.type === 'table' && L.at(-1).startsWith(pad) && metaOf(L.at(-1).slice(pad.length)) && (!same || !(nx.wide || normFmt(nx.fmt) || nx.name)))
       L[L.length - 1] = pad + '\\' + L.at(-1).slice(pad.length)
     prev = b
     i++
@@ -537,6 +550,10 @@ function metaLines(b, pad, st) {
   if (!fmt) drop('fmt')
   else if (!f) items.push({ t: 'fmt', raw: pad + formatLine(fmt) })
   else if (JSON.stringify(f.fmt) !== JSON.stringify(fmt)) f.raw = /^[ \t]*/.exec(f.raw)[0] + formatLine(fmt)
+  const n = items.find(x => x.t === 'name')
+  if (!b.name) drop('name')
+  else if (!n) items.unshift({ t: 'name', raw: pad + nameLine(b.name) })
+  else if (n.name !== b.name) n.raw = /^[ \t]*/.exec(n.raw)[0] + nameLine(b.name)
   while (items[0]?.t === 'blank') items.shift()
   return items.map(x => x.raw)
 }

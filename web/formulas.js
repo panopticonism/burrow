@@ -4,9 +4,10 @@
 // (a literal leading "=" is written "\=" or put in a code span). References are A1 style:
 // columns A, B, …, row 1 is the header row, data starts at row 2. B2, B2:B9, C:C (the whole
 // column below the header, minus the formula's own cell), $B$2 (the $ only matters for
-// fill-down), and other tables by the nearest heading above them: Expenses!C2:C9,
-// 'Monthly budget'!B3. Names match case-insensitively; two different headings with the same
-// name are ambiguous (#REF!), and several tables under one heading go by the first.
+// fill-down), and other tables by name: Expenses!C2:C9, 'Monthly budget'!B3. A table's name is its
+// own (`<!-- burrow:name … -->` above it, set from the table menu), else the nearest heading above it.
+// Names match case-insensitively; two tables with the same own name, or two different headings with
+// the same name, are ambiguous (#REF!), and several tables under one heading go by the first.
 //
 // Numbers in cells are read the way people write them here: "12.345 kr", "1.234,56", "9,5 %",
 // "1 234,5", "1234.5", "-5", "−5", "$5", "€5", "10 NOK". A percent reads as a fraction (9,5 % is
@@ -359,16 +360,29 @@ export function pageTables(blocks) {
   let name = '', hid = -1
   blocks.forEach((b, i) => {
     if (/^h[1-6]$/.test(b.type)) { name = inlineToText(b.text || '').trim(); hid = i }
-    else if (b.type === 'table' && b.rows?.length) out.push({ id: b.id, name, hid, rows: b.rows })
+    else if (b.type === 'table' && b.rows?.length) out.push({ id: b.id, name: b.name || name, own: !!b.name, hid, rows: b.rows })
   })
   return out
+}
+
+/** tables -> name => its index, -1 when no table has it, -2 when it is ambiguous */
+export function tableIndex(tables) {
+  const own = new Map(), head = new Map()
+  tables.forEach((t, i) => {
+    const k = (t.name || '').toLowerCase()
+    if (!k) return
+    if (t.own) own.set(k, own.has(k) ? -2 : i)
+    else if (!head.has(k)) head.set(k, { i, hid: t.hid })
+    else if (head.get(k).hid !== t.hid) head.get(k).i = -2
+  })
+  return name => { const k = String(name).trim().toLowerCase(); return own.has(k) ? own.get(k) : head.get(k)?.i ?? -1 }
 }
 
 export const hasFormulas = tables => tables.some(t => t.rows.some(r => r.some(isFormula)))
 
 const refText = (a, b, cols) => cols ? `${a.ac ? '$' : ''}${colName(a.c)}:${b.ac ? '$' : ''}${colName(b.c)}`
   : `${a.ac ? '$' : ''}${colName(a.c)}${a.ar ? '$' : ''}${a.r + 1}` + (b ? `:${b.ac ? '$' : ''}${colName(b.c)}${b.ar ? '$' : ''}${b.r + 1}` : '')
-const sheetText = name => name == null ? '' : (/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) ? name : `'${name.replace(/'/g, "''")}'`) + '!'
+export const sheetText = name => name == null ? '' : (/^[\p{L}_][\p{L}\p{N}_.]*$/u.test(name) ? name : `'${name.replace(/'/g, "''")}'`) + '!'
 
 // ------------------------------------------------------------------ evaluation
 
@@ -381,24 +395,17 @@ const sheetText = name => name == null ? '' : (/^[\p{L}_][\p{L}\p{N}_.]*$/u.test
 export function evaluate(tables, opts = {}) {
   const today = opts.today instanceof Date ? opts.today : new Date()
   const page = pageStyle(tables)
-  const byName = new Map()
-  tables.forEach((t, i) => {
-    const k = t.name.toLowerCase()
-    if (!k) return
-    const e = byName.get(k)
-    if (!e) byName.set(k, { i, hid: t.hid })
-    else if (e.hid !== t.hid) e.amb = true
-  })
+  const find = tableIndex(tables)
   const plain = new Map(), memo = new Map(), state = new Map()
   const key = (ti, r, c) => ti + ':' + r + ':' + c
   const widths = new Map(), width = ti => { if (!widths.has(ti)) widths.set(ti, Math.max(0, ...tables[ti].rows.map(r => r.length))); return widths.get(ti) }
 
   function tableOf(name, ti) {
     if (name == null) return ti
-    const e = byName.get(name.trim().toLowerCase())
-    if (!e) fail('#REF!', `No table under a heading named “${name}”`)
-    if (e.amb) fail('#REF!', `More than one heading is named “${name}”`)
-    return e.i
+    const i = find(name)
+    if (i === -1) fail('#REF!', `No table is named “${name}”`)
+    if (i === -2) fail('#REF!', `More than one table is named “${name}”`)
+    return i
   }
 
   function cellValue(ti, r, c) {
@@ -952,15 +959,27 @@ export function adjustFormula(src, axis, map, opts = {}) {
  * For an inserted row, `insert` is its index (fill-down is the caller's business).
  */
 export function adjustPage(tables, ti, axis, map, insert) {
-  const name = tables[ti].name.toLowerCase(), same = tables.filter(t => t.name.toLowerCase() === name && t.hid !== tables[ti].hid).length === 0
+  const find = tableIndex(tables)
   tables.forEach((t, j) => {
     t.rows.forEach((row, r) => row.forEach((cell, c) => {
       if (!isFormula(cell)) return
-      const target = s => s == null ? j === ti : same && !!name && s.trim().toLowerCase() === name && tables.findIndex(x => x.name.toLowerCase() === name) === ti
+      const target = s => s == null ? j === ti : find(s) === ti
       const next = adjustFormula(cell, axis, map, { target, insert: j === ti ? insert : null, self: j === ti && axis === 'row' ? r : null })
       if (next !== cell) row[c] = next
     }))
   })
+}
+
+/**
+ * Table `ti` takes the name `to`: every formula on the page that names it follows (in place).
+ * Call before the table's name changes, while references still find it by the old one.
+ */
+export function renameTable(tables, ti, to) {
+  const find = tableIndex(tables)
+  for (const t of tables) t.rows.forEach(row => row.forEach((cell, c) => {
+    const next = rewrite(cell, x => x.sheet != null && find(x.sheet) === ti ? sheetText(to) + refText(x.a, x.b, x.cols) : null)
+    if (next !== cell) row[c] = next
+  }))
 }
 
 // ------------------------------------------------------------------ markdown

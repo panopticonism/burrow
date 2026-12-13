@@ -987,3 +987,24 @@ test('mentions, dates and reminders: atoms that keep their markdown', async () =
   assert.equal(dateLabel('2027-01-02', now), 'Jan 2, 2027')
 })
 
+
+test('a table name line above a table round-trips and edits in place', () => {
+  const md = 'Intro\n\n<!-- burrow:name Groceries -->\n<!-- burrow:wide -->\n| a | b |\n| - | - |\n| 1 | 2 |\n'
+  const bs = parse(md), t = bs.find(b => b.type === 'table')
+  assert.equal(t.name, 'Groceries')
+  assert.equal(t.wide, true)
+  assert.equal(serialize(bs), md)
+  t.name = 'Shop'
+  assert.equal(serialize(bs), md.replace('burrow:name Groceries', 'burrow:name Shop'))
+  delete t.name
+  assert.equal(serialize(bs), md.replace('<!-- burrow:name Groceries -->\n', ''))
+  const plain = parse('| a |\n| - |\n| 1 |\n')
+  plain[0].name = 'Table1'
+  assert.equal(serialize(plain), '<!-- burrow:name Table1 -->\n| a |\n| - |\n| 1 |\n')
+  // not a name: a bad one, or no table after it
+  for (const x of ['<!-- burrow:name a!b -->\n| a |\n| - |\n| 1 |\n', '<!-- burrow:name Lone -->\n\nText\n']) {
+    const p = parse(x)
+    assert.ok(!p.some(b => b.name), x)
+    assert.equal(serialize(p), x)
+  }
+})

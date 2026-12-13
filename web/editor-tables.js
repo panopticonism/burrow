@@ -1,9 +1,9 @@
 // Tables in the editor: drawing them, the + to add rows and columns, cell keys, the table menu and its
 // Format submenu. Their methods join the Editor's (installTables); `this` is the editor.
 import { asSheet } from './touch.js'
-import { colName, formatAs, isFormula, pageStyle } from './formulas.js'
+import { colName, formatAs, isFormula, pageStyle, pageTables, renameTable, sheetText } from './formulas.js'
 import { editTable, tableCan, widthOf } from './tables.js'
-import { fmtSpec, htmlToInline, inlineToHtml, inlineToText, mk, normFmt } from './md.js'
+import { fmtSpec, htmlToInline, inlineToHtml, inlineToText, mk, normFmt, tableNameOk } from './md.js'
 import { h, scrollParent } from './util.js'
 
 let capEmbed, onEdgeLine
@@ -21,6 +21,7 @@ const tmSvg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" 
 export const TM_IC = {
   more: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
   plus: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>',
+  name: tmSvg('<path d="M2.5 3.5h6.75l4.25 4.5-4.25 4.5H2.5z"/><circle cx="5.5" cy="8" r=".9"/>'),
   rowAbove: tmSvg('<rect x="2.5" y="8.5" width="11" height="5" rx="1"/><path d="M8 2.25v4.5M5.75 4.5h4.5"/>'),
   rowBelow: tmSvg('<rect x="2.5" y="2.5" width="11" height="5" rx="1"/><path d="M8 9.25v4.5M5.75 11.5h4.5"/>'),
   delRow: tmSvg('<rect x="2.5" y="5.5" width="11" height="5" rx="1"/><path d="M6.75 6.75l2.5 2.5M9.25 6.75l-2.5 2.5"/>'),
@@ -310,7 +311,8 @@ class TableMethods {
     const menu = h('div', 'menu bw-tmenu')
     menu.setAttribute('role', 'menu')
     menu.setAttribute('aria-label', 'Table')
-    let items = [], active = -1
+    let items = [], active = -1, naming = false
+    const inTable = !!this.els.get(id)?.contains(document.activeElement)
     const cellEl = () => this.els.get(id)?.querySelector(`.bw-cell[data-r="${at.r}"][data-c="${at.c}"]`)
     const fill = () => {
       const t = this.get(id)
@@ -353,6 +355,7 @@ class TableMethods {
       hr()
       const fmtName = !sp ? 'Auto' : sp.kind === 'num' ? 'Number' : sp.kind === 'pct' ? 'Percent' : sp.cur
       item({ label: 'Format', icon: TM_IC.format, sub: fmtName, cls: 'bw-tm-fmt', run: () => toFormat() })
+      if (!this.ro) item({ label: 'Name', icon: TM_IC.name, sub: t.name || 'None', run: () => toName() })
       hr()
       menu.append(h('div', 'bw-tm-label', 'Width'))
       for (const [w, label, icon] of [['fit', 'Fit to content', TM_IC.fit], ['full', 'Full width', TM_IC.full], ['extra', 'Extra wide', TM_IC.extra]])
@@ -397,9 +400,48 @@ class TableMethods {
         changed: () => { const a = active; fill(); setActive(a) },
       })
     }
+    // Name: the menu turns into a text field; Enter saves (formulas naming the table follow), Esc leaves
+    const toName = () => {
+      subClose()
+      const t = this.get(id)
+      if (!t) return
+      const ts = pageTables(this.blocks), me = ts.find(x => x.id === id)
+      const taken = new Set(ts.filter(x => x.id !== id && x.own).map(x => x.name.toLowerCase()))
+      let n = 1
+      while (taken.has('table' + n) || ts.some(x => x.name.toLowerCase() === 'table' + n && x.id !== id)) n++
+      naming = true; items = []; active = -1
+      doomed(null)
+      const inp = h('input', 'bw-tm-name'), hint = h('div', 'bw-tm-hint')
+      Object.assign(inp, { type: 'text', value: t.name || me?.name || 'Table' + n, maxLength: 40, spellcheck: false, autocomplete: 'off' })
+      inp.setAttribute('aria-label', 'Table name')
+      const problem = v => !v ? '' : !tableNameOk(v) ? 'Up to 40 characters, without ! [ ] | < > or --' : taken.has(v.toLowerCase()) ? 'Another table on this page has that name' : ''
+      const show = () => {
+        const v = inp.value.trim(), bad = problem(v)
+        hint.textContent = bad || (v ? 'In formulas: ' + sheetText(v) + 'B2' : 'No name: the heading above names it')
+        hint.classList.toggle('bw-err', !!bad)
+        inp.setAttribute('aria-invalid', String(!!bad))
+      }
+      inp.addEventListener('input', show)
+      inp.addEventListener('keydown', e => {
+        if (e.isComposing) return
+        if (e.key === 'Enter') {
+          const v = inp.value.trim()
+          if (problem(v)) return e.preventDefault()
+          close(inTable)
+          this.setTableName(this.get(id), v, inTable)
+        } else if (e.key === 'Escape') close(inTable)
+        else return
+        e.preventDefault(); e.stopPropagation()
+      })
+      menu.textContent = ''
+      menu.append(h('div', 'bw-tm-label', 'Table name'), inp, hint)
+      show()
+      place()
+      inp.focus(); inp.select()
+    }
     const subClose = () => { clearTimeout(hoverT); if (this.fmenu?.sub === menu) this.fmenu.close() }
     const onKey = e => {
-      if (e.isComposing) return
+      if (e.isComposing || naming) return
       if (this.fmenu?.sub === menu && this.fmenu.hasKeys()) return // the open Format submenu reads them
       const k = e.key
       if (k === 'Shift' || k === 'Control' || k === 'Alt' || k === 'Meta') return
@@ -419,7 +461,7 @@ class TableMethods {
       if (!a) return close()
       placeMenu(menu, a)
     }
-    menu.addEventListener('mousedown', e => e.preventDefault())
+    menu.addEventListener('mousedown', e => { if (e.target.tagName !== 'INPUT') e.preventDefault() })
     menu.addEventListener('pointermove', e => {
       const x = e.target.closest('.bw-tm-i')
       if (!x || !enabled(x) || items.indexOf(x) === active) return
@@ -475,6 +517,21 @@ class TableMethods {
     this.render({ id: b.id, at: { r, c } })
     const t = this.els.get(b.id)
     if (sc && t && top0 != null) sc.scrollTop += t.getBoundingClientRect().top - top0
+    this.changed()
+  }
+
+  // name the table for formulas (<!-- burrow:name … -->); '' drops the name. Formulas that name the table
+  // follow: to the new name, or to the heading above when the name is dropped. Undoable. `focus`: the
+  // caret goes back to the table's cell (it was there when the menu opened).
+  setTableName(b, name, focus = true) {
+    if (!b || (b.name || '') === name) return
+    const ts = pageTables(this.blocks), ti = ts.findIndex(x => x.id === b.id), hid = ts[ti]?.hid ?? -1
+    const to = name || (hid >= 0 ? inlineToText(this.blocks[hid].text || '').trim() : '')
+    this.record()
+    if (ti >= 0 && to) renameTable(ts, ti, to)
+    if (name) b.name = name; else delete b.name
+    const { r, c } = this.tableCol(b)
+    this.render(focus ? { id: b.id, at: { r, c } } : undefined)
     this.changed()
   }
 

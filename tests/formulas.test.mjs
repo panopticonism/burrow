@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { num, numInfo, formatNumber, pageStyle, tokenize, parseFormula, evaluate, pageTables, isFormula, hasFormulas, colName,
-  shiftFormula, adjustFormula, adjustPage, evalMarkdown, FUNCTIONS, formatAs, formatCell } from '../web/formulas.js'
+  shiftFormula, adjustFormula, adjustPage, evalMarkdown, FUNCTIONS, formatAs, formatCell, tableIndex, renameTable } from '../web/formulas.js'
 import { parse, serialize } from '../web/md.js'
 import { compute, render } from '../web/dashboard-finance.js'
 
@@ -377,4 +377,20 @@ test('a cell that is just a checkbox is TRUE or FALSE', () => {
   const md = '| Task | Done |\n| - | - |\n| Milk | [x] |\n| Bread | [ ] |\n| Eggs | [X] |\n| Note | [x] see list |\n| Done | =COUNTIF(B2:B5, TRUE) |\n| Open | =COUNTIF(B2:B5, FALSE) |\n| First | =IF(B2, "yes", "no") |\n'
   const rows = parse(evalMarkdown(md, '2026-11-23')).find(b => b.type === 'table').rows
   assert.deepEqual(rows.slice(5).map(r => r[1]), ['2', '1', 'yes'])
+})
+
+test('tables by their own names: SUM across tables, renaming follows', () => {
+  const md = 'Intro\n\n<!-- burrow:name Groceries -->\n| Item | Cost |\n| - | - |\n| Milk | 20 |\n| Bread | 35 |\n\n| What | Sum |\n| - | - |\n| Total | =SUM(Groceries!B2:B3) |\n| Twice | =groceries!B2*2 |\n| Nope | =Nothing!B2 |\n'
+  const total = m => parse(evalMarkdown(m, '2026-11-23')).filter(b => b.type === 'table')[1].rows.slice(1).map(r => r[1])
+  assert.deepEqual(total(md), ['55', '40', '#REF!'])
+  // an own name wins over the heading above
+  assert.deepEqual(total('## Groceries\n\n' + md.replace('burrow:name Groceries', 'burrow:name Food').replace(/Groceries!/g, 'Food!').replace('groceries!', 'Food!')), ['55', '40', '#REF!'])
+  // two tables with one own name are ambiguous
+  assert.equal(total(md.replace('| What | Sum |', '<!-- burrow:name Groceries -->\n| What | Sum |'))[0], '#REF!')
+  // renaming rewrites references to it, quoting names that need it
+  const bs = parse(md), ts = pageTables(bs)
+  renameTable(ts, 0, 'Weekly shop')
+  assert.deepEqual(ts[1].rows.slice(1).map(r => r[1]), ["=SUM('Weekly shop'!B2:B3)", "='Weekly shop'!B2*2", '=Nothing!B2'])
+  // a table without a name of its own or a heading can't be named in a reference
+  assert.deepEqual(tableIndex(pageTables(parse('| a |\n| - |\n| 1 |\n')))('Table1'), -1)
 })
