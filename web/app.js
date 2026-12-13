@@ -6,6 +6,7 @@ import * as IB from './inbox.js';
 import { asSheet, swipeDrawer, coarse } from './touch.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
+import { columns } from './dbcolumns.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -2700,114 +2701,8 @@ async function editBaseFile(bp, make) {
     catch (e) { if (e.status !== 409 || i >= 2) throw e; }
   }
 }
-// A change to many pages' front matter at once (a database's rows): f(frontmatter) -> new front
-// matter, each page from its latest text, a few at a time. Every page gets its own history entry.
-async function bulkFm(paths, f) {
-  paths = [...new Set(paths)];
-  const open = cur && !cur.file && paths.includes(cur.path) ? cur.path : null;
-  if (open) await flush();
-  let changed = 0, failed = 0;
-  const one = async path => {
-    for (let i = 0; i < 3; i++) {
-      let r;
-      try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); } catch { failed++; return; }
-      const fm = splitFrontmatter(r.content);
-      const next = fm && f(fm);
-      if (!fm || next === fm) return;
-      try { await api('PUT', '/api/note', { path, content: next + r.content.slice(fm.length), version: r.version }); changed++; return; }
-      catch (e) { if (e.status !== 409 || e.message === 'deleted') { failed++; return; } }
-    }
-    failed++;
-  };
-  const q = [...paths];
-  await Promise.all(Array.from({ length: Math.min(6, q.length) }, async () => { while (q.length) await one(q.shift()); }));
-  if (open && cur && cur.path === open && !cur.dirty) await reloadNote();
-  propsChanged();
-  return { changed, failed };
-}
-const rowsWord = n => n + (n === 1 ? ' row' : ' rows');
-function bulkToast(r, what) {
-  if (r.failed) toast(`${what} in ${rowsWord(r.changed)}; ${rowsWord(r.failed)} couldn’t be changed.`, 'err');
-  else if (r.changed) toast(`${what} in ${rowsWord(r.changed)}.`);
-}
-// a database's rows (and its templates), for changes that apply to all of them
-async function dbRowPaths(bp, dir) {
-  const B = await import('./bases.js');
-  const rows = (await propsRows()).filter(r => r.path?.startsWith(dir + '/') && B.dbRow(bp, r.path)).map(r => r.path);
-  return rows.concat(templatesIn(dir).map(t => t.path));
-}
-// A property renamed or retyped in one place changes everywhere: the base (columns, sorts, filters,
-// formulas) and the value in every row. `skip`: a page that makes the change itself (the open one).
-async function renameRows(paths, from, to) {
-  const r = await bulkFm(paths, fm => renameFm(fm, from, to));
-  bulkToast(r, `Renamed “${from}” to “${to}”`);
-}
-async function retypeRows(paths, key, type) {
-  if (!type || type === 'text' || type === 'relation') return;
-  const r = await bulkFm(paths, fm => retypeFm(fm, key, type));
-  bulkToast(r, `Converted “${key}”`);
-}
-async function removeRows(paths, key) {
-  const r = await bulkFm(paths, fm => removeFm(fm, key));
-  bulkToast(r, `Deleted “${key}”`);
-}
-// deleting a database's property is for every row: asks first (n: how many pages have it)
-async function confirmRemove(key, name, n, used) {
-  return askConfirm({
-    title: `Delete “${key}” from every row?`,
-    body: `It’s removed from ${n === 1 ? 'the 1 page' : `all ${n} pages`} of ${name} that have it, and from the table. Each page keeps it in its history.`
-      + (used ? ' Filters or formulas that use it will see it as empty.' : ''),
-    ok: 'Delete property', danger: true,
-  });
-}
-// how many of `paths` have property `key`
-async function countWith(paths, key) {
-  const rows = await propsRows(), set = new Set(paths);
-  return rows.filter(r => set.has(r.path) && typeof r.fm === 'string' && new RegExp('^' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*:', 'm').test(r.fm)).length;
-}
-// a property deleted inside a row's page: true when the page should drop it (asked, and the base
-// and the other rows done)
-async function removeColumn(bp, dir, key, skip) {
-  try {
-    const B = await import('./bases.js');
-    const paths = await dbRowPaths(bp, dir), n = await countWith(paths, key);
-    if (!await confirmRemove(key, base(dir), Math.max(n, 1), B.propUses(await baseText(bp), key))) return false;
-    await editBaseFile(bp, t => B.removePropFromBase(t, key));
-    await removeRows(paths.filter(p => p !== skip), key);
-    return true;
-  } catch (e) { toastErr(e); return false; }
-  finally { propsChanged(); }
-}
-async function renameColumn(bp, dir, from, to, skip) {
-  try {
-    const { renamePropInBase } = await import('./bases.js');
-    await editBaseFile(bp, t => renamePropInBase(t, from, to));
-    await renameRows((await dbRowPaths(bp, dir)).filter(p => p !== skip), from, to);
-  } catch (e) { toastErr(e); }
-  propsChanged();
-}
-// properties put in a new order in one row: every row and template takes it (a row without some of them
-// orders the ones it has). A few moves in a row make one change, a moment after the last.
-const reorderWait = new Map();
-function reorderColumns(bp, dir, keys, skip) {
-  clearTimeout(reorderWait.get(bp));
-  reorderWait.set(bp, setTimeout(async () => {
-    reorderWait.delete(bp);
-    try {
-      const r = await bulkFm((await dbRowPaths(bp, dir)).filter(p => p !== skip), fm => orderFm(fm, keys));
-      bulkToast(r, 'Reordered properties');
-    } catch (e) { toastErr(e); }
-    propsChanged();
-  }, 1200));
-}
-async function setColumnType(bp, dir, key, type, skip) {
-  try {
-    const { editBase } = await import('./bases.js');
-    await editBaseFile(bp, t => editBase(t, { type: 'property', id: key, key: 'type', value: type }));
-    await retypeRows((await dbRowPaths(bp, dir)).filter(p => p !== skip), key, type);
-  } catch (e) { toastErr(e); }
-  propsChanged();
-}
+const COL = columns({ page: () => cur, api, askConfirm, base, baseText, editBaseFile, flush, orderFm, propsChanged, propsRows, reloadNote, removeFm, renameFm, retypeFm, splitFrontmatter, templatesIn, toast, toastErr });
+
 async function refreshFields() {
   const seq = ++fieldsSeq, path = cur && !cur.file ? cur.path : null;
   if (!path || !editor) return;
@@ -2816,10 +2711,10 @@ async function refreshFields() {
   const d = dbOf(path);
   const db = d && {
     name: base(d.dir),
-    setType: editAt(d.bp) ? (k, t) => setColumnType(d.bp, d.dir, k, t, path) : null,
-    rename: editAt(d.bp) ? (k, to) => renameColumn(d.bp, d.dir, k, to, path) : null,
-    remove: editAt(d.bp) ? k => removeColumn(d.bp, d.dir, k, path) : null,
-    reorder: keys => reorderColumns(d.bp, d.dir, keys, path),
+    setType: editAt(d.bp) ? (k, t) => COL.setColumnType(d.bp, d.dir, k, t, path) : null,
+    rename: editAt(d.bp) ? (k, to) => COL.renameColumn(d.bp, d.dir, k, to, path) : null,
+    remove: editAt(d.bp) ? k => COL.removeColumn(d.bp, d.dir, k, path) : null,
+    reorder: keys => COL.reorderColumns(d.bp, d.dir, keys, path),
   };
   if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m, db);
 }
@@ -2840,13 +2735,13 @@ function baseData(path) {
     createNote: manageIn(parentOf(path)) ? (folder, props, tpl) => { if (!manageIn(folder)) throw new Error('You can’t add pages there.'); return createBaseNote(folder, props, tpl); } : null,
     templates: () => templatesIn(parentOf(path)),
     // a column renamed or retyped from the table: every row the base sees, and its templates
-    renameRows: editAt(path) ? (paths, from, to) => renameRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), from, to) : null,
-    retypeRows: editAt(path) ? (paths, key, type) => retypeRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), key, type) : null,
+    renameRows: editAt(path) ? (paths, from, to) => COL.renameRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), from, to) : null,
+    retypeRows: editAt(path) ? (paths, key, type) => COL.retypeRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), key, type) : null,
     // a property column deleted from the table: asks, then out of every row (and template)
     removeRows: editAt(path) ? async (paths, key, used) => {
       const all = paths.concat(templatesIn(parentOf(path)).map(t => t.path));
-      if (!await confirmRemove(key, base(path).replace(/\.base$/i, ''), Math.max(await countWith(all, key), 1), used)) return false;
-      return () => removeRows(all, key);
+      if (!await COL.confirmRemove(key, base(path).replace(/\.base$/i, ''), Math.max(await COL.countWith(all, key), 1), used)) return false;
+      return () => COL.removeRows(all, key);
     } : null,
     newDay: manageIn(parentOf(path)) ? tpl => newDay(parentOf(path), tpl) : null,
     deleteRow: S.canManage ? p => deleteRow(p) : null,
