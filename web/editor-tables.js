@@ -8,6 +8,13 @@ import { h, scrollParent } from './util.js'
 
 let capEmbed, onEdgeLine
 
+// A to-do in a cell: `[ ]` or `[x]` at its start shows a checkbox, then the rest of the cell. The text is
+// kept as written ("[X]" stays capital until it's toggled).
+const CELL_CHECK = /^\[([ xX])\](?: |$)/
+export const cellCheck = raw => { const m = CELL_CHECK.exec(String(raw ?? '')); return m && { on: m[1] !== ' ', mark: m[1], rest: String(raw).slice(m[0].length) } }
+// typed at the start of a cell: "[] ", "[ ] " or "[x] " (the space may be a no-break one)
+const TYPED_CHECK = /^\[([ xX]?)\][ \u00a0]/
+
 const CHECK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>'
 // the table menu's icons (16px, one stroke) and its row shortcuts
 const tmSvg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
@@ -75,7 +82,7 @@ class TableMethods {
         td.dataset.c = c
         if (b.align[c]) td.style.textAlign = b.align[c]
         if (isFormula(r[c])) this.fxShow(td, b)
-        else if (!(fmt && ri && this.nfShow(td, b))) { td.innerHTML = inlineToHtml(r[c]); capEmbed(td) }
+        else if (!(fmt && ri && this.nfShow(td, b))) this.cellShow(td, r[c])
         if (!this.ro) td.contentEditable = 'true'
         tr.append(td)
       }
@@ -154,9 +161,59 @@ class TableMethods {
   }
 
   // the cell's markdown from its DOM. A formula is kept as typed (no markdown escapes); a typed \= is a literal =.
+  /** a cell's text drawn in it: inline markdown, after a checkbox when it starts with one */
+  cellShow(td, raw) {
+    const k = cellCheck(raw)
+    td.classList.toggle('bw-ccell', !!k)
+    td.classList.toggle('bw-cdone', !!k?.on)
+    td.innerHTML = inlineToHtml(k ? k.rest : raw)
+    capEmbed(td)
+    if (!k) return
+    const w = h('span', 'bw-ccw'), x = h('input', 'bw-ccheck')
+    w.contentEditable = 'false'
+    x.type = 'checkbox'
+    x.checked = k.on
+    x.dataset.mark = k.mark
+    x.disabled = this.ro
+    x.setAttribute('aria-label', 'Done')
+    w.append(x)
+    td.prepend(w)
+  }
+
+  // "[] " typed at the start of a cell: it becomes a checkbox, the caret after it
+  cellCheckTyped(td, b, v) {
+    const m = !td.querySelector(':scope > .bw-ccw') && TYPED_CHECK.exec(v)
+    if (!m) return false
+    const raw = b.rows[+td.dataset.r][+td.dataset.c] = '[' + (m[1] || ' ') + '] ' + v.slice(m[0].length)
+    this.cellShow(td, raw)
+    const r = document.createRange()
+    r.setStartAfter(td.querySelector(':scope > .bw-ccw'))
+    r.collapse(true)
+    getSelection().removeAllRanges()
+    getSelection().addRange(r)
+    return true
+  }
+
+  // its checkbox toggled: one undo step
+  cellCheckToggled(x) {
+    const td = x.closest('.bw-cell'), b = td && this.get(td.closest('.bw-b').dataset.id)
+    if (!b || this.ro) return
+    this.record()
+    b.rows[+td.dataset.r][+td.dataset.c] = this.cellText(td)
+    td.classList.toggle('bw-cdone', x.checked)
+    this.changed()
+  }
+
   cellText(td) {
     const b = this.get(td.closest('.bw-b').dataset.id), r = +td.dataset.r, c = +td.dataset.c
     if ((td.classList.contains('bw-fx') && !td.classList.contains('bw-fx-edit')) || td.classList.contains('bw-nf')) return b.rows[r][c]
+    const box = td.querySelector(':scope > .bw-ccw .bw-ccheck')
+    if (box) {
+      const rest = td.cloneNode(true)
+      rest.querySelector(':scope > .bw-ccw').remove()
+      const mark = box.checked ? (/[xX]/.test(box.dataset.mark) ? box.dataset.mark : 'x') : ' '
+      return ('[' + mark + '] ' + htmlToInline(rest).replace(/\n/g, ' ').trim()).trimEnd()
+    }
     const v = htmlToInline(td).replace(/\n/g, ' ')
     if (isFormula(v)) return td.textContent.replace(/[\n ]/g, ' ')
     return v.startsWith('\\\\=') ? v.slice(1) : v

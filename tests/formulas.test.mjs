@@ -372,3 +372,9 @@ test('a cell starting with a highlight is not a formula', async () => {
   assert.equal(isFormula('=A1+1'), true)
   assert.equal(isFormula('='), true)
 })
+
+test('a cell that is just a checkbox is TRUE or FALSE', () => {
+  const md = '| Task | Done |\n| - | - |\n| Milk | [x] |\n| Bread | [ ] |\n| Eggs | [X] |\n| Note | [x] see list |\n| Done | =COUNTIF(B2:B5, TRUE) |\n| Open | =COUNTIF(B2:B5, FALSE) |\n| First | =IF(B2, "yes", "no") |\n'
+  const rows = parse(evalMarkdown(md, '2026-11-23')).find(b => b.type === 'table').rows
+  assert.deepEqual(rows.slice(5).map(r => r[1]), ['2', '1', 'yes'])
+})

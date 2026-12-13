@@ -1076,7 +1076,7 @@ export class Editor {
     if (el.classList.contains('bw-cell')) {
       const v = b.rows[+el.dataset.r][+el.dataset.c] = this.cellText(el)
       if (isFormula(v)) this.fxPaint(el, v)
-      else { el.innerHTML = inlineToHtml(v); capEmbed(el) }
+      else this.cellShow(el, v)
       el.focus({ preventScroll: true })
     } else {
       b.text = htmlToInline(el)
@@ -1855,7 +1855,7 @@ export class Editor {
   nfShow(td, b) {
     const r = +td.dataset.r, c = +td.dataset.c, raw = b.rows[r]?.[c]
     const text = r && !isFormula(raw) ? formatCell(raw, null, b.fmt?.[c], this.fxPage) : null
-    if (text == null) { if (td.classList.contains('bw-nf')) { td.classList.remove('bw-nf', 'bw-fx-num'); td.removeAttribute('title'); td.innerHTML = inlineToHtml(raw ?? ''); capEmbed(td) } return false }
+    if (text == null) { if (td.classList.contains('bw-nf')) { td.classList.remove('bw-nf', 'bw-fx-num'); td.removeAttribute('title'); this.cellShow(td, raw ?? '') } return false }
     const w = /^(\*\*\*|\*\*|\*|___|__|_|~~|==)(\S(?:.*\S)?)\1$/.exec(String(raw).trim())
     const html = w && numInfo(w[2]) ? inlineToHtml(w[1] + 'BWNF' + w[1]) : ''
     td.innerHTML = html.includes('BWNF') ? html.replace('BWNF', escapeHtml(text)) : escapeHtml(text)
@@ -1928,8 +1928,7 @@ export class Editor {
     td.classList.remove('bw-fx-edit')
     if (b && v != null && !isFormula(v)) {
       td.classList.remove('bw-fx')
-      td.innerHTML = inlineToHtml(v)
-      capEmbed(td)
+      this.cellShow(td, v)
       this.hydrateMath(td)
     }
     this.fxLive()
@@ -2526,6 +2525,7 @@ export class Editor {
     if ((tg.classList.contains('bw-cell') && tg.textContent[0] !== '=') || tg.classList.contains('bw-co-title')) this.mathTyped(e, tg)
     if (tg.classList.contains('bw-cell')) {
       const v = b.rows[+tg.dataset.r][+tg.dataset.c] = this.cellText(tg)
+      if (this.cellCheckTyped(tg, b, v)) return this.changed()
       this.fxTyped(tg, b, v)
     } else if (tg.classList.contains('bw-co-title')) {
       b.title = htmlToInline(tg).replace(/\n/g, ' ')
@@ -3337,6 +3337,7 @@ export class Editor {
   }
 
   onchange(e) {
+    if (e.target.classList.contains('bw-ccheck')) return this.cellCheckToggled(e.target)
     const c = this.ctx(e)
     if (!c || this.ro || !e.target.classList.contains('bw-check')) return
     this.record()

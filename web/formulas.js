@@ -408,9 +408,9 @@ export function evaluate(tables, opts = {}) {
     const k = key(ti, r, c)
     let v = plain.get(k)
     if (!v) {
-      const s = inlineToText(raw).trim()
-      const x = s ? numInfo(s) : null
-      v = !s ? BLANK : x ? N(x.n, x.f) : S(s)
+      const s = inlineToText(raw).trim(), ck = /^\[([ xX])\]$/.exec(s)
+      const x = s && !ck ? numInfo(s) : null
+      v = !s ? BLANK : ck ? B(ck[1] !== ' ') : x ? N(x.n, x.f) : S(s)
       plain.set(k, v)
     }
     return v
