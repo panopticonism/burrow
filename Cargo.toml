@@ -1,6 +1,6 @@
 [package]
 name = "burrow"
-version = "0.11.4"
+version = "0.11.5"
 edition = "2024"
 description = "Lightweight self-hosted markdown notes"
 license = "MIT"
