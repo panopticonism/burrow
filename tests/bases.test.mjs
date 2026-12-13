@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, makeResolver, evaluate, parseExpression, Link, propertyField, optionColor, COLORS, normType, dbRow, renameInExpr, renamePropInBase, removePropFromBase, propUses } from '../web/bases.js'
-import { fmSet } from '../web/md.js'
+import { fmSet } from '../web/fm.js'
 
 const NOW = new Date(2026, 10, 22, 12, 0, 0)
 const row = (path, fm, extra = {}) => ({ path, fm, size: 100, mtime: +new Date(2026, 10, 20), ctime: +new Date(2026, 0, 1), ...extra })

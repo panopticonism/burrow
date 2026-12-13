@@ -1,7 +1,8 @@
 // The properties panel: the page's front matter above its first block, one row per property, typed and
 // edited in place. Its methods join the Editor's (installProps); `this` is the editor.
 import { coarse } from './touch.js'
-import { convertProp, fmAdd, fmKeyOk, fmParse, fmRemove, fmRename, fmSet, fmWithInner, optionColor, orderFm, sanitizeHref, wikiTarget } from './md.js'
+import { optionColor, sanitizeHref } from './md.js'
+import { convertProp, fmAdd, fmKeyOk, fmParse, fmRemove, fmRename, fmSet, fmWithInner, orderFm, wikiTarget } from './fm.js'
 import { openMenu, openPicker, pill } from './picker.js'
 import { h } from './util.js'
 

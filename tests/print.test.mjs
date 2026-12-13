@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { propPairs, linkText, printUrl, safeFileName, exportHref, planImages, fileRef, relPath, rootTokens, minifyCss, cssUrls, replaceCssUrls, htmlDoc, escHtml } from '../web/print.js'
-import { fmParse } from '../web/md.js'
+import { fmParse } from '../web/fm.js'
 
 test('properties print as key/value text', () => {
   const fm = '---\ntags: [guide, "[[Projects/Burrow|Burrow]]"]\ndone: true\nnext: "[[Roadmap]]"\nupdated: 2026-11-23\nscore: 4.5\nempty:\n---\n'

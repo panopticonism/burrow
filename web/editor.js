@@ -3,8 +3,8 @@
 // islands. Native editing is only allowed inside one block's text; anything
 // that crosses blocks is applied to the model and re-rendered. The editor keeps
 // its own undo history (native undo never runs).
-import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT,
-  fmParse, blockIdOf, withBlockId, ID_TYPES, ID_AFTER, ownLineId, headingRef, embedInfo, HEADINGS, wikilinkMd, mathAt, mathSplit, fmtSpec } from './md.js'
+import { parse, serialize, inlineToHtml, inlineToText, htmlToInline, escapeInline, escapeHtml, sanitizeHref, olNumbers, mk, calloutKind, LIST, TEXT, blockIdOf, withBlockId, ID_TYPES, ID_AFTER, ownLineId, headingRef, embedInfo, HEADINGS, wikilinkMd, mathAt, mathSplit, fmtSpec } from './md.js'
+import { fmParse } from './fm.js'
 import { loadKatex, katexReady, mathHtml } from './math.js'
 import { propPairs, printUrl } from './print.js'
 import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'

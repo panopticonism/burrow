@@ -1,5 +1,6 @@
 import { Editor } from './editor.js';
-import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, removeFm, orderFm, parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
+import { parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
+import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, removeFm, orderFm } from './fm.js';
 import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';

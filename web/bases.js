@@ -1,6 +1,7 @@
 // Bases engine: Obsidian-style .base files (YAML subset), the filter/formula
 // expression language, and view evaluation. Pure ES module, no DOM.
-import { fmParse, optionColor, COLORS } from './md.js'
+import { optionColor, COLORS } from './md.js'
+import { fmParse } from './fm.js'
 export { optionColor, COLORS }
 
 const own = (o, k) => o != null && Object.prototype.hasOwnProperty.call(o, k)
