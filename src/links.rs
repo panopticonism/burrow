@@ -17,6 +17,21 @@ use crate::notes::{self, Node, basename, is_md, parent};
 // ---------- move mapping ----------
 
 /// `p` mapped through a move of `from` → `to`, or None if it isn't at/under `from`.
+/// `s` with each `[[…]]` (and `![[…]]`) replaced by `f` of what's between the brackets.
+pub fn map_wikilinks(s: &str, f: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("[[") {
+        let Some(e) = rest[i + 2..].find("]]") else { break };
+        let pre = &rest[..i];
+        out.push_str(pre.strip_suffix('!').unwrap_or(pre));
+        out.push_str(&f(&rest[i + 2..i + 2 + e]));
+        rest = &rest[i + 2 + e + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn remap(p: &str, from: &str, to: &str) -> Option<String> {
     if p == from {
         Some(to.to_string())

@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::api::{blocking, note_real};
 use crate::error::{ApiError, ApiResult, J, Q};
-use crate::history::{self, Writer, now_ms};
+use crate::history::{self, Writer};
+use crate::util::now_ms;
 use crate::notes::atomic_write;
 use crate::shares::{Scope, TO_OWNER};
 
@@ -171,21 +172,10 @@ fn rem_key(r: &Reminder) -> String {
 
 /// `[[Page|shown]]` -> "shown", `[[Page#Part]]` -> "Page › Part" (and `![[…]]` the same).
 fn unwiki(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(i) = rest.find("[[") {
-        let Some(e) = rest[i + 2..].find("]]") else { break };
-        let inner = &rest[i + 2..i + 2 + e];
-        out.push_str(rest[..i].strip_suffix('!').unwrap_or(&rest[..i]));
-        let shown = match inner.split_once('|') {
-            Some((_, a)) if !a.trim().is_empty() => a.trim().to_string(),
-            _ => inner.split('|').next().unwrap_or("").replacen('#', " › ", 1).trim().to_string(),
-        };
-        out.push_str(&shown);
-        rest = &rest[i + 2 + e + 2..];
-    }
-    out.push_str(rest);
-    out
+    crate::links::map_wikilinks(s, |inner| match inner.split_once('|') {
+        Some((_, a)) if !a.trim().is_empty() => a.trim().to_string(),
+        _ => inner.split('|').next().unwrap_or("").replacen('#', " › ", 1).trim().to_string(),
+    })
 }
 
 /// A line as a notice shows it: the markup taken off, short.
@@ -294,9 +284,7 @@ fn write_json<T: Serialize>(p: &Path, v: &T) {
 }
 
 fn new_id() -> String {
-    use rand::Rng;
-    let mut r = rand::rng();
-    (0..12).map(|_| char::from_digit(r.random_range(0..16), 16).unwrap()).collect()
+    crate::auth::random_hex(6)
 }
 
 /// Title of a page for a notice: its file name.

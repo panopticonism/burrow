@@ -7,11 +7,12 @@
 //! a [`Cache`] keyed by path and file stamp, so repeated keystrokes don't
 //! re-read the vault.
 
+use crate::util::now_ms;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::State;
@@ -403,18 +404,7 @@ fn strip_markers(line: &str) -> std::borrow::Cow<'_, str> {
 
 /// `[[target|alias]]` → alias, `[[target]]` / `![[target]]` → target.
 fn unwiki(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(a) = rest.find("[[") {
-        let Some(e) = rest[a + 2..].find("]]") else { break };
-        let inner = &rest[a + 2..a + 2 + e];
-        let pre = &rest[..a];
-        out.push_str(pre.strip_suffix('!').unwrap_or(pre));
-        out.push_str(inner.split_once('|').map(|(_, al)| al).unwrap_or(inner));
-        rest = &rest[a + 2 + e + 2..];
-    }
-    out.push_str(rest);
-    out
+    crate::links::map_wikilinks(s, |inner| inner.split_once('|').map_or(inner, |(_, al)| al).to_string())
 }
 
 /// Cleaned display text of a body line and whether it's a heading.
@@ -1048,9 +1038,6 @@ pub fn root_files(root: &Path, scope: &Scope, i: usize, under: Option<&str>) -> 
         .collect())
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
 
 /// Search the notes in `scope`.
 pub fn search(st: &AppState, scope: &Scope, q: &str, limit: usize) -> ApiResult<Results> {

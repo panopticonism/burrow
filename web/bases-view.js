@@ -3,11 +3,10 @@
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
 import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows } from './bases.js'
 import { fmParse, fmKeyOk } from './md.js'
-import { asSheet } from './touch.js'
+import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'
-const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
+import { h, parentOf, scrollParent } from './util.js'
 
-const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
 const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
 const IC = {
   up: svg('<path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7"/>'), down: svg('<path d="M8 3.5v9M4.5 9L8 12.5 11.5 9"/>'),
@@ -63,16 +62,8 @@ const sizeOf = v => {
 const WIDTHS = { full: ['Full width', 'Use the text column’s width'], extra: ['Extra wide', 'Use the whole page width'], fit: ['Fit to content', 'Shrink to fit the columns'] }
 const widthOf = (v, w) => w === 'extra' || (w === 'fit' && v.type === 'table') ? w : 'full'
 // nearest ancestor that scrolls vertically (the app's main area), else the document
-function scrollParent(el) {
-  for (let p = el?.parentElement; p; p = p.parentElement) {
-    const o = getComputedStyle(p).overflowY
-    if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p
-  }
-  return document.scrollingElement
-}
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 const stemOf = p => String(p || '').split('/').pop().replace(/\.[^.]+$/, '')
-const parentOf = p => { const i = String(p).lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i) }
 // a front matter key for a property id; null for file.*, formula.* and this.*
 export function propKey(id) {
   const s = String(id || '')

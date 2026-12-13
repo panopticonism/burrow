@@ -1,0 +1,32 @@
+// Small DOM and formatting helpers shared by the app's modules.
+
+export const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
+
+export const parentOf = p => { const i = String(p).lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i) }
+
+export const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
+
+// Scroll `list` just enough to show `item`.
+export function inList(list, item) {
+  const top = item.offsetTop - list.clientTop, bottom = top + item.offsetHeight
+  if (top < list.scrollTop) list.scrollTop = top
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight
+}
+
+export function scrollParent(el) {
+  for (let p = el?.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY
+    if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p
+  }
+  return document.scrollingElement
+}
+
+const RTF = typeof Intl !== 'undefined' && new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
+const UNITS = [['year', 31557600], ['month', 2629800], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]
+
+// "just now", "5 min. ago", "yesterday"…; weeks only when asked.
+export function rel(t, weeks = false) {
+  const s = (Date.now() - t) / 1000
+  if (s < 45) return 'just now'
+  for (const [u, n] of UNITS) if ((weeks || u !== 'week') && (s >= n || u === 'minute')) return RTF.format(-Math.round(s / n), u)
+}

@@ -1,6 +1,7 @@
 // Version history: a side panel with a line + word diff. Lazy-loaded by app.js.
 
 // ---------- diff (pure; tests/history.test.mjs) ----------
+import { rel } from './util.js'
 const CAP = 1200 // edit distance past which the middle is shown as one replace
 function myers(a, b) {
   const n = a.length, m = b.length, max = Math.min(n + m, CAP), off = max + 1
@@ -103,12 +104,6 @@ let P = null
 const PAGE = 60
 const bytes = s => new TextEncoder().encode(s).length
 const day0 = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return +d }
-const RTF = typeof Intl !== 'undefined' && new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
-function rel(t) {
-  const s = (Date.now() - t) / 1000
-  if (s < 45) return 'just now'
-  for (const [u, n] of [['minute', 60], ['hour', 3600], ['day', 86400], ['month', 2629800], ['year', 31557600]].reverse()) if (s >= n || u === 'minute') return RTF.format(-Math.round(s / n), u)
-}
 function dayName(t) {
   const d = Math.round((day0(Date.now()) - day0(t)) / 864e5), x = new Date(t)
   return d === 0 ? 'Today' : d === 1 ? 'Yesterday' : x.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: x.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })

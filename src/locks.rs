@@ -9,11 +9,11 @@
 //! for the owner, else a user id). Unlocks live in memory, per browser (`burrow_unlock` cookie), each
 //! for 15 minutes after the last use of something inside (or until Lock now, or the browser closes).
 
+use crate::util::now_ms;
 use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::State;
@@ -51,9 +51,6 @@ pub struct Locks {
     pub limiter: Option<crate::users::Limiter>,
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
 
 fn file(st: &AppState) -> std::path::PathBuf {
     st.root.join(".burrow").join("locks.json")

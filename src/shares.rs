@@ -585,7 +585,7 @@ impl Scope {
         }
         for (p, t) in &self.open {
             if crate::notes::is_at_or_under(real, p) {
-                t.store(crate::locks::now_ms() + crate::locks::IDLE_MS, std::sync::atomic::Ordering::Relaxed);
+                t.store(crate::util::now_ms() + crate::locks::IDLE_MS, std::sync::atomic::Ordering::Relaxed);
             }
         }
         Ok(())

@@ -4,6 +4,7 @@ import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
 import { asSheet, swipeDrawer, coarse } from './touch.js';
+import { position, restore } from './scrollpos.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -847,43 +848,15 @@ async function loadTree() {
   refreshShared(); // shares follow moves and deletes on the server
 }
 
-// ---------- where you were on the page: the app opens the last page at the same spot. Kept on this device
-// as the first block in sight (its index, and how far it sits from the top of the view), which holds while
-// images and embedded tables above it load; a viewer (an image, a PDF) keeps its scroll offset.
 let posTimer = null;
 function savePosSoon() { if (!posTimer) posTimer = setTimeout(() => { posTimer = null; savePos(); }, 250); }
 function savePos() {
-  if (!cur || !U.scroll || restoringPos) return;
-  const st = U.scroll.getBoundingClientRect().top, y = U.scroll.scrollTop, p = { path: cur.path, y };
-  if (!cur.file && editor) {
-    const i = editor.blocks.findIndex(b => { const e = editor.els.get(b.id); return e && e.isConnected && e.getBoundingClientRect().bottom > st + 1; });
-    const e = i >= 0 && editor.els.get(editor.blocks[i].id);
-    if (e) { p.i = i; p.off = Math.round(e.getBoundingClientRect().top - st); }
-  }
-  lsSet('pos', p);
+  const p = cur && U.scroll && position(U.scroll, cur.file ? null : editor);
+  if (p) lsSet('pos', { path: cur.path, ...p });
 }
-let restoringPos = false;
 function restorePos(path) {
   const p = lsGet('pos', null);
-  if (!p || p.path !== path || !cur || cur.path !== path || !U.scroll) return;
-  const apply = () => {
-    if (!cur || cur.path !== path) return;
-    const b = !cur.file && editor && p.i != null ? editor.blocks[p.i] : null, e = b && editor.els.get(b.id);
-    restoringPos = true;
-    if (e && e.isConnected) U.scroll.scrollTop += e.getBoundingClientRect().top - U.scroll.getBoundingClientRect().top - p.off;
-    else U.scroll.scrollTop = p.y || 0;
-    requestAnimationFrame(() => { restoringPos = false; });
-  };
-  apply();
-  // what loads after the page (images, tables, embeds) moves it: keep it there for a few seconds, until
-  // you scroll or touch anything yourself
-  const ro = new ResizeObserver(apply), stop = () => {
-    ro.disconnect(); clearTimeout(t);
-    for (const k of ['wheel', 'touchstart', 'pointerdown', 'keydown']) removeEventListener(k, stop, true);
-  };
-  ro.observe(U.page); ro.observe(U.viewer);
-  const t = setTimeout(stop, 4000);
-  for (const k of ['wheel', 'touchstart', 'pointerdown', 'keydown']) addEventListener(k, stop, { capture: true, passive: true });
+  if (p && p.path === path && cur && cur.path === path) restore(U.scroll, cur.file ? null : editor, p, [U.page, U.viewer], () => cur && cur.path === path);
 }
 
 function openSet() { return new Set(lsGet('open', [])); }
@@ -1211,6 +1184,7 @@ async function paintDaybar() {
     ...(toToday ? [el('button.day-today', { type: 'button', text: 'Today', onclick: () => openDay(dir) })] : []));
 }
 
+// ---------- create, duplicate, move, delete ----------
 async function createNote(dir) {
   try {
     const r = await api('POST', '/api/note', { path: join(dir, 'Untitled.md'), unique: true });

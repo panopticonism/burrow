@@ -28,7 +28,8 @@ use crate::AppState;
 use crate::api::blocking;
 use crate::auth::SHARE_HEADER;
 use crate::error::{ApiError, ApiResult, J, Q};
-use crate::history::{self, now_ms, trash_sibling};
+use crate::history::{self, trash_sibling};
+use crate::util::now_ms;
 use crate::notes::{self, atomic_write, basename, clean, is_md, parent, resolve};
 
 type St = State<Arc<AppState>>;

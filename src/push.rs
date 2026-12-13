@@ -134,7 +134,7 @@ pub fn subscribe(st: &AppState, to: &str, endpoint: &str, p256dh: &str, auth: &s
     let _l = lock().lock().unwrap();
     let mut s = load(st);
     s.subs.retain(|x| x.endpoint != endpoint);
-    s.subs.push(Sub { to: to.into(), endpoint: endpoint.into(), p256dh: p256dh.into(), auth: auth.into(), origin, at: crate::history::now_ms() });
+    s.subs.push(Sub { to: to.into(), endpoint: endpoint.into(), p256dh: p256dh.into(), auth: auth.into(), origin, at: crate::util::now_ms() });
     // the newest few per account
     let mine: Vec<usize> = s.subs.iter().enumerate().filter(|(_, x)| x.to == to).map(|(i, _)| i).collect();
     if mine.len() > MAX_SUBS {

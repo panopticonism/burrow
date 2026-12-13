@@ -389,7 +389,7 @@ fn main() {
             tokio::spawn(async move {
                 loop {
                     let s = st.clone();
-                    let n = tokio::task::spawn_blocking(move || trash::purge_older(&s, s.trash_days, history::now_ms())).await.unwrap_or(0);
+                    let n = tokio::task::spawn_blocking(move || trash::purge_older(&s, s.trash_days, crate::util::now_ms())).await.unwrap_or(0);
                     if n > 0 {
                         println!("burrow: removed {n} item(s) older than {} days from the trash", st.trash_days);
                     }
@@ -478,3 +478,5 @@ mod users_tests;
 #[cfg(test)]
 #[path = "multiuser_tests.rs"]
 mod multiuser_tests;
+mod pagetext;
+mod util;

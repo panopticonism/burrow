@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::api::{blocking, note_real};
 use crate::error::{ApiError, ApiResult, J, Q};
-use crate::history::{self, Writer, now_ms};
+use crate::history::{self, Writer};
+use crate::util::now_ms;
 use crate::notes::atomic_write;
 use crate::shares::Scope;
 
@@ -105,9 +106,7 @@ fn store(st: &AppState, real: &str, d: &Doc) -> ApiResult<()> {
 }
 
 fn new_id() -> String {
-    use rand::Rng;
-    let mut r = rand::rng();
-    (0..12).map(|_| char::from_digit(r.random_range(0..16), 16).unwrap()).collect()
+    crate::auth::random_hex(6)
 }
 
 fn clip(s: &str, n: usize) -> String {

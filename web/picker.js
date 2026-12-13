@@ -2,9 +2,9 @@
 // search or create an option, pick one (select) or several (multi-select), colour an option.
 // Styles: bases.css (.bv-pop, .bv-sel, .bv-pill, .bv-opt…).
 import { optionColor, COLORS } from './md.js'
-import { asSheet } from './touch.js'
+import { asSheet, coarse } from './touch.js'
+import { h } from './util.js'
 
-const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
 const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
 const IC = {
   x: svg('<path d="M5 5l6 6M11 5l-6 6"/>'),
@@ -13,7 +13,6 @@ const IC = {
   back: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
 }
 export const COLOR_LABEL = { gray: 'Gray', brown: 'Brown', orange: 'Orange', yellow: 'Yellow', green: 'Green', blue: 'Blue', purple: 'Purple', pink: 'Pink', red: 'Red' }
-const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // no auto-focus on phones (it pops up the keyboard)
 
 /** an option's coloured pill */
 export function pill(text, color) { const p = h('span', 'bv-pill bv-c-' + (color || optionColor(text)), text); p.title = text; return p }

@@ -3,15 +3,10 @@
 // and is found in the page again whenever the page changes. Found ones are highlighted with the CSS Custom
 // Highlight API, which marks text without touching the editor's DOM. Talks to the shell through `ctx`.
 
+import { rel } from './util.js'
 const CONTEXT = 64
 let C = null // {ctx, path, threads, open, draft, active, showResolved, panel, ranges, seq}
 
-const RTF = typeof Intl !== 'undefined' && new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
-function rel(t) {
-  const s = (Date.now() - t) / 1000
-  if (s < 45) return 'just now'
-  for (const [u, n] of [['year', 31557600], ['month', 2629800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n || u === 'minute') return RTF.format(-Math.round(s / n), u)
-}
 const when = t => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 // ---------------------------------------------------------------- the page's text

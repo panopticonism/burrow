@@ -1,7 +1,8 @@
 // Quick switcher (⌘P / ⌘O): jump to a note, file or folder by fuzzy name.
 // Lazy-loaded (and preloaded on idle) by app.js, which passes its helpers as
 // `ctx`. Everything runs over the tree the app already holds: no network on open.
-const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
+
+import { coarse } from './touch.js'
 
 // ---------- fuzzy scorer (pure; tests/switcher.test.mjs) ----------
 // One folded char per UTF-16 unit, so match indices line up with the original.

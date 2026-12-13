@@ -841,7 +841,7 @@ pub(crate) fn write_versioned(st: &AppState, real: &str, content: &str, expected
         _ => {}
     }
     if let Some(cur) = &cur {
-        let now = history::now_ms();
+        let now = crate::util::now_ms();
         if let Err(e) = history::before_write(&st.root, real, cur, content.as_bytes(), w, now, st.history_days) {
             eprintln!("history: snapshot of {real} failed: {e}");
         }

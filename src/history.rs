@@ -4,11 +4,11 @@
 //! `head.json` in the same folder remembers who wrote the current text when
 //! that was not the owner, so each snapshot is labelled with its author.
 
+use crate::util::now_ms;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::State;
@@ -36,9 +36,6 @@ const KEEP_NEWEST: usize = 20;
 const OWNER: &str = "owner";
 const HEAD: &str = "head.json";
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
 
 /// Who is writing: `"owner"` or `"share:<first 8 chars of token>"`, plus the
 /// share root's name for labels.

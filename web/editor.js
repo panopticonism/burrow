@@ -13,12 +13,12 @@ import { attachLinks } from './links.js'
 import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
 import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, formatAs, numInfo } from './formulas.js'
 import { editTable, tableCan, widthOf } from './tables.js'
-import { asSheet } from './touch.js'
+import { asSheet, coarse } from './touch.js'
 import { openPicker, openMenu, pill } from './picker.js'
 import { attachKeyBar } from './kbbar.js'
 import { attachFmtBar } from './fmtbar.js'
 import { attachHandle } from './handle.js'
-const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
+import { scrollParent } from './util.js'
 // an element that brings up the on-screen keyboard when focused
 const isTextField = e => !!e && e.nodeType === 1 && (e.isContentEditable || e.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color])') && !e.readOnly)
 
@@ -124,7 +124,6 @@ function restyle(raw, k) {
   return k.toUpperCase()
 }
 const toPara = b => { b.type = 'p'; for (const k of ['kind', 'kindRaw', 'title', 'fold']) delete b[k] }
-// property icons (16px, 1.5 stroke)
 const pi = d => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
 const PICON = {
   text: pi('<path d="M3 4h10M3 8h10M3 12h6"/>'),
@@ -459,13 +458,6 @@ function dashboardHtml(blocks) {
 }
 
 // nearest ancestor that scrolls vertically (the app's main area), else the document
-function scrollParent(el) {
-  for (let p = el?.parentElement; p; p = p.parentElement) {
-    const o = getComputedStyle(p).overflowY
-    if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) return p
-  }
-  return document.scrollingElement
-}
 
 export class Editor {
   constructor(rootEl, opts = {}) {

@@ -1,10 +1,6 @@
 // scroll an item into view within its own scrolling list, never the page around it
-function inList(list, item) {
-  const top = item.offsetTop - list.clientTop, bottom = top + item.offsetHeight
-  if (top < list.scrollTop) list.scrollTop = top
-  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight
-}
 // burrow links: hover card, ⌘K / [[ picker, click-to-open. Talks to the editor only through its public API.
+import { inList } from './util.js'
 const svg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
 const IC = {
   page: svg('M4 1.75h5.25l3 3v9.5H4zM9 1.75V5h3.25'),

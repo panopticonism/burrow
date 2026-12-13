@@ -3,6 +3,7 @@
 // it and is read as a date too ("tomorrow 3pm", "fri", "dec 10"). A click on a date or reminder changes it.
 // Talks to the editor only through its public API; who can be mentioned comes from editor.linkOpts.people().
 import { parseWhen, dateLabel, timeLabel, isoDate, reminderAt } from './md.js'
+import { inList, initials } from './util.js'
 
 const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
 const svg = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
@@ -10,12 +11,6 @@ const IC = {
   date: svg('<rect x="3.5" y="4.5" width="13" height="12" rx="2"/><path d="M3.5 8.5h13M7 3v3M13 3v3"/>'),
   remind: svg('<circle cx="10" cy="11" r="5.5"/><path d="M10 8.5V11l1.75 1.25M4 4.5l2-1.5M16 4.5l-2-1.5"/>'),
   page: svg('<path d="M5 2.75h6.25l3.75 3.75v10.75H5zM11 2.75V6.5h3.75"/>'),
-}
-const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
-function inList(list, item) {
-  const top = item.offsetTop - list.clientTop, bottom = top + item.offsetHeight
-  if (top < list.scrollTop) list.scrollTop = top
-  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight
 }
 const fold = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
 

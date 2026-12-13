@@ -2,7 +2,8 @@
 // parses (words, "phrases", -exclude, in:Folder, tag:x, key:value). Lazy-loaded
 // (and preloaded on idle) by app.js, which passes its helpers as `ctx`.
 // Note text only ever reaches the DOM as text nodes.
-const coarse = () => matchMedia('(hover: none) and (pointer: coarse)').matches // phones/tablets: no auto-focus on search fields (it pops up the keyboard)
+
+import { coarse } from './touch.js'
 
 // ---------- query tokens (pure) ----------
 // The query string is the single source of truth: filter pickers append

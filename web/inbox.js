@@ -3,19 +3,13 @@
 // zone (reminders fire in it); turns Web Push on or off for this device. Talks to the shell through `ctx`:
 // {el, I, api, toastErr, placePop, closePop, popEl(), openPage(path), badge(n)}.
 import { dateLabel, timeLabel } from './md.js'
+import { rel, initials } from './util.js'
 
 let ctx = null, unread = 0, timer = 0, tzSent = false, key = null
 
-const RTF = typeof Intl !== 'undefined' && new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' })
-function rel(t) {
-  const s = (Date.now() - t) / 1000
-  if (s < 45) return 'just now'
-  for (const [u, n] of [['year', 31557600], ['month', 2629800], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s >= n || u === 'minute') return RTF.format(-Math.round(s / n), u)
-}
 const whenLabel = w => { const [d, t] = String(w || '').split(' '); return d ? dateLabel(d) + (t ? ' ' + timeLabel(t) : '') : '' }
 // "⏰ 2026-12-10 15:00" and "📅 2026-12-10" as the page shows them ("⏰ Tomorrow 3:00 PM")
 const pretty = t => String(t).replace(/(⏰|📅)\uFE0F? ?(\d{4}-\d{2}-\d{2})(?: ([01]\d|2[0-3]):([0-5]\d))?/gu, (m, e, d, h, mi) => e + ' ' + dateLabel(d) + (e === '⏰' && h ? ' ' + timeLabel(h + ':' + mi) : ''))
-const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()
 
 export function start(c) {
   ctx = c
@@ -98,7 +92,7 @@ function draw(items) {
       el('span.ib-body', {},
         el('span.ib-line', {}, ...line),
         n.text && el('span.ib-text', { text: pretty(n.text) }),
-        el('span.ib-meta', {}, n.kind === 'reminder' && n.when ? whenLabel(n.when) + ' · ' : '', el('time', { text: rel(n.at), datetime: new Date(n.at).toISOString(), title: new Date(n.at).toLocaleString() }))),
+        el('span.ib-meta', {}, n.kind === 'reminder' && n.when ? whenLabel(n.when) + ' · ' : '', el('time', { text: rel(n.at, true), datetime: new Date(n.at).toISOString(), title: new Date(n.at).toLocaleString() }))),
       !n.read && el('span.ib-dot', { 'aria-label': 'Unread' }))
     row.addEventListener('click', async () => {
       if (!n.read) { n.read = true; ctx.api('POST', '/api/inbox', { op: 'read', id: n.id }).then(r => setUnread(r.unread || 0), () => {}) }

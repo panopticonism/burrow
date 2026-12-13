@@ -3,6 +3,7 @@
 // Every view has its own URL (see trashRoute in app.js); moving between them
 // pushes a history entry, so the browser's Back and Forward work.
 
+import { parentOf } from './util.js'
 let T = null
 
 // ---------- formatting and routes (pure) ----------
@@ -17,7 +18,6 @@ export function dayName(t, now = Date.now()) {
 const hm = t => new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
 const isNote = p => /\.md$/i.test(p)
 const base = p => p.slice(p.lastIndexOf('/') + 1)
-const parentOf = p => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
 const noMd = n => n.replace(/\.md$/i, '')
 // What a row calls the item: notes without .md.
 export const display = it => (!it.is_dir && isNote(it.name) ? noMd(it.name) : it.name)

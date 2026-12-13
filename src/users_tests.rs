@@ -926,8 +926,8 @@ async fn owner_cannot_reach_private_notes() {
     assert_eq!(t.post("/api/trash/empty", &o, json!({})).await.s, 200);
     assert!(ut.join(&tid).is_file());
     // Retention purges it by the same rules.
-    assert_eq!(crate::trash::purge_older(&t.st, 1, crate::history::now_ms() - 1000), 0);
-    assert_eq!(crate::trash::purge_older(&t.st, 1, crate::history::now_ms() + 2 * crate::trash::DAY_MS), 1);
+    assert_eq!(crate::trash::purge_older(&t.st, 1, crate::util::now_ms() - 1000), 0);
+    assert_eq!(crate::trash::purge_older(&t.st, 1, crate::util::now_ms() + 2 * crate::trash::DAY_MS), 1);
     assert!(!ut.join(&tid).exists());
     // Owner moves don't touch her space; her own moves rewrite her links only.
     assert_eq!(t.post("/api/move", &o, json!({ "from": "Recipes", "to": "Food" })).await.s, 200);

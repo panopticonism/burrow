@@ -1,0 +1,304 @@
+//! Edits the MCP tools make to a page's markdown: templates filled in, properties set, text added under
+//! a heading or replaced, headings told apart. Text in, text out.
+
+/// `{{title}}`, `{{date}}` and `{{time}}` filled in (`fromTemplate` in app.js).
+pub fn fill_template(text: &str, title: &str, date: &str, time: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("{{") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let hit = after.find("}}").and_then(|j| {
+            let v = match after[..j].trim().to_ascii_lowercase().as_str() {
+                "title" => title,
+                "date" => date,
+                "time" => time,
+                _ => return None,
+            };
+            Some((v, j))
+        });
+        match hit {
+            Some((v, j)) => {
+                out.push_str(v);
+                rest = &after[j + 2..];
+            }
+            None => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `props` added to the front matter where it lacks them (`withProps` in app.js).
+pub fn with_props(text: &str, props: &[(String, String)]) -> String {
+    if props.is_empty() {
+        return text.to_string();
+    }
+    let line = |(k, v): &(String, String)| format!("{}: {v}", crate::bases::yaml_str(k));
+    let first = text.split_inclusive('\n').next().unwrap_or("");
+    let fm_end = (first.trim_end() == "---").then(|| {
+        let mut at = first.len();
+        for l in text[first.len()..].split_inclusive('\n') {
+            if l.trim_end() == "---" {
+                return Some(at);
+            }
+            at += l.len();
+        }
+        None
+    });
+    let Some(Some(end)) = fm_end else {
+        return format!("---\n{}\n---\n{text}", props.iter().map(line).collect::<Vec<_>>().join("\n"));
+    };
+    let have: Vec<&str> = text[first.len()..end]
+        .lines()
+        .filter(|l| l.chars().next().is_some_and(|c| !c.is_whitespace() && c != '#' && c != ':'))
+        .filter_map(|l| l.split_once(':').map(|(k, _)| k.trim()))
+        .collect();
+    let add: Vec<String> = props.iter().filter(|(k, _)| !have.iter().any(|h| h == k || h.trim_matches('"') == k)).map(line).collect();
+    if add.is_empty() {
+        return text.to_string();
+    }
+    format!("{first}{}\n{}", add.join("\n"), &text[first.len()..])
+}
+
+/// The headings of a page, in order, as links write them (md.js `headingRef`): outside its front
+/// matter and code blocks, without formatting.
+fn headings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = text.lines().peekable();
+    if lines.peek().is_some_and(|l| l.trim_end() == "---") {
+        lines.next();
+        for l in lines.by_ref() {
+            if matches!(l.trim_end(), "---" | "...") {
+                break;
+            }
+        }
+    }
+    let mut fence: Option<String> = None;
+    for l in lines {
+        let t = l.trim_start_matches(' ');
+        if l.len() - t.len() > 3 {
+            continue;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            let mark: String = t.chars().take_while(|c| *c == t.as_bytes()[0] as char).collect();
+            match &fence {
+                Some(f) if mark.len() >= f.len() && t[mark.len()..].trim().is_empty() && mark.starts_with(&f[..1]) => fence = None,
+                None => fence = Some(mark),
+                _ => {}
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let n = t.chars().take_while(|c| *c == '#').count();
+        if !(1..=6).contains(&n) || !(t.len() == n || t[n..].starts_with([' ', '\t'])) {
+            continue;
+        }
+        let h = t[n..].trim();
+        let h = h.trim_end_matches('#').trim_end();
+        let plain: String = h.replace("**", "").replace("__", "").replace("==", "").replace("~~", "").chars().filter(|c| !matches!(c, '`' | '*')).collect();
+        let r: String = plain.chars().map(|c| if matches!(c, '[' | ']' | '#' | '|' | '^' | '\\') { ' ' } else { c }).collect();
+        out.push(r.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    out
+}
+
+/// The one heading an edit renamed (from, to), as the web app tells one apart: the same headings
+/// but one, and no other heading still called by the old name.
+pub fn renamed_heading(before: &str, after: &str) -> Option<(String, String)> {
+    let (a, b) = (headings(before), headings(after));
+    if a.len() != b.len() {
+        return None;
+    }
+    let key = crate::links::heading_key;
+    let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+    let [i] = diff[..] else { return None };
+    let (from, to) = (&a[i], &b[i]);
+    if from.is_empty() || to.is_empty() || key(from) == key(to) || b.iter().any(|t| key(t) == key(from)) {
+        return None;
+    }
+    Some((from.clone(), to.clone()))
+}
+
+/// The base text of a new database in client folder `folder` (`dbText` in app.js), with `cols`.
+pub fn db_text(folder: &str, cols: &[String]) -> String {
+    let f = format!("file.inFolder({})", serde_json::to_string(folder).unwrap_or_default());
+    let needs_quote = f.contains(": ") || f.contains(" #") || f.starts_with([' ', '\'', '"']) || f.ends_with(char::is_whitespace);
+    let f = if needs_quote { format!("'{}'", f.replace('\'', "''")) } else { f };
+    let mut s = format!("filters:\n  and:\n    - {f}\n    - file.ext == \"md\"\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n");
+    for c in cols {
+        s.push_str(&format!("      - {}\n", crate::bases::yaml_str(c)));
+    }
+    s
+}
+
+/// `text` added at the end of `cur`, or at the end of the section under `heading`.
+pub fn append(cur: &str, text: &str, heading: Option<&str>) -> Result<String, String> {
+    let add = text.trim_matches('\n');
+    if add.trim().is_empty() {
+        return Err("text is empty.".into());
+    }
+    let nl = if cur.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<&str> = cur.split_inclusive('\n').collect();
+    // an ATX heading's level (0: not a heading)
+    let hlevel = |l: &str| {
+        let t = l.trim_end();
+        let n = t.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&n) && (t.len() == n || t.as_bytes()[n] == b' ') { n } else { 0 }
+    };
+    // fenced code isn't headings
+    let mut in_fence = false;
+    let mut heads: Vec<(usize, usize)> = Vec::new(); // (line index, level)
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence && hlevel(l) > 0 {
+            heads.push((i, hlevel(l)));
+        }
+    }
+    let end = match heading {
+        None => lines.len(),
+        Some(h) => {
+            let want = h.trim_start_matches('#').trim().to_lowercase();
+            let found: Vec<&(usize, usize)> = heads.iter().filter(|(i, lv)| lines[*i].trim_end()[*lv..].trim().to_lowercase() == want).collect();
+            let &&(at, lv) = match found.as_slice() {
+                [one] => one,
+                [] => return Err(format!("There's no heading {h:?} in this page. Read it to see its headings, or leave heading out to add at the end.")),
+                _ => return Err(format!("Several headings say {h:?}. Use edit_note to add the text in the right place.")),
+            };
+            heads.iter().find(|(i, l)| *i > at && *l <= lv).map_or(lines.len(), |(i, _)| *i)
+        }
+    };
+    // insert after the section's last non-blank line
+    let mut cut = end;
+    while cut > 0 && lines[cut - 1].trim().is_empty() {
+        cut -= 1;
+    }
+    let before: String = lines[..cut].concat();
+    let after: String = lines[cut..].concat();
+    let mut out = before.trim_end_matches(['\n', '\r']).to_string();
+    let block = add.replace("\r\n", "\n").replace('\n', nl);
+    if !out.is_empty() {
+        out.push_str(nl);
+        // a list item right after a list item: no blank line between them
+        let last = out.trim_end().lines().last().unwrap_or("").trim_start();
+        let is_item = |s: &str| s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") || s.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !(is_item(last) && is_item(block.trim_start())) {
+            out.push_str(nl);
+        }
+    }
+    out.push_str(&block);
+    out.push_str(nl);
+    if !after.trim().is_empty() {
+        // one blank line before what follows
+        out.push_str(nl);
+        out.push_str(after.trim_start_matches(['\r', '\n']));
+    }
+    Ok(out)
+}
+
+/// `cur` with the one occurrence of `old` replaced by `new`.
+pub fn replace_once(cur: &str, old: &str, new: &str) -> Result<String, String> {
+    if old.is_empty() {
+        return Err("old_text is empty. To add text, use append_to_note.".into());
+    }
+    // the model writes \n; a page saved on Windows may have \r\n
+    let (old, new) = if cur.contains("\r\n") && !old.contains("\r\n") { (old.replace('\n', "\r\n"), new.replace('\n', "\r\n")) } else { (old.to_string(), new.to_string()) };
+    match cur.matches(old.as_str()).count() {
+        1 => Ok(cur.replacen(old.as_str(), &new, 1)),
+        0 => Err("old_text isn't in the page. Read it again and copy the text exactly, including spaces and line breaks.".into()),
+        n => Err(format!("old_text appears {n} times. Include more of the text around it so it's unique.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_renames() {
+        let page = "---\ntitle: x\n---\n# Plan\n\n## Who to call\n\n```\n# not a heading\n```\n## Budget ##\n";
+        assert_eq!(renamed_heading(page, &page.replace("Who to call", "Contacts")), Some(("Who to call".into(), "Contacts".into())));
+        assert_eq!(renamed_heading(page, &page.replace("## Budget ##", "## **Money**")), Some(("Budget".into(), "Money".into())));
+        // not a rename: text edits, case only, a heading added, two changed, code
+        assert_eq!(renamed_heading(page, &page.replace("title: x", "title: y")), None);
+        assert_eq!(renamed_heading(page, &page.replace("Who to call", "who to call")), None);
+        assert_eq!(renamed_heading(page, &format!("{page}## New\n")), None);
+        assert_eq!(renamed_heading(page, &page.replace("Plan", "P").replace("Budget", "B")), None);
+        assert_eq!(renamed_heading(page, &page.replace("# not a heading", "# changed")), None);
+        // another heading still has the old name: links to it stay right
+        assert_eq!(renamed_heading("## A\n## A\n", "## A\n## B\n"), None);
+    }
+
+
+    #[test]
+    fn templates_fill_in() {
+        let f = |t: &str| fill_template(t, "Dune", "2026-12-12", "09:05");
+        assert_eq!(f("# {{title}}\nRead {{ date }} at {{TIME}}"), "# Dune\nRead 2026-12-12 at 09:05");
+        assert_eq!(f("{{other}} {{title"), "{{other}} {{title");
+        assert_eq!(f("{{}}{{title}}}"), "{{}}Dune}");
+    }
+
+
+    #[test]
+    fn props_join_the_front_matter() {
+        let p = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let props = [p("status", "Planned"), p("tags", "[book]")];
+        assert_eq!(with_props("Text\n", &props), "---\nstatus: Planned\ntags: [book]\n---\nText\n");
+        assert_eq!(with_props("---\nstatus: Done\nauthor:\n---\nText\n", &props), "---\ntags: [book]\nstatus: Done\nauthor:\n---\nText\n");
+        assert_eq!(with_props("---\nstatus: x\ntags: [a]\n---\n", &props), "---\nstatus: x\ntags: [a]\n---\n");
+        assert_eq!(with_props("---\r\na: 1\r\n---\r\nT", &[p("b", "2")]), "---\r\nb: 2\na: 1\r\n---\r\nT");
+        // no closing line: not front matter
+        assert_eq!(with_props("---\nnot closed\n", &[p("b", "2")]), "---\nb: 2\n---\n---\nnot closed\n");
+        assert_eq!(with_props("T", &[]), "T");
+    }
+
+
+    #[test]
+    fn new_databases() {
+        let t = db_text("Reading/Books", &["status".into(), "read on".into(), "yes".into()]);
+        assert_eq!(
+            t,
+            "filters:\n  and:\n    - file.inFolder(\"Reading/Books\")\n    - file.ext == \"md\"\nviews:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - status\n      - read on\n      - \"yes\"\n"
+        );
+        assert!(db_text("A: b", &[]).contains("- 'file.inFolder(\"A: b\")'"));
+        // the base it makes lists the folder's pages, and needs nothing of a new one
+        assert!(crate::bases::new_note_props(&t).is_empty());
+    }
+
+
+    #[test]
+    fn appends() {
+        assert_eq!(append("a\n", "b", None).unwrap(), "a\n\nb\n");
+        assert_eq!(append("", "b", None).unwrap(), "b\n");
+        assert_eq!(append("- x\n", "- y", None).unwrap(), "- x\n- y\n");
+        let page = "# Top\n\n## Todo\n- a\n\n## Done\n- z\n";
+        assert_eq!(append(page, "- b", Some("Todo")).unwrap(), "# Top\n\n## Todo\n- a\n- b\n\n## Done\n- z\n");
+        assert_eq!(append(page, "- y", Some("## done")).unwrap(), "# Top\n\n## Todo\n- a\n\n## Done\n- z\n- y\n");
+        // a subsection belongs to its section
+        assert_eq!(append("## A\nx\n### A1\ny\n## B\n", "z", Some("A")).unwrap(), "## A\nx\n### A1\ny\n\nz\n\n## B\n");
+        assert!(append(page, "x", Some("Nope")).is_err());
+        // a # line in code isn't a heading
+        assert_eq!(append("## A\n```\n# no\n```\n## B\n", "z", Some("A")).unwrap(), "## A\n```\n# no\n```\n\nz\n\n## B\n");
+        assert_eq!(append("a\r\n", "b\nc", None).unwrap(), "a\r\n\r\nb\r\nc\r\n");
+        assert!(append("a", "  \n", None).is_err());
+    }
+
+
+    #[test]
+    fn replaces() {
+        assert_eq!(replace_once("one two three", "two", "2").unwrap(), "one 2 three");
+        assert!(replace_once("a a", "a", "b").unwrap_err().contains("2 times"));
+        assert!(replace_once("a", "z", "b").is_err());
+        assert!(replace_once("a", "", "b").is_err());
+        assert_eq!(replace_once("x\r\ny\r\n", "x\ny", "q\nr").unwrap(), "q\r\nr\r\n");
+    }
+}
