@@ -1,317 +1,17 @@
-//! Claude connections: an MCP server at `POST /mcp` (Streamable HTTP), so Claude Code, Claude Desktop
-//! (through the extension from `GET /api/claude/extension`) and other MCP clients can read and write
-//! notes.
-//!
-//! A connection is an access token an account creates in Settings → Claude (`.burrow/mcp.json` keeps
-//! only its SHA-256). It acts as that account, with two limits: password-locked folders stay locked,
-//! and it can read, search, create, append, replace exact text, move, comment and restore versions
-//! (never delete, share or rewrite a page wholesale). A read-only connection gets the read tools only.
-//! Every write goes through `write_versioned`, so history keeps the text from before it, labelled
-//! "… · via <connection name>".
-//!
-//! Protocol: 2026-07-28 (stateless, per-request `_meta`), and the earlier `initialize`-based
-//! revisions for older clients. Nothing is kept between requests: no sessions, no streams.
+//! The tools Claude can call, and what each does with the notes.
 
-use std::fs;
-use std::io;
-use std::sync::{Arc, Mutex, OnceLock};
+use super::*;
 
-use axum::Json;
-use axum::body::Bytes;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
-
-use crate::pagetext::{append, db_text, fill_template, renamed_heading, replace_once, with_props};
-use crate::AppState;
-use crate::api::{blocking, client_path, note_real, read_note, write_versioned};
-use crate::auth::{SessionKind, ct_eq, digest, hex, new_token, now};
-use crate::error::{ApiError, ApiResult, J};
-use crate::history::Writer;
-use crate::notes::{basename, parent, resolve, version};
-use crate::shares::Scope;
-
-type St = State<Arc<AppState>>;
-
-const FILE: &str = ".burrow/mcp.json";
-pub const MODERN: &str = "2026-07-28";
-const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
-const TOKEN_PREFIX: &str = "burrow_";
-const MAX_PER_ACCOUNT: usize = 20;
-const MAX_NAME: usize = 60;
-/// A page Claude writes, at most.
-const MAX_NOTE: usize = 1024 * 1024;
-/// `list_notes` lines, at most.
-const MAX_LIST: usize = 2000;
-const TO_OWNER: &str = "owner";
-
-// ---------- connections ----------
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Conn {
-    pub id: String,
-    /// `"owner"` or a user id.
-    pub to: String,
-    pub name: String,
-    /// Hex SHA-256 of the token.
-    pub hash: String,
-    /// May create and edit pages (otherwise read only).
-    pub write: bool,
-    /// Unix seconds.
-    pub created: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used: Option<u64>,
-}
-
-#[derive(Serialize, Deserialize, Default)]
-struct Store {
-    #[serde(default)]
-    conns: Vec<Conn>,
-}
-
-fn lock() -> &'static Mutex<()> {
-    static L: OnceLock<Mutex<()>> = OnceLock::new();
-    L.get_or_init(|| Mutex::new(()))
-}
-
-fn load(st: &AppState) -> Store {
-    fs::read(st.root.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-}
-
-fn save(st: &AppState, s: &Store) -> io::Result<()> {
-    let p = st.root.join(FILE);
-    if let Some(d) = p.parent() {
-        fs::create_dir_all(d)?;
-    }
-    crate::users::write_private(&p, &serde_json::to_vec_pretty(s).map_err(io::Error::other)?)
-}
-
-fn account_of(kind: &SessionKind) -> String {
-    match kind {
-        SessionKind::User(id) => id.clone(),
-        _ => TO_OWNER.into(),
-    }
-}
-
-fn kind_of(to: &str) -> SessionKind {
-    if to == TO_OWNER { SessionKind::Owner } else { SessionKind::User(to.to_string()) }
-}
-
-/// The connection a bearer token belongs to (its account must still exist).
-fn find(st: &AppState, token: &str) -> Option<Conn> {
-    let token = token.strip_prefix(TOKEN_PREFIX)?;
-    if token.len() != 48 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let h = hex(&digest(token));
-    let c = load(st).conns.into_iter().find(|c| ct_eq(c.hash.as_bytes(), h.as_bytes()))?;
-    (c.to == TO_OWNER || st.users.lock().unwrap().find(&c.to).is_some()).then_some(c)
-}
-
-/// Remember when a connection was last used (at most every 10 minutes, to spare the disk).
-fn touch(st: &AppState, id: &str) {
-    let t = now();
-    let _g = lock().lock().unwrap();
-    let mut s = load(st);
-    let Some(c) = s.conns.iter_mut().find(|c| c.id == id) else { return };
-    if c.used.is_some_and(|u| t.saturating_sub(u) < 600) {
-        return;
-    }
-    c.used = Some(t);
-    if let Err(e) = save(st, &s) {
-        eprintln!("mcp: {e}");
-    }
-}
-
-/// A deleted account's connections stop working (and are forgotten).
-pub fn forget(st: &AppState, to: &str) {
-    let _g = lock().lock().unwrap();
-    let mut s = load(st);
-    let n = s.conns.len();
-    s.conns.retain(|c| c.to != to);
-    if s.conns.len() != n
-        && let Err(e) = save(st, &s)
-    {
-        eprintln!("mcp: {e}");
-    }
-}
-
-/// The signed-in account of a request (share visitors have none).
-fn caller(st: &AppState, h: &HeaderMap) -> ApiResult<SessionKind> {
-    if h.contains_key(crate::auth::SHARE_HEADER) {
-        return Err(ApiError::forbidden("not allowed"));
-    }
-    match st.session_kind(h) {
-        Some(SessionKind::Share(_)) => Err(ApiError::forbidden("not allowed")),
-        Some(k) => Ok(k),
-        None => Err(ApiError::unauthorized("login")),
-    }
-}
-
-fn conn_out(c: &Conn) -> Value {
-    json!({ "id": c.id, "name": c.name, "write": c.write, "created": c.created, "used": c.used })
-}
-
-/// `GET /api/claude`: the caller's connections.
-pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    let to = account_of(&caller(&st, &headers)?);
-    let s = load(&st);
-    let mut v: Vec<&Conn> = s.conns.iter().filter(|c| c.to == to).collect();
-    v.sort_by_key(|c| std::cmp::Reverse(c.created));
-    Ok(Json(json!({ "conns": v.into_iter().map(conn_out).collect::<Vec<_>>() })))
-}
-
-#[derive(Deserialize)]
-pub struct Change {
-    op: String,
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    write: bool,
-}
-
-/// `POST /api/claude` `{op: "create", name, write}` → `{conn, token}` (the token is shown only now),
-/// `{op: "update", id, name, write}`, `{op: "revoke", id}`.
-pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiResult<Json<Value>> {
-    let to = account_of(&caller(&st, &headers)?);
-    blocking(move || {
-        let _g = lock().lock().unwrap();
-        let mut s = load(&st);
-        let name = b.name.split_whitespace().collect::<Vec<_>>().join(" ");
-        let out = match b.op.as_str() {
-            "create" => {
-                if name.is_empty() || name.chars().count() > MAX_NAME {
-                    return Err(ApiError::bad("Give the connection a name (up to 60 characters)."));
-                }
-                if s.conns.iter().filter(|c| c.to == to).count() >= MAX_PER_ACCOUNT {
-                    return Err(ApiError::bad("You have 20 connections. Revoke one you no longer use first."));
-                }
-                let raw = new_token();
-                let c = Conn { id: crate::auth::random_hex(6), to, name, hash: hex(&digest(&raw)), write: b.write, created: now(), used: None };
-                let out = json!({ "conn": conn_out(&c), "token": format!("{TOKEN_PREFIX}{raw}") });
-                s.conns.push(c);
-                out
-            }
-            "update" => {
-                let c = s.conns.iter_mut().find(|c| c.id == b.id && c.to == to).ok_or_else(|| ApiError::not_found("not found"))?;
-                if name.is_empty() || name.chars().count() > MAX_NAME {
-                    return Err(ApiError::bad("Give the connection a name (up to 60 characters)."));
-                }
-                c.name = name;
-                c.write = b.write;
-                json!({ "conn": conn_out(c) })
-            }
-            "revoke" => {
-                let n = s.conns.len();
-                s.conns.retain(|c| !(c.id == b.id && c.to == to));
-                if s.conns.len() == n {
-                    return Err(ApiError::not_found("not found"));
-                }
-                json!({ "ok": true })
-            }
-            _ => return Err(ApiError::bad("unknown op")),
-        };
-        save(&st, &s)?;
-        Ok(Json(out))
-    })
-    .await
-}
-
-// ---------- Claude Desktop extension ----------
-
-const BRIDGE_JS: &str = include_str!("mcp_bridge.js");
-
-#[derive(Deserialize)]
-pub struct ExtQuery {
-    #[serde(default)]
-    url: String,
-}
-
-/// The `.mcpb` manifest. `url` is the MCP endpoint offered as the default address.
-pub fn manifest(url: &str) -> Value {
-    let tools: Vec<Value> = TOOLS.iter().map(|t| json!({ "name": t.name, "description": t.short })).collect();
-    json!({
-        "manifest_version": "0.3",
-        "name": "burrow",
-        "display_name": "Burrow",
-        "version": env!("CARGO_PKG_VERSION"),
-        "description": "Read, search and write your Burrow notes.",
-        "long_description": "Connects Claude to your Burrow server. Claude can search and read your notes, create pages, append to them, replace text in them, move them, comment on them and restore earlier versions. It can't delete or share anything, and password-locked folders stay closed. Every change is kept in the page's history.",
-        "author": { "name": "Burrow" },
-        "icon": "icon.png",
-        "server": {
-            "type": "node",
-            "entry_point": "server/index.js",
-            "mcp_config": {
-                "command": "node",
-                "args": ["${__dirname}/server/index.js"],
-                "env": { "BURROW_URL": "${user_config.url}", "BURROW_TOKEN": "${user_config.token}" }
-            }
-        },
-        "user_config": {
-            "url": {
-                "type": "string",
-                "title": "Burrow address",
-                "description": "Your server's MCP address, ending in /mcp.",
-                "default": url,
-                "required": true
-            },
-            "token": {
-                "type": "string",
-                "title": "Access token",
-                "description": "Create one in Burrow under Settings → Claude.",
-                "sensitive": true,
-                "required": true
-            }
-        },
-        "tools": tools,
-        "compatibility": { "platforms": ["darwin", "win32", "linux"], "runtimes": { "node": ">=18.0.0" } }
-    })
-}
-
-/// A plausible `http(s)://host[:port]/mcp` address, else the empty string.
-fn clean_url(u: &str) -> String {
-    let u = u.trim();
-    let ok = (u.starts_with("http://") || u.starts_with("https://"))
-        && u.len() <= 300
-        && u.bytes().all(|b| b.is_ascii_graphic())
-        && !u.contains(['"', '\'', '<', '>', '\\', '`', '?', '#']);
-    if ok { u.to_string() } else { String::new() }
-}
-
-/// `GET /api/claude/extension?url=` → `burrow.mcpb`, the extension for Claude Desktop.
-pub async fn extension(State(st): St, headers: HeaderMap, Query(q): Query<ExtQuery>) -> ApiResult<Response> {
-    caller(&st, &headers)?;
-    let man = serde_json::to_vec_pretty(&manifest(&clean_url(&q.url))).map_err(|_| ApiError::internal())?;
-    let t = now();
-    let mut z = crate::export::ZipWriter::new(Vec::new());
-    z.add_file("manifest.json", t, &mut &man[..], man.len() as u64)?;
-    z.add_file("icon.png", t, &mut &ICON_512[..], ICON_512.len() as u64)?;
-    z.add_dir("server/", t)?;
-    z.add_file("server/index.js", t, &mut BRIDGE_JS.as_bytes(), BRIDGE_JS.len() as u64)?;
-    let bytes = z.finish()?;
-    let mut h = HeaderMap::new();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
-    h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"burrow.mcpb\""));
-    Ok((h, bytes).into_response())
-}
-
-// ---------- tools ----------
-
-struct Tool {
-    name: &'static str,
+pub(super) struct Tool {
+    pub(super) name: &'static str,
     /// For the Desktop extension's listing.
-    short: &'static str,
-    write: bool,
-    description: &'static str,
-    schema: fn() -> Value,
+    pub(super) short: &'static str,
+    pub(super) write: bool,
+    pub(super) description: &'static str,
+    pub(super) schema: fn() -> Value,
 }
 
-const TOOLS: &[Tool] = &[
+pub(super) const TOOLS: &[Tool] = &[
     Tool {
         name: "search_notes",
         short: "Search the notes",
@@ -581,13 +281,13 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
+pub(super) const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
 
 Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so rename, retype, delete or reorder them with rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
 
 Also: backlinks finds what links to a page; read_file reads an attachment (images and text files); read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. Nothing can be deleted from here: ask the user to delete pages in Burrow.";
 
-fn tool_list(write: bool) -> Vec<Value> {
+pub(super) fn tool_list(write: bool) -> Vec<Value> {
     TOOLS
         .iter()
         .filter(|t| write || !t.write)
@@ -611,23 +311,23 @@ fn tool_list(write: bool) -> Vec<Value> {
 }
 
 /// A tool's answer: text for the model, and whether it failed.
-struct Out {
-    text: String,
-    error: bool,
+pub(super) struct Out {
+    pub(super) text: String,
+    pub(super) error: bool,
     /// An image to show with the text: (mime type, standard base64).
-    image: Option<(String, String)>,
+    pub(super) image: Option<(String, String)>,
 }
 
-fn ok(text: impl Into<String>) -> Out {
+pub(super) fn ok(text: impl Into<String>) -> Out {
     Out { text: text.into(), error: false, image: None }
 }
 
-fn fail(text: impl Into<String>) -> Out {
+pub(super) fn fail(text: impl Into<String>) -> Out {
     Out { text: text.into(), error: true, image: None }
 }
 
 /// An `ApiError` as something the model can act on.
-fn explain(e: ApiError, path: &str) -> Out {
+pub(super) fn explain(e: ApiError, path: &str) -> Out {
     let m = e.msg.as_str();
     fail(match (e.status, m) {
         (StatusCode::NOT_FOUND, _) => format!("{path} doesn't exist. Use search_notes or list_notes to find the right path."),
@@ -640,19 +340,19 @@ fn explain(e: ApiError, path: &str) -> Out {
     })
 }
 
-fn arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
+pub(super) fn arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str)
 }
 
 /// A page path as Claude may write it: leading slashes off, `.md` added.
-fn page_path(p: &str) -> String {
+pub(super) fn page_path(p: &str) -> String {
     let p = p.trim().trim_start_matches('/').trim_end_matches('/');
     let l = p.to_ascii_lowercase();
     if l.ends_with(".md") || l.ends_with(".base") { p.to_string() } else { format!("{p}.md") }
 }
 
 /// Run tool `name`. `Err` is a protocol error (unknown tool, bad arguments).
-fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<Out, String> {
+pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<Out, String> {
     let tool = TOOLS.iter().find(|t| t.name == name && (c.write || !t.write)).ok_or_else(|| format!("Unknown tool: {name}"))?;
     let need = |k: &str| arg(a, k).ok_or_else(|| format!("{k} is required"));
     let scope = match st.connection_scope(&kind_of(&c.to)) {
@@ -797,7 +497,7 @@ fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<O
     })
 }
 
-fn search(st: &AppState, scope: &Scope, q: &str, limit: usize) -> Out {
+pub(super) fn search(st: &AppState, scope: &Scope, q: &str, limit: usize) -> Out {
     let r = match crate::search::search(st, scope, q, limit) {
         Ok(r) => r,
         Err(e) => return explain(e, "the notes"),
@@ -818,7 +518,7 @@ fn search(st: &AppState, scope: &Scope, q: &str, limit: usize) -> Out {
     ok(s)
 }
 
-fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
+pub(super) fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
     let folder = folder.trim().trim_matches('/');
     let tree = match crate::api::tree_value(st, scope, true) {
         Ok(v) => v,
@@ -888,7 +588,7 @@ fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
 
 /// Create file `p` (a page or a base, and missing folders on the way) with `content`.
 /// `Ok(Err(out))`: a refusal for the model.
-fn create_file(st: &AppState, scope: &Scope, w: &Writer, p: &str, content: &str) -> ApiResult<Result<String, Out>> {
+pub(super) fn create_file(st: &AppState, scope: &Scope, w: &Writer, p: &str, content: &str) -> ApiResult<Result<String, Out>> {
     if content.len() > MAX_NOTE {
         return Ok(Err(fail("That's too long for one page (1 MB at most).")));
     }
@@ -931,24 +631,24 @@ fn create_file(st: &AppState, scope: &Scope, w: &Writer, p: &str, content: &str)
     Ok(Ok(client_path(scope, &real)))
 }
 
-fn join(dir: &str, name: &str) -> String {
+pub(super) fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
 }
 
-fn stem(path: &str) -> &str {
+pub(super) fn stem(path: &str) -> &str {
     let b = basename(path);
     b.rsplit_once('.').map_or(b, |(s, _)| s)
 }
 
 /// A text file at client path `p`, if it's there and readable.
-fn read_text(st: &AppState, scope: &Scope, p: &str) -> Option<String> {
+pub(super) fn read_text(st: &AppState, scope: &Scope, p: &str) -> Option<String> {
     let real = scope.to_real(p).ok()?;
     let b = read_note(st, &real).ok()?;
     Some(String::from_utf8_lossy(&b).into_owned())
 }
 
 /// The files directly in client folder `dir` (names), if it's readable.
-fn names_in(st: &AppState, scope: &Scope, dir: &str) -> Vec<(String, bool)> {
+pub(super) fn names_in(st: &AppState, scope: &Scope, dir: &str) -> Vec<(String, bool)> {
     let Ok(real) = (if dir.is_empty() { Ok(String::new()) } else { scope.to_real(dir) }) else { return Vec::new() };
     let Ok(abs) = resolve(&st.root, &real) else { return Vec::new() };
     let Ok(rd) = fs::read_dir(abs) else { return Vec::new() };
@@ -962,13 +662,13 @@ fn names_in(st: &AppState, scope: &Scope, dir: &str) -> Vec<(String, bool)> {
 }
 
 /// The templates for new pages in client folder `dir`: the pages in `dir/Templates`.
-fn templates_in(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
+pub(super) fn templates_in(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
     names_in(st, scope, &join(dir, "Templates")).into_iter().filter(|(n, d)| !d && n.ends_with(".md")).map(|(n, _)| stem(&n).to_string()).collect()
 }
 
 /// The base whose rows are made in client folder `dir`: the folder's database
 /// (`Books/Books.base`), else the only base in it. `(path, text)`.
-fn base_for(st: &AppState, scope: &Scope, dir: &str) -> Option<(String, String)> {
+pub(super) fn base_for(st: &AppState, scope: &Scope, dir: &str) -> Option<(String, String)> {
     if !dir.is_empty() {
         let p = join(dir, &format!("{}.base", basename(dir)));
         if let Some(t) = read_text(st, scope, &p) {
@@ -987,7 +687,7 @@ fn base_for(st: &AppState, scope: &Scope, dir: &str) -> Option<(String, String)>
 
 /// A new page at `p`: from `template` (a page in the Templates folder beside it) and/or `content`,
 /// with the properties the base it's a row of needs, as the web app's New does.
-fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, template: Option<&str>, content: &str) -> ApiResult<Out> {
+pub(super) fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, template: Option<&str>, content: &str) -> ApiResult<Out> {
     let dir = parent(p).to_string();
     let in_templates = basename(&dir) == "Templates";
     let mut text = content.to_string();
@@ -1036,14 +736,14 @@ fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, templ
     Ok(ok(msg))
 }
 
-enum PropOp {
+pub(super) enum PropOp {
     Rename(String, String),
     Retype(String, String),
     Delete(String),
 }
 
 /// A database's folder and base from what Claude names it (`Books`, `Books/`, `Books/Books.base`).
-fn database_of(st: &AppState, scope: &Scope, db: &str) -> Result<(String, String, String), Out> {
+pub(super) fn database_of(st: &AppState, scope: &Scope, db: &str) -> Result<(String, String, String), Out> {
     let db = db.trim().trim_matches('/');
     let dir = if db.to_ascii_lowercase().ends_with(".base") { parent(db).to_string() } else { db.to_string() };
     let bp = join(&dir, &format!("{}.base", basename(&dir)));
@@ -1055,7 +755,7 @@ fn database_of(st: &AppState, scope: &Scope, db: &str) -> Result<(String, String
 
 /// A database's rows (pages directly in its folder, and the main page of a row with pages inside)
 /// and its templates.
-fn db_pages(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
+pub(super) fn db_pages(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (n, is_dir) in names_in(st, scope, dir) {
         if !is_dir && n.to_ascii_lowercase().ends_with(".md") {
@@ -1069,7 +769,7 @@ fn db_pages(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
 }
 
 /// Change pages' text with `f` (None: leave it), each from its latest text. (changed, failed)
-fn change_pages(st: &AppState, scope: &Scope, w: &Writer, pages: &[String], f: &dyn Fn(&str) -> Option<String>) -> (usize, usize) {
+pub(super) fn change_pages(st: &AppState, scope: &Scope, w: &Writer, pages: &[String], f: &dyn Fn(&str) -> Option<String>) -> (usize, usize) {
     let (mut changed, mut failed) = (0, 0);
     for p in pages {
         let r = (|| -> ApiResult<bool> {
@@ -1097,13 +797,13 @@ fn change_pages(st: &AppState, scope: &Scope, w: &Writer, pages: &[String], f: &
     (changed, failed)
 }
 
-fn rows_word(n: usize) -> String {
+pub(super) fn rows_word(n: usize) -> String {
     format!("{n} {}", if n == 1 { "page" } else { "pages" })
 }
 
 /// Rename, retype or delete a database's property everywhere: its base first, then every row and
 /// template (as the web app does).
-fn db_property(st: &AppState, scope: &Scope, w: &Writer, db: &str, op: &PropOp) -> ApiResult<Out> {
+pub(super) fn db_property(st: &AppState, scope: &Scope, w: &Writer, db: &str, op: &PropOp) -> ApiResult<Out> {
     use crate::dbprops as P;
     let (dir, bp, text) = match database_of(st, scope, db) {
         Ok(x) => x,
@@ -1170,7 +870,7 @@ fn db_property(st: &AppState, scope: &Scope, w: &Writer, db: &str, op: &PropOp) 
 }
 
 /// Put a database's properties in a new order in every row and template.
-fn reorder_properties(st: &AppState, scope: &Scope, w: &Writer, db: &str, order: &[String]) -> ApiResult<Out> {
+pub(super) fn reorder_properties(st: &AppState, scope: &Scope, w: &Writer, db: &str, order: &[String]) -> ApiResult<Out> {
     use crate::dbprops as P;
     let (dir, _, _) = match database_of(st, scope, db) {
         Ok(x) => x,
@@ -1197,7 +897,7 @@ fn reorder_properties(st: &AppState, scope: &Scope, w: &Writer, db: &str, order:
 
 /// Who made a change or wrote a comment, for Claude: labels are written for the person reading
 /// them ("You", "You · via <connection>").
-fn who(label: &str) -> String {
+pub(super) fn who(label: &str) -> String {
     let (person, via) = match label.split_once(" · via ") {
         Some((p, v)) => (p, Some(v)),
         None => (label, None),
@@ -1210,21 +910,21 @@ fn who(label: &str) -> String {
 }
 
 /// A time (unix ms) in the account's time zone, as "2026-12-12 14:05".
-fn when(st: &AppState, acct: &str, ms: u64) -> String {
+pub(super) fn when(st: &AppState, acct: &str, ms: u64) -> String {
     jiff::Timestamp::from_millisecond(ms as i64).map(|t| t.to_zoned(crate::notify::zone_of(st, acct)).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
-fn clip(s: &str, n: usize) -> String {
+pub(super) fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
 /// Whether the connection can see the note at real path `p` (inside its account, not locked).
-fn visible(scope: &Scope, p: &str) -> Option<String> {
+pub(super) fn visible(scope: &Scope, p: &str) -> Option<String> {
     let c = scope.to_client(p)?;
     scope.to_real(&c).ok().map(|_| c)
 }
 
-fn query_database(st: &AppState, scope: &Scope, db: &str, view: Option<&str>, limit: usize) -> ApiResult<Out> {
+pub(super) fn query_database(st: &AppState, scope: &Scope, db: &str, view: Option<&str>, limit: usize) -> ApiResult<Out> {
     // a database, or any base file (Projects/Meetings.base: a table of notes from anywhere)
     let plain = db.trim().trim_matches('/');
     let named = if plain.to_ascii_lowercase().ends_with(".base") { plain.to_string() } else { format!("{plain}.base") };
@@ -1259,7 +959,7 @@ fn query_database(st: &AppState, scope: &Scope, db: &str, view: Option<&str>, li
     Ok(ok(s))
 }
 
-fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
+pub(super) fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
     let real = scope.to_real(p)?;
     if !resolve(&st.root, &real)?.is_file() {
         return Err(ApiError::not_found("not found"));
@@ -1289,7 +989,7 @@ fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
     Ok(ok(format!("{} link to {p}:\n\n{}", rows_word(hits.len()), hits.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n"))))
 }
 
-fn read_file(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
+pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
     let real = scope.to_real(p)?;
     let abs = resolve(&st.root, &real)?;
     let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
@@ -1323,7 +1023,7 @@ fn read_file(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
 }
 
 /// Read a page's comments, or make a change to them (then show them).
-fn comments(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, change: Option<crate::comments::Change>) -> ApiResult<Out> {
+pub(super) fn comments(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, change: Option<crate::comments::Change>) -> ApiResult<Out> {
     let real = note_real(scope, p)?;
     let text = String::from_utf8_lossy(&read_note(st, &real)?).into_owned();
     let owner = scope.is_owner();
@@ -1371,7 +1071,7 @@ fn comments(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, chang
 }
 
 /// List a page's versions, read one, or restore one.
-fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, op: &str, id: Option<&str>) -> ApiResult<Out> {
+pub(super) fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, op: &str, id: Option<&str>) -> ApiResult<Out> {
     let p = if p.to_ascii_lowercase().ends_with(".base.md") { p.trim_end_matches(".md").to_string() } else { p.to_string() };
     let real = crate::history::target(scope, &p)?;
     let viewer = Writer::from_scope(scope);
@@ -1404,7 +1104,7 @@ fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, op: &
 }
 
 /// Create the missing folders of real folder `d` (each inside what the account can manage).
-fn make_dirs(st: &AppState, scope: &Scope, d: &str) -> ApiResult<Result<(), Out>> {
+pub(super) fn make_dirs(st: &AppState, scope: &Scope, d: &str) -> ApiResult<Result<(), Out>> {
     let mut dirs = Vec::new();
     let mut d = d.to_string();
     while !d.is_empty() && scope.can_manage_at(&d) && scope.root_of(&d).is_some_and(|r| r.real != d) {
@@ -1427,7 +1127,7 @@ fn make_dirs(st: &AppState, scope: &Scope, d: &str) -> ApiResult<Result<(), Out>
 
 /// Move or rename `from` to `to`, as the web app does: links follow (the server rewrites them), and
 /// a page with pages inside, or a database, goes with its folder.
-fn move_page(st: &AppState, scope: &Scope, from: &str, to: &str) -> ApiResult<Out> {
+pub(super) fn move_page(st: &AppState, scope: &Scope, from: &str, to: &str) -> ApiResult<Out> {
     let clean = |p: &str| p.trim().trim_matches('/').to_string();
     let (mut from, mut to) = (clean(from), clean(to));
     if from.is_empty() || to.is_empty() || scope.client_clean(&from)?.is_empty() || scope.client_clean(&to)?.is_empty() {
@@ -1503,7 +1203,7 @@ fn move_page(st: &AppState, scope: &Scope, from: &str, to: &str) -> ApiResult<Ou
     Ok(ok(s))
 }
 
-fn create_database(st: &AppState, scope: &Scope, w: &Writer, folder: &str, cols: &[String]) -> ApiResult<Out> {
+pub(super) fn create_database(st: &AppState, scope: &Scope, w: &Writer, folder: &str, cols: &[String]) -> ApiResult<Out> {
     if folder.is_empty() {
         return Ok(fail("Name the folder, e.g. \"Books\"."));
     }
@@ -1548,7 +1248,7 @@ fn create_database(st: &AppState, scope: &Scope, w: &Writer, folder: &str, cols:
 
 /// Read page `p`, change its text with `f` (Err = a message for the model), write it back unless
 /// someone changed it meanwhile (then once more from the new text).
-fn change_note(st: &AppState, scope: &Scope, w: &Writer, p: &str, f: impl Fn(&str) -> Result<String, String>) -> ApiResult<Out> {
+pub(super) fn change_note(st: &AppState, scope: &Scope, w: &Writer, p: &str, f: impl Fn(&str) -> Result<String, String>) -> ApiResult<Out> {
     let real = note_real(scope, p)?;
     if !scope.can_edit_at(&real) {
         return Err(ApiError::forbidden("read only"));
@@ -1573,295 +1273,4 @@ fn change_note(st: &AppState, scope: &Scope, w: &Writer, p: &str, f: impl Fn(&st
         }
     }
     Err(ApiError::conflict("changed"))
-}
-
-// ---------- the endpoint ----------
-
-fn rpc_error(id: &Value, code: i64, message: &str, data: Option<Value>) -> Value {
-    let mut e = json!({ "code": code, "message": message });
-    if let Some(d) = data {
-        e["data"] = d;
-    }
-    let mut v = json!({ "jsonrpc": "2.0", "error": e });
-    if !id.is_null() {
-        v["id"] = id.clone();
-    }
-    v
-}
-
-fn reply(status: StatusCode, body: Value) -> Response {
-    (status, Json(body)).into_response()
-}
-
-fn unauthorized(why: &str) -> Response {
-    let mut r = reply(StatusCode::UNAUTHORIZED, json!({ "error": why }));
-    r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"Burrow\""));
-    r
-}
-
-/// `Mcp-Name` and `Mcp-Param-*` values may be `=?base64?…?=`.
-fn header_value(h: &HeaderMap, name: &str) -> Option<String> {
-    let v = h.get(name)?.to_str().ok()?.trim();
-    if let Some(b) = v.strip_prefix("=?base64?").and_then(|r| r.strip_suffix("?=")) {
-        return crate::push::b64d(b).and_then(|b| String::from_utf8(b).ok());
-    }
-    Some(v.to_string())
-}
-
-/// A browser page must never drive this (DNS rebinding): an `Origin` is fine only if it's this server.
-fn origin_ok(h: &HeaderMap) -> bool {
-    let Some(o) = h.get(header::ORIGIN) else { return true };
-    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-    o.to_str().ok().and_then(|o| o.split_once("://")).is_some_and(|(_, rest)| !host.is_empty() && rest == host)
-}
-
-fn server_info() -> Value {
-    json!({ "name": "Burrow", "version": env!("CARGO_PKG_VERSION") })
-}
-
-/// Burrow's app icon (web/icons, made by scripts/icons.mjs): 512 px in the Desktop extension, 192 px
-/// as a data URI where the server describes itself (`initialize`, `server/discover`).
-const ICON_512: &[u8] = include_bytes!("../web/icons/icon-512.png");
-const ICON_192: &[u8] = include_bytes!("../web/icons/icon-192.png");
-
-/// Standard, padded base64 (`push::b64e` is the unpadded URL-safe kind).
-fn b64_std(b: &[u8]) -> String {
-    let mut s: String = crate::push::b64e(b).chars().map(|c| match c { '-' => '+', '_' => '/', c => c }).collect();
-    while !s.len().is_multiple_of(4) {
-        s.push('=');
-    }
-    s
-}
-
-/// `server_info` with a title and the icon.
-fn server_info_full() -> Value {
-    let mut v = server_info();
-    v["title"] = json!("Burrow");
-    v["icons"] = json!([{ "src": format!("data:image/png;base64,{}", b64_std(ICON_192)), "mimeType": "image/png", "sizes": ["192x192"] }]);
-    v
-}
-
-fn supported() -> Value {
-    json!([MODERN, LEGACY[0], LEGACY[1], LEGACY[2]])
-}
-
-/// `GET` / `DELETE /mcp`: no streams, no sessions.
-pub async fn not_allowed() -> Response {
-    let mut r = StatusCode::METHOD_NOT_ALLOWED.into_response();
-    r.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
-    r
-}
-
-/// `POST /mcp`.
-pub async fn post(State(st): St, headers: HeaderMap, body: Bytes) -> Response {
-    if !origin_ok(&headers) {
-        return reply(StatusCode::FORBIDDEN, rpc_error(&Value::Null, -32600, "Origin not allowed", None));
-    }
-    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim);
-    let Some(token) = token else { return unauthorized("Add an access token from Burrow (Settings → Claude) as: Authorization: Bearer <token>") };
-    let st2 = st.clone();
-    let tok = token.to_string();
-    let Some(conn) = tokio::task::spawn_blocking(move || find(&st2, &tok)).await.ok().flatten() else {
-        return unauthorized("This access token is wrong or was revoked.");
-    };
-    let msg: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return reply(StatusCode::BAD_REQUEST, rpc_error(&Value::Null, -32700, "Parse error", None)),
-    };
-    let Some(m) = msg.as_object() else {
-        return reply(StatusCode::BAD_REQUEST, rpc_error(&Value::Null, -32600, "Send one JSON-RPC message per request", None));
-    };
-    let id = m.get("id").cloned().unwrap_or(Value::Null);
-    let Some(method) = m.get("method").and_then(Value::as_str).map(str::to_string) else {
-        // a response (we never ask anything) or junk
-        return if m.contains_key("result") || m.contains_key("error") { StatusCode::ACCEPTED.into_response() } else { reply(StatusCode::BAD_REQUEST, rpc_error(&id, -32600, "Invalid request", None)) };
-    };
-    if id.is_null() {
-        // notifications (initialized, cancelled…): nothing to do
-        return StatusCode::ACCEPTED.into_response();
-    }
-    let params = m.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
-    let meta = params.get("_meta").and_then(Value::as_object);
-    let modern_v = meta.and_then(|x| x.get("io.modelcontextprotocol/protocolVersion")).and_then(Value::as_str);
-    let hdr_v = header_value(&headers, "mcp-protocol-version");
-
-    let modern = match modern_v {
-        Some(v) if v != MODERN => {
-            return reply(StatusCode::BAD_REQUEST, rpc_error(&id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": v }))));
-        }
-        Some(v) => {
-            // the headers mirror the body
-            let caps = meta.is_some_and(|x| x.get("io.modelcontextprotocol/clientCapabilities").is_some_and(Value::is_object));
-            if !caps {
-                return reply(StatusCode::BAD_REQUEST, rpc_error(&id, -32602, "Missing io.modelcontextprotocol/clientCapabilities in _meta", None));
-            }
-            let name = params.get("name").or_else(|| params.get("uri")).and_then(Value::as_str);
-            let needs_name = matches!(method.as_str(), "tools/call" | "resources/read" | "prompts/get");
-            let mismatch = if hdr_v.as_deref() != Some(v) {
-                Some("MCP-Protocol-Version")
-            } else if header_value(&headers, "mcp-method").as_deref() != Some(method.as_str()) {
-                Some("Mcp-Method")
-            } else if needs_name && header_value(&headers, "mcp-name").as_deref() != name {
-                Some("Mcp-Name")
-            } else {
-                None
-            };
-            if let Some(hn) = mismatch {
-                return reply(StatusCode::BAD_REQUEST, rpc_error(&id, -32020, &format!("Header mismatch: {hn} is missing or doesn't match the body"), None));
-            }
-            true
-        }
-        None => {
-            if let Some(v) = &hdr_v
-                && method != "initialize"
-                && !LEGACY.contains(&v.as_str())
-            {
-                return reply(StatusCode::BAD_REQUEST, rpc_error(&id, -32022, "Unsupported protocol version", Some(json!({ "supported": supported(), "requested": v }))));
-            }
-            false
-        }
-    };
-
-    let result: Result<Value, (i64, String)> = match method.as_str() {
-        "initialize" if !modern => {
-            let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
-            let v = if LEGACY.contains(&asked) { asked } else { LEGACY[0] };
-            Ok(json!({ "protocolVersion": v, "capabilities": { "tools": {} }, "serverInfo": server_info_full(), "instructions": INSTRUCTIONS }))
-        }
-        "server/discover" => Ok(json!({ "supportedVersions": supported(), "capabilities": { "tools": {} }, "instructions": INSTRUCTIONS })),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_list(conn.write) })),
-        "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-            let args = params.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
-            let (st2, c2) = (st.clone(), conn.clone());
-            match tokio::task::spawn_blocking(move || call(&st2, &c2, &name, &args)).await {
-                Ok(Ok(o)) => {
-                    let mut content = vec![json!({ "type": "text", "text": o.text })];
-                    if let Some((mime, data)) = o.image {
-                        content.push(json!({ "type": "image", "data": data, "mimeType": mime }));
-                    }
-                    Ok(json!({ "content": content, "isError": o.error }))
-                }
-                Ok(Err(m)) => Err((-32602, m)),
-                Err(_) => Err((-32603, "Internal error".into())),
-            }
-        }
-        _ => Err((-32601, format!("Method not found: {method}"))),
-    };
-    {
-        let (st2, cid) = (st.clone(), conn.id.clone());
-        tokio::task::spawn_blocking(move || touch(&st2, &cid));
-    }
-    match result {
-        Ok(mut r) => {
-            if modern {
-                // caching hints, required on these results: discovery is the same for everyone; the tool
-                // list depends on the connection (read only or not) and may change when it's switched
-                match method.as_str() {
-                    "server/discover" => {
-                        r["ttlMs"] = json!(3_600_000);
-                        r["cacheScope"] = json!("public");
-                    }
-                    "tools/list" => {
-                        r["ttlMs"] = json!(60_000);
-                        r["cacheScope"] = json!("private");
-                    }
-                    _ => {}
-                }
-                r["resultType"] = json!("complete");
-                let info = if method == "server/discover" { server_info_full() } else { server_info() };
-                r["_meta"] = json!({ "io.modelcontextprotocol/serverInfo": info });
-            }
-            reply(StatusCode::OK, json!({ "jsonrpc": "2.0", "id": id, "result": r }))
-        }
-        Err((code, m)) => {
-            let status = if !modern {
-                StatusCode::OK
-            } else if code == -32601 {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            reply(status, rpc_error(&id, code, &m, None))
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rows_get_what_the_filters_need() {
-        let b = "filters:\n  and:\n    - file.hasTag(\"#meeting\")\n    - status == \"Open\"\n    - note.done == false\n    - pinned\n    - '!archived'\n    - file.inFolder(\"X\")\nviews:\n  - type: table\n    filters: 'kind == \"call\" && tags.contains(\"work\")'\n";
-        let got = crate::bases::new_note_props(b);
-        let want: Vec<(String, String)> = [("tags", "[work]"), ("status", "Open"), ("done", "false"), ("pinned", "true"), ("archived", "false"), ("kind", "call")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        assert_eq!(got, want);
-        assert!(crate::bases::new_note_props("not: [valid").is_empty());
-    }
-
-    #[test]
-    fn tools_by_access() {
-        let names = |w: bool| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert!(names(true).contains(&"create_database".to_string()));
-        assert!(!names(false).contains(&"create_database".to_string()));
-        assert_eq!(page_path("Books/Books.base"), "Books/Books.base");
-        assert_eq!(page_path("Books/Dune"), "Books/Dune.md");
-    }
-
-    #[test]
-    fn paths() {
-        assert_eq!(page_path("/Projects/Plan"), "Projects/Plan.md");
-        assert_eq!(page_path("a.MD"), "a.MD");
-    }
-
-    #[test]
-    fn origins() {
-        let mut h = HeaderMap::new();
-        assert!(origin_ok(&h));
-        h.insert(header::HOST, HeaderValue::from_static("192.168.1.5:8080"));
-        h.insert(header::ORIGIN, HeaderValue::from_static("http://192.168.1.5:8080"));
-        assert!(origin_ok(&h));
-        h.insert(header::ORIGIN, HeaderValue::from_static("http://evil.example"));
-        assert!(!origin_ok(&h));
-    }
-
-    #[test]
-    fn extension_url() {
-        assert_eq!(clean_url("http://192.168.1.5:8080/mcp"), "http://192.168.1.5:8080/mcp");
-        assert_eq!(clean_url("javascript:alert(1)"), "");
-        assert_eq!(clean_url("http://x/\"y"), "");
-        let m = manifest("http://h/mcp");
-        assert_eq!(m["user_config"]["url"]["default"], "http://h/mcp");
-        assert_eq!(m["tools"].as_array().unwrap().len(), TOOLS.len());
-        assert_eq!(m["icon"], "icon.png");
-    }
-
-    #[test]
-    fn icon() {
-        assert_eq!(b64_std(b"ab"), "YWI=");
-        assert_eq!(b64_std(&[0xfb, 0xff]), "+/8=");
-        let src = server_info_full()["icons"][0]["src"].as_str().unwrap().to_string();
-        let b = crate::push::b64d(src.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
-        assert_eq!(b, ICON_192);
-    }
-
-    #[test]
-    fn labels_for_claude() {
-        assert_eq!(who("You"), "the user");
-        assert_eq!(who("You · via Test"), "Claude for the user (Test connection)");
-        assert_eq!(who("Sam · via Laptop"), "Claude for Sam (Laptop connection)");
-        assert_eq!(who("Shared link (Can edit)"), "Shared link (Can edit)");
-    }
-
-    #[test]
-    fn read_only_tools() {
-        let names = |w| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(false), ["search_notes", "list_notes", "read_note", "query_database", "backlinks", "read_file", "read_comments", "list_versions", "read_version"]);
-        assert_eq!(names(true).len(), 22);
-    }
 }
