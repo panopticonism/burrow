@@ -704,6 +704,7 @@ function buildShell() {
   U.shell = el('div.shell' + (S.fileShare ? '.no-side' : '') + (S.canEdit ? '' : '.readonly'), {},
     !S.fileShare && side, el('div.scrim', { onclick: closeSide }), U.main);
   U.scroll = U.main.querySelector('.scroll');
+  U.scroll.addEventListener('scroll', savePosSoon, { passive: true });
   app.replaceChildren(U.shell);
   ensureToasts();
 
@@ -774,7 +775,7 @@ async function start() {
   if (wantSet) await openSettings(wantSet.tab, true);
   else if (wantTrash) await openTrash(wantTrash);
   else {
-    if (target) await openPath(target, { replace: true });
+    if (target) { await openPath(target, { replace: true }); restorePos(target); }
     if (!cur) showEmpty();
   }
   trashCount();
@@ -844,6 +845,45 @@ async function loadTree() {
   }
   renderTree();
   refreshShared(); // shares follow moves and deletes on the server
+}
+
+// ---------- where you were on the page: the app opens the last page at the same spot. Kept on this device
+// as the first block in sight (its index, and how far it sits from the top of the view), which holds while
+// images and embedded tables above it load; a viewer (an image, a PDF) keeps its scroll offset.
+let posTimer = null;
+function savePosSoon() { if (!posTimer) posTimer = setTimeout(() => { posTimer = null; savePos(); }, 250); }
+function savePos() {
+  if (!cur || !U.scroll || restoringPos) return;
+  const st = U.scroll.getBoundingClientRect().top, y = U.scroll.scrollTop, p = { path: cur.path, y };
+  if (!cur.file && editor) {
+    const i = editor.blocks.findIndex(b => { const e = editor.els.get(b.id); return e && e.isConnected && e.getBoundingClientRect().bottom > st + 1; });
+    const e = i >= 0 && editor.els.get(editor.blocks[i].id);
+    if (e) { p.i = i; p.off = Math.round(e.getBoundingClientRect().top - st); }
+  }
+  lsSet('pos', p);
+}
+let restoringPos = false;
+function restorePos(path) {
+  const p = lsGet('pos', null);
+  if (!p || p.path !== path || !cur || cur.path !== path || !U.scroll) return;
+  const apply = () => {
+    if (!cur || cur.path !== path) return;
+    const b = !cur.file && editor && p.i != null ? editor.blocks[p.i] : null, e = b && editor.els.get(b.id);
+    restoringPos = true;
+    if (e && e.isConnected) U.scroll.scrollTop += e.getBoundingClientRect().top - U.scroll.getBoundingClientRect().top - p.off;
+    else U.scroll.scrollTop = p.y || 0;
+    requestAnimationFrame(() => { restoringPos = false; });
+  };
+  apply();
+  // what loads after the page (images, tables, embeds) moves it: keep it there for a few seconds, until
+  // you scroll or touch anything yourself
+  const ro = new ResizeObserver(apply), stop = () => {
+    ro.disconnect(); clearTimeout(t);
+    for (const k of ['wheel', 'touchstart', 'pointerdown', 'keydown']) removeEventListener(k, stop, true);
+  };
+  ro.observe(U.page); ro.observe(U.viewer);
+  const t = setTimeout(stop, 4000);
+  for (const k of ['wheel', 'touchstart', 'pointerdown', 'keydown']) addEventListener(k, stop, { capture: true, passive: true });
 }
 
 function openSet() { return new Set(lsGet('open', [])); }
@@ -3810,6 +3850,7 @@ window.addEventListener('keydown', e => {
     if (CM.startFromSelection()) e.preventDefault();
   } else if (e.key === 'Escape' && pop) closePop();
 });
+window.addEventListener('pagehide', () => savePos());
 window.addEventListener('beforeunload', e => {
   if (S.started && cur && cur.dirty) { flush(); e.preventDefault(); e.returnValue = ''; }
 });
@@ -3948,7 +3989,7 @@ if ('serviceWorker' in navigator && window.isSecureContext && !S.token) {
 if (coarse()) document.addEventListener('touchstart', () => {}, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (!S.started) return;
-  if (document.visibilityState === 'hidden') flush(); else poll();
+  if (document.visibilityState === 'hidden') { savePos(); flush(); } else poll();
 });
 
 boot();

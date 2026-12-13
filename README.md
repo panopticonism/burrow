@@ -143,6 +143,7 @@ Burrow is an installable web app (PWA) with its own icon. On an iPhone or iPad, 
 
 - It opens in its own window and fits around the notch and home indicator.
 - On iOS the installed app has its own login, separate from Safari, so you log in once in the app.
+- It opens on the page you had open last, scrolled to where you were on it (remembered on each device).
 - A small service worker (`/sw.js`) keeps the app shell (the page, its scripts and styles, the icons) so the app still opens offline. The page is fetched from the network first, so a new server build shows up right away; the scripts and styles of a build live under `/assets/v-<build>/` and are cached for good. The worker never stores notes, files, API responses or share pages. It needs HTTPS (or `localhost`).
 - **Offline:** signed in with an account, the app keeps working without the server. It starts from what this device remembers (your account, the sidebar, copies of the pages you've opened plus your favorites and recent pages), and edits made offline are kept on the device, even if you close the app, until the server is back. A page that changed elsewhere in the meantime keeps both: yours is saved beside it as *Name (offline copy)*. Databases, search, history and sharing need the server. Logging out removes everything stored on the device.
 - Scripts and styles are sent gzipped (made at build time with the system's `gzip`).
