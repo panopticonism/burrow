@@ -6,6 +6,7 @@ import { fmParse, fmKeyOk } from './fm.js'
 import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'
 import { h, parentOf, scrollParent } from './util.js'
+import { dayTitle } from './journal.js'
 
 const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
 const IC = {
@@ -64,6 +65,8 @@ const widthOf = (v, w) => w === 'extra' || (w === 'fit' && v.type === 'table') ?
 // nearest ancestor that scrolls vertically (the app's main area), else the document
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 const stemOf = p => String(p || '').split('/').pop().replace(/\.[^.]+$/, '')
+// a row's title as shown: a page named for a day reads as a date (2026-12-13 -> 13 Dec 2026)
+const rowTitle = (text, path) => { const s = stemOf(path), t = text || s; return (t === s || t === s + '.md') && dayTitle(s) || t }
 // a front matter key for a property id; null for file.*, formula.* and this.*
 export function propKey(id) {
   const s = String(id || '')
@@ -1201,10 +1204,10 @@ export function renderBase(host, o) {
   function value(v, id, row, ro = false) {
     const val = row.cells[id], f = formatValue(val), field = colOf(v, id)?.field, box = h('span', 'bv-val bv-k-' + f.kind)
     if (isTitle(id)) {
-      box.append(linkEl('bv-title', f.text || stemOf(row.path), row.path))
+      box.append(linkEl('bv-title', rowTitle(f.text, row.path), row.path))
       if (v.type === 'table' && (data.deleteRow || data.duplicateRow) && !o.readOnly) {
         const m = h('button', 'bv-row-more'); m.type = 'button'; m.innerHTML = IC.more; m.tabIndex = -1
-        m.title = 'Row options'; m.setAttribute('aria-label', 'Options for ' + (f.text || stemOf(row.path))); m.setAttribute('aria-haspopup', 'menu')
+        m.title = 'Row options'; m.setAttribute('aria-label', 'Options for ' + rowTitle(f.text, row.path)); m.setAttribute('aria-haspopup', 'menu')
         m.onclick = e => { e.stopPropagation(); rowMenu(m, row.path) }
         box.append(m)
       }

@@ -8,7 +8,7 @@ import { asSheet, swipeDrawer, coarse } from './touch.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
 import { columns } from './dbcolumns.js';
-import { ymd, DAY_RE, dayLabel, journalText, dayTemplate, fillTemplate } from './journal.js';
+import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate } from './journal.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -110,7 +110,9 @@ addEventListener('resize', () => { edgesC = null; });
 const base = p => p.slice(p.lastIndexOf('/') + 1);
 const join = (d, n) => (d ? d + '/' + n : n);
 const stem = n => n.replace(/\.md$/i, '');
-const label = (path, dir) => (path === '' ? (S.info ? shareTitle() : 'All notes') : dir ? base(path) : stem(base(path)));
+// a page's title as shown: its name, or a readable date for a page named for a day (2026-12-13 -> 13 Dec 2026)
+const shown = name => dayTitle(name) || name;
+const label = (path, dir) => (path === '' ? (S.info ? shareTitle() : 'All notes') : dir ? base(path) : shown(stem(base(path))));
 const inside = (p, root) => p === root || p.startsWith(root + '/');
 const remap = (p, from, to) => (p === from ? to : p.startsWith(from + '/') ? to + p.slice(from.length) : p);
 const cleanName = v => v.trim().replace(/[/\\]/g, '-').replace(/^\.+/, '').replace(/\.md$/i, '').slice(0, 200).trim();
@@ -1167,7 +1169,7 @@ async function paintDaybar() {
   if (!ok) return U.daybar.replaceChildren();
   const all = journalDays(dir), today = ymd(new Date());
   const prev = all.filter(d => d < day).pop(), next = all.find(d => d > day);
-  const short = d => dayLabel(d, { weekday: 'short', day: 'numeric', month: 'short' });
+  const short = d => dayLabel(d, { weekday: 'short', month: 'short', year: false });
   const step = (d, icon, label) => el('button.day-step', { type: 'button', html: icon, disabled: !d, title: d ? label + ': ' + short(d) : 'No ' + label.toLowerCase() + ' page',
     'aria-label': d ? label + ' page, ' + dayLabel(d) : 'No ' + label.toLowerCase() + ' page', onclick: () => d && openDay(dir, d) });
   const toToday = day !== today && (manageIn(dir) || S.nodes.get(join(dir, today + '.md')));
@@ -1986,7 +1988,7 @@ async function openNote(path, opt = {}) {
 function updateHeader() {
   if (!cur) return;
   // a database (a base in its own folder) is called by its name, like its sidebar row
-  const t = cur.file && !isLead(cur.path) ? base(cur.path) : base(cur.path).replace(/\.(md|base)$/i, '');
+  const t = cur.file && !isLead(cur.path) ? base(cur.path) : shown(base(cur.path).replace(/\.(md|base)$/i, ''));
   // the title field belongs to one page: a new page replaces its text even while it has the cursor
   if (!cur.file && (document.activeElement !== U.title || U.title.dataset.path !== cur.path)) { U.title.value = t; U.title.dataset.path = cur.path; }
   paintDaybar();
@@ -2018,7 +2020,7 @@ function updateHeader() {
 // level deeper, and "Show in sidebar" reveals the folder in the tree.
 function crumbItems(dir, depth = 0) {
   const kids = dir === '' ? S.tree : S.nodes.get(dir)?.children || [];
-  const name = n => n.dir || !isNotePath(n.path) ? base(n.path) : stem(base(n.path));
+  const name = n => n.dir || !isNotePath(n.path) ? base(n.path) : shown(stem(base(n.path)));
   const items = kids.map(n => n.dir
     ? depth < 1 && n.children?.length ? { label: name(n), sub: crumbItems(n.path, depth + 1) } : [name(n), () => revealFolder(n.path)]
     : [name(n), () => setHash(n.path), cur && n.path === cur.path ? 'is-current' : null]);
@@ -2887,7 +2889,7 @@ let titleP = null;
 function bindTitle() {
   U.title.addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); commitTitle().then(() => editor && editor.focusStart()); }
-    else if (e.key === 'Escape') { U.title.value = cur ? stem(base(cur.path)) : ''; U.title.blur(); }
+    else if (e.key === 'Escape') { U.title.value = cur ? shown(stem(base(cur.path))) : ''; U.title.blur(); }
     else if (e.key === 'ArrowDown' && editor) { e.preventDefault(); editor.focusStart(); }
   });
   U.title.addEventListener('blur', () => commitTitle());
@@ -2903,12 +2905,12 @@ function commitTitle() {
     // only ever the page the field was filled for: a blur after going to another page (Back, a link)
     // must not rename that one
     if (!cur || cur.file || U.title.readOnly || U.title.dataset.path !== cur.path) return;
-    const old = stem(base(cur.path)), v = cleanName(U.title.value);
-    if (!v) { U.title.value = old; return; }
-    if (v === old) { U.title.value = old; return; }
+    const old = stem(base(cur.path)), was = shown(old), v = cleanName(U.title.value);
+    // a day's readable title left as it is keeps the file's name (2026-12-13)
+    if (!v || v === old || v === was) { U.title.value = was; return; }
     // a page with subpages: its folder and the page are renamed together
     const ok = isLead(cur.path) ? await renameLead(cur.path, v) : await move(cur.path, join(parentOf(cur.path), v + '.md'));
-    U.title.value = ok ? v : old;
+    U.title.value = ok ? shown(v) : was;
     if (ok && cur) U.title.dataset.path = cur.path;
   })().finally(() => { titleP = null; });
   return titleP;

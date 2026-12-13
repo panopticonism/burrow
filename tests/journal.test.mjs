@@ -1,7 +1,7 @@
 // node tests/journal.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ymd, DAY_RE, journalText, dayTemplate, fillTemplate } from '../web/journal.js'
+import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate } from '../web/journal.js'
 import { parseBase } from '../web/bases.js'
 
 test('days are named YYYY-MM-DD', () => {
@@ -31,4 +31,12 @@ test('the day template: Daily-like by name, else the only one', () => {
 test('templates fill in title, date and time', () => {
   const now = new Date(2026, 11, 8, 9, 5)
   assert.equal(fillTemplate('# {{title}}\n{{ date }} at {{TIME}} {{other}}', 'Plan', now), '# Plan\n2026-12-08 at 09:05 {{other}}')
+})
+
+test('day pages read as dates, day first', () => {
+  assert.equal(dayTitle('2026-12-13'), '13 Dec 2026')
+  assert.equal(dayLabel('2026-12-13'), 'Sunday 13 December 2026')
+  assert.equal(dayLabel('2026-12-13', { weekday: 'short', month: 'short', year: false }), 'Sun 13 Dec')
+  assert.equal(dayTitle('2026-12-13 2'), '13 Dec 2026 (2)')
+  for (const x of ['2026-02-31', '2026-12-13 two', 'Plan', '13-12-2026']) assert.equal(dayTitle(x), null, x)
 })
