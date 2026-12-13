@@ -472,7 +472,8 @@ function method(o, k, a, cx) {
   if (typeof o === 'string' || o instanceof Link) {
     const s = o instanceof Link ? o.target : o, x = str(a[0])
     const S = { contains: () => s.includes(x), startsWith: () => s.startsWith(x), endsWith: () => s.endsWith(x), lower: () => s.toLowerCase(), upper: () => s.toUpperCase(),
-      trim: () => s.trim(), split: () => s.split(a[0] == null ? ',' : x), replace: () => s.split(x).join(str(a[1])) }
+      trim: () => s.trim(), split: () => s.split(a[0] == null ? ',' : x), replace: () => s.split(x).join(str(a[1])),
+      slice: () => s.slice(Number(a[0] ?? 0) || 0, a[1] == null ? undefined : Number(a[1]) || 0) }
     if (own(S, k)) return S[k]()
   }
   err(cx, `Unknown method "${k}()" on ${typeName(o)}`)

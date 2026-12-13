@@ -6,7 +6,7 @@ import { fmParse, fmKeyOk } from './fm.js'
 import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'
 import { h, parentOf, scrollParent } from './util.js'
-import { dayTitle } from './journal.js'
+import { dayTitle, monthTitle } from './journal.js'
 
 const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
 const IC = {
@@ -1485,8 +1485,28 @@ export function renderBase(host, o) {
     const strs = g.value == null ? [] : [g.value].flat().map(optStr)
     if (isPick(f) && strs.length && strs.every(Boolean)) { box.classList.add('bv-pills'); for (const s of strs) box.append(pill(s, colorIn(f, s))) }
     else if (g.value == null) { box.classList.add('bv-group-none'); box.textContent = 'No ' + (label(v, v.groupBy?.property) || 'value').toLowerCase() }
-    else box.textContent = g.label
+    else box.textContent = (typeof g.value === 'string' && monthTitle(g.value)) || g.label
     return box
+  }
+  // a group's heading folds it away (remembered per database, view and group). A journal starts with
+  // only its newest month open; a search shows every group.
+  const foldKey = (v, g) => o.path + '|' + v.name + '|' + g.key
+  const folds = () => { try { return JSON.parse(localStorage.getItem('bv-folds')) || {} } catch { return {} } }
+  const folded = (v, g, i) => !st.filter && (folds()[foldKey(v, g)] ?? (parsed.config?.journal === true && i > 0))
+  function setFolded(v, g, on) {
+    const f = folds(), k = foldKey(v, g)
+    delete f[k]; f[k] = on
+    const ks = Object.keys(f); for (const x of ks.slice(0, Math.max(0, ks.length - 500))) delete f[x]
+    try { localStorage.setItem('bv-folds', JSON.stringify(f)) } catch {}
+    draw()
+  }
+  function groupHead(v, g, i) {
+    const shut = folded(v, g, i), b = h('button', 'bv-fold')
+    b.type = 'button'; b.setAttribute('aria-expanded', String(!shut))
+    b.append(Object.assign(h('span', 'bv-fold-ic'), { innerHTML: IC.chev }), groupLabel(v, g), h('span', 'bv-group-n', String(g.rows.length)))
+    b.onclick = () => setFolded(v, g, !shut)
+    if (st.filter) b.disabled = true
+    return b
   }
 
   // ---- column widths: the view's `columnSize` ({id: px}, as Obsidian writes it). Drag a header's right
@@ -1564,11 +1584,13 @@ export function renderBase(host, o) {
     if (cols.every(c => colWidth(v, c.id))) t.classList.add('bv-allsized')
     const thead = h('thead'); thead.append(hr); t.append(thead)
     const tb = h('tbody')
-    for (const g of v.groups) {
-      if (v.groups.length > 1 || g.label) {
+    v.groups.forEach((g, gi) => {
+      const head = v.groups.length > 1 || g.label
+      if (head) {
         const gr = h('tr', 'bv-group'), gh = h('th'); gh.colSpan = cols.length
-        gh.append(groupLabel(v, g), h('span', 'bv-group-n', String(g.rows.length))); gr.append(gh); tb.append(gr)
+        gh.append(groupHead(v, g, gi)); gr.append(gh); tb.append(gr)
       }
+      if (head && folded(v, g, gi)) return
       for (const row of g.rows) {
         const tr = h('tr'); tr.dataset.path = row.path
         if (data.deleteRow && !o.readOnly) tr.oncontextmenu = e => { if (e.target.closest('input, textarea, .bv-editing') || e.shiftKey) return; e.preventDefault(); rowMenu(tr.querySelector('.bv-row-more') || tr, row.path, { x: e.clientX, y: e.clientY }) }
@@ -1585,7 +1607,7 @@ export function renderBase(host, o) {
         }
         tb.append(tr)
       }
-    }
+    })
     t.append(tb); wrap.append(t)
     return wrap
   }
@@ -1635,10 +1657,11 @@ export function renderBase(host, o) {
   }
   function grouped(v, make) {
     const out = h('div', 'bv-groups')
-    for (const g of v.groups) {
-      if (v.groups.length > 1 || g.label) { const gh = h('div', 'bv-ghead'); gh.append(groupLabel(v, g), h('span', 'bv-group-n', String(g.rows.length))); out.append(gh) }
-      out.append(make(g.rows))
-    }
+    v.groups.forEach((g, gi) => {
+      const head = v.groups.length > 1 || g.label
+      if (head) { const gh = h('div', 'bv-ghead'); gh.append(groupHead(v, g, gi)); out.append(gh) }
+      if (!head || !folded(v, g, gi)) out.append(make(g.rows))
+    })
     return out
   }
   function titleOf(v, row) {

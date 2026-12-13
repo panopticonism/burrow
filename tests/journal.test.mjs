@@ -1,8 +1,8 @@
 // node tests/journal.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate, dayGroups } from '../web/journal.js'
-import { parseBase } from '../web/bases.js'
+import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate, dayGroups, monthTitle } from '../web/journal.js'
+import { parseBase, runView, toNotes } from '../web/bases.js'
 
 test('days are named YYYY-MM-DD', () => {
   assert.equal(ymd(new Date(2026, 0, 5)), '2026-01-05')
@@ -52,4 +52,17 @@ test('a journal in the sidebar: newest month open, older months and years folded
     [['2025', [['2025-11', ['2025-11-01.md']], ['2025-03', ['2025-03-30.md', '2025-03-02.md']]]], ['2024', [['2024-07', ['2024-07-01.md']]]]])
   assert.doesNotMatch(g.years[0].months[0].label, /2025/)
   assert.deepEqual(dayGroups(['a.md'], x => x), { other: ['a.md'], days: [], months: [], years: [] })
+})
+
+test('a journal database groups its days by month, newest first', () => {
+  const text = journalText('Diary'), config = parseBase(text).config
+  assert.equal(config.formulas.month, 'file.name.slice(0, 7)')
+  assert.deepEqual(config.views[0].groupBy, { property: 'formula.month', direction: 'DESC' })
+  const notes = toNotes(['Diary/2026-11-20.md', 'Diary/2026-12-08.md', 'Diary/2025-12-24.md', 'Diary/2026-12-13.md'].map(path => ({ path, fm: '' })))
+  const r = runView(config, notes, { basePath: 'Diary/Diary.base' })
+  assert.deepEqual(r.view.groups.map(g => [g.label, g.rows.map(x => x.path)]),
+    [['2026-12', ['Diary/2026-12-13.md', 'Diary/2026-12-08.md']], ['2026-11', ['Diary/2026-11-20.md']], ['2025-12', ['Diary/2025-12-24.md']]])
+  assert.match(monthTitle('2026-12'), /2026/)
+  assert.doesNotMatch(monthTitle('2026-12'), /12/)
+  for (const s of ['2026-13', '2026-1', 'Dec 2026', '2026-12-01']) assert.equal(monthTitle(s), null)
 })

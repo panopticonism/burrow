@@ -21,14 +21,20 @@ use crate::notes::atomic_write;
 struct Migration {
     name: &'static str,
     about: &'static str,
+    /// The files it looks at: their extension ("md", "base").
+    ext: &'static str,
     /// Returns the new file content, or None when the file needs no change.
     apply: fn(&str) -> Option<String>,
 }
 
-/// One-off migrations shipped with this build. None are needed right now; add one here (a name,
-/// a sentence, and a pure `fn(&str) -> Option<String>` over a note's text) when a change to
-/// existing notes is.
-const MIGRATIONS: &[Migration] = &[];
+/// One-off migrations shipped with this build: a name, a sentence, the files' extension, and a pure
+/// `fn(&str) -> Option<String>` over a file's text.
+const MIGRATIONS: &[Migration] = &[Migration {
+    name: "journal-months",
+    about: "group journal databases' days by month, newest first",
+    ext: "base",
+    apply: crate::dbprops::journal_months,
+}];
 
 fn notes_dir(arg: Option<&str>) -> PathBuf {
     let d = arg
@@ -38,8 +44,9 @@ fn notes_dir(arg: Option<&str>) -> PathBuf {
     PathBuf::from(d)
 }
 
-/// Every visible `.md` file under `root` (dot-entries and symlinks skipped), sorted.
-fn markdown_files(root: &Path) -> Vec<PathBuf> {
+/// Every visible `.<ext>` file under `root` (dot-entries and symlinks skipped), sorted.
+fn files_with(root: &Path, ext: &str) -> Vec<PathBuf> {
+    let ext = format!(".{ext}");
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -52,7 +59,7 @@ fn markdown_files(root: &Path) -> Vec<PathBuf> {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 stack.push(e.path());
-            } else if ft.is_file() && name.to_string_lossy().ends_with(".md") {
+            } else if ft.is_file() && name.to_string_lossy().ends_with(&ext) {
                 out.push(e.path());
             }
         }
@@ -116,7 +123,7 @@ pub fn run(args: &[String]) -> i32 {
     }
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let backup = root.join(".burrow/migrations").join(format!("{stamp}-{}", m.name));
-    let files = markdown_files(&root);
+    let files = files_with(&root, m.ext);
     let mut changed = 0;
     for path in &files {
         let Ok(old) = fs::read_to_string(path) else { continue };
@@ -139,9 +146,10 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     println!(
-        "\n{} of {} notes {}.{}",
+        "\n{} of {} {} {}.{}",
         changed,
         files.len(),
+        if m.ext == "md" { "notes" } else { "databases" },
         if apply { "changed" } else { "would change" },
         match (apply, changed) {
             (_, 0) => " Nothing to do.".to_string(),
@@ -165,14 +173,14 @@ mod tests {
     }
 
     #[test]
-    fn markdown_files_skips_dot_entries() {
+    fn files_with_skips_dot_entries() {
         let d = std::env::temp_dir().join(format!("burrow-mig-{}", std::process::id()));
         fs::create_dir_all(d.join("a")).unwrap();
         fs::create_dir_all(d.join(".burrow")).unwrap();
         fs::write(d.join("a/x.md"), "x").unwrap();
         fs::write(d.join(".burrow/y.md"), "y").unwrap();
         fs::write(d.join("z.txt"), "z").unwrap();
-        assert_eq!(markdown_files(&d), vec![d.join("a/x.md")]);
+        assert_eq!(files_with(&d, "md"), vec![d.join("a/x.md")]);
         let _ = fs::remove_dir_all(&d);
     }
 }

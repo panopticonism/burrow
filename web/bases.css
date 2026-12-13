@@ -121,6 +121,15 @@
 .bv-group-none { color: var(--muted); font-weight: 500; }
 .bv-group th .bv-group-l, .bv-ghead .bv-group-l { display: inline-flex; vertical-align: middle; }
 .bv-group-n { margin-left: 8px; color: var(--faint); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+/* a group heading folds its rows away */
+.bv-fold { display: inline-flex; align-items: center; gap: 4px; margin-left: -4px; padding: 2px 6px 2px 2px; border: 0; border-radius: var(--radius, 6px); background: none; color: inherit; font: inherit; cursor: pointer; }
+.bv-fold:hover:not(:disabled) { background: var(--hover); }
+.bv-fold:disabled { cursor: default; }
+.bv-fold .bv-group-n { margin-left: 4px; }
+.bv-fold-ic { display: grid; place-items: center; width: 16px; height: 16px; color: var(--faint); }
+.bv-fold-ic svg { width: 14px; height: 14px; transition: transform .15s ease-out; }
+.bv-fold[aria-expanded="false"] .bv-fold-ic svg { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: reduce) { .bv-fold-ic svg { transition: none; } }
 
 .bv-val { display: block; min-height: 1.45em; overflow-wrap: anywhere; }
 .bv-k-number { font-variant-numeric: tabular-nums; }

@@ -23,7 +23,8 @@ export function dayTitle(name) {
 export function journalText(folder) {
   const q = s => /:\s|\s#|^[\s'"]|[\s]$/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s
   return 'journal: true\nfilters:\n  and:\n    - ' + q('file.inFolder(' + JSON.stringify(folder) + ')') + '\n    - file.ext == "md"\n'
-    + 'views:\n  - type: table\n    name: Days\n    order:\n      - file.name\n    sort:\n      - property: file.name\n        direction: DESC\n'
+    + 'formulas:\n  month: file.name.slice(0, 7)\n'
+    + 'views:\n  - type: table\n    name: Days\n    groupBy:\n      property: formula.month\n      direction: DESC\n    order:\n      - file.name\n    sort:\n      - property: file.name\n        direction: DESC\n'
 }
 
 // A journal's usual template: one named Daily (or Day, Journal, Entry), else the only one.
@@ -42,6 +43,8 @@ export function fillTemplate(text, title, now = new Date()) {
 // ("Templates", "Ideas") come first, in the order given. items: tree nodes; nameOf gives a file name.
 const DAYISH = /^((\d{4})-(\d{2}))-\d{2}(?: \d{1,3})?\.md$/
 const monthName = (ym, year) => new Intl.DateTimeFormat(undefined, { month: 'long', ...(year && { year: 'numeric' }) }).format(new Date(+ym.slice(0, 4), +ym.slice(5) - 1, 1))
+/** a month written "2026-12" -> "December 2026" (the browser's language); anything else -> null */
+export const monthTitle = s => (/^\d{4}-(0[1-9]|1[0-2])$/.test(s) ? monthName(s, true) : null)
 export function dayGroups(items, nameOf) {
   const other = [], days = []
   for (const it of items) { const m = DAYISH.exec(nameOf(it)); m && ymd(dateOf(nameOf(it).slice(0, 10))) === nameOf(it).slice(0, 10) ? days.push([nameOf(it).slice(0, -3), m[1], m[2], it]) : other.push(it) }
