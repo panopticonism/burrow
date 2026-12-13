@@ -8,7 +8,7 @@ A lightweight, self-hosted notes app. Notes are plain markdown files in a folder
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img alt="burrow: the sidebar with folders and shared items, and a page with a database table and a card gallery" src="docs/screenshot-light.png">
+  <img alt="burrow: the sidebar with folders and pages, and a page with a database table and a card gallery" src="docs/screenshot-light.png">
 </picture>
 
 ## Features
