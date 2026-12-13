@@ -1,7 +1,7 @@
 // node tests/journal.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate } from '../web/journal.js'
+import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate, dayGroups } from '../web/journal.js'
 import { parseBase } from '../web/bases.js'
 
 test('days are named YYYY-MM-DD', () => {
@@ -39,4 +39,17 @@ test('day pages read as dates, day first', () => {
   assert.equal(dayLabel('2026-12-13', { weekday: 'short', month: 'short', year: false }), 'Sun 13 Dec')
   assert.equal(dayTitle('2026-12-13 2'), '13 Dec 2026 (2)')
   for (const x of ['2026-02-31', '2026-12-13 two', 'Plan', '13-12-2026']) assert.equal(dayTitle(x), null, x)
+})
+
+test('a journal in the sidebar: newest month open, older months and years folded', () => {
+  const names = ['2025-03-02.md', 'Templates', '2026-12-08.md', '2026-11-20.md', '2026-12-13.md', '2026-12-08 2.md', '2025-03-30.md', '2024-07-01.md', 'Ideas.md', '2026-02-30.md', '2026-11-21.md', '2025-11-01.md']
+  const g = dayGroups(names, x => x)
+  assert.deepEqual(g.other, ['Templates', 'Ideas.md', '2026-02-30.md'])
+  assert.deepEqual(g.days, ['2026-12-13.md', '2026-12-08 2.md', '2026-12-08.md'])
+  assert.deepEqual(g.months.map(m => [m.key, m.items]), [['2026-11', ['2026-11-21.md', '2026-11-20.md']]])
+  assert.match(g.months[0].label, /2026/)
+  assert.deepEqual(g.years.map(y => [y.key, y.months.map(m => [m.key, m.items])]),
+    [['2025', [['2025-11', ['2025-11-01.md']], ['2025-03', ['2025-03-30.md', '2025-03-02.md']]]], ['2024', [['2024-07', ['2024-07-01.md']]]]])
+  assert.doesNotMatch(g.years[0].months[0].label, /2025/)
+  assert.deepEqual(dayGroups(['a.md'], x => x), { other: ['a.md'], days: [], months: [], years: [] })
 })

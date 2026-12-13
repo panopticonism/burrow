@@ -8,7 +8,7 @@ import { asSheet, swipeDrawer, coarse } from './touch.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
 import { columns } from './dbcolumns.js';
-import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate } from './journal.js';
+import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate, dayGroups } from './journal.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -50,6 +50,7 @@ const fill = (n, ...kids) => n.replaceChildren(...kids.flat(9).filter(k => k != 
 const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const I = {
   page: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/>'),
+  cal: svg('<rect x="2.25" y="3" width="11.5" height="10.75" rx="1.5"/><path d="M2.25 6.5h11.5M5.5 1.75v2.5M10.5 1.75v2.5"/>'),
   folder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/>'),
   chev: svg('<path d="M6 4l4 4-4 4"/>'),
   chevDown: svg('<path d="M4 6l4 4 4-4"/>'),
@@ -908,10 +909,27 @@ function renderTree() {
     row.style.setProperty('--depth', depth);
     out.push(row);
     if (isOpen) {
-      if (kids && kids.length) walk(kids, depth + 1, fav);
+      if (kids && kids.length) (journalNow(n.path) ? walkDays : walk)(kids, depth + 1, fav, n.path);
       else { const e = el('div.row.hint', { text: 'Empty folder' }); e.style.setProperty('--depth', depth + 1); out.push(e); }
     }
   });
+  // a journal's pages: its other pages, the newest month's days, then the older months and years folded
+  // (rows of their own, opened and closed as folders are; the files stay where they are)
+  const walkDays = (kids, depth, fav, dir) => {
+    const g = dayGroups(kids, k => (k.dir ? '' : base(k.path)));
+    walk(g.other, depth, fav); walk(g.days, depth, fav);
+    const group = (key, text, n, d, inner) => {
+      const k = openKey(dir, fav) + '#' + key, isOpen = open.has(k);
+      const row = el('div.row.dir.days' + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), { 'data-group': k, 'data-dir': dir, role: 'treeitem', tabindex: '0', 'aria-expanded': String(isOpen) },
+        el('span.twisty', { html: I.chev }), el('span.ico', { html: I.cal }), el('span.name', { text }), el('span.row-n', { text: String(n), 'aria-label': n === 1 ? '1 page' : n + ' pages' }));
+      row.style.setProperty('--depth', d);
+      out.push(row);
+      if (isOpen) inner();
+    };
+    const month = d => m => group(m.key, m.label, m.items.length, d, () => walk(m.items, d + 1, fav));
+    g.months.forEach(month(depth));
+    g.years.forEach(y => group(y.key, y.label, y.months.reduce((a, m) => a + m.items.length, 0), depth, () => y.months.forEach(month(depth + 1))));
+  };
   // "Shared with you", grouped by who shared it: "From Maja", "From Robin"
   const sharedSection = nodes => {
     if (!nodes.length) return;
@@ -982,12 +1000,15 @@ function toggleDir(path, force) {
 function expandTo(path) {
   const s = openSet(); let changed = false;
   for (let p = parentOf(isLead(path) ? parentOf(path) : path); p; p = parentOf(p)) if (!s.has(p)) { s.add(p); changed = true; }
+  for (const k of dayGroupsOf(path)) if (!s.has(k)) { s.add(k); changed = true; }
   if (changed) { saveOpen(s); renderTree(); }
 }
 
 function bindTree() {
   const t = U.tree;
   t.addEventListener('click', e => {
+    const g = e.target.closest('.row[data-group]');
+    if (g) return toggleDir(g.dataset.group);
     const row = e.target.closest('.row[data-path]');
     if (!row || e.target.closest('input')) return;
     const n = S.nodes.get(row.dataset.path); if (!n) return;
@@ -1041,21 +1062,24 @@ function bindTree() {
     itemMenu(n, row.querySelector('.more') || row, byKey ? null : { x: e.clientX, y: e.clientY });
   });
   t.addEventListener('keydown', e => {
-    const row = e.target.closest('.row[data-path]');
+    const row = e.target.closest('.row[data-path], .row[data-group]');
     if (!row || e.target !== row) return;
-    const rows = [...t.querySelectorAll('.row[data-path]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
+    const rows = [...t.querySelectorAll('.row[data-path], .row[data-group]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
+    const key = row.dataset.group || (n && openKey(n.path, row.classList.contains('in-fav')));
     if (e.key === 'ArrowDown' && rows[i + 1]) rows[i + 1].focus();
     else if (e.key === 'ArrowUp' && rows[i - 1]) rows[i - 1].focus();
-    else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) toggleDir(openKey(n.path, row.classList.contains('in-fav')), true);
-    else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) toggleDir(openKey(n.path, row.classList.contains('in-fav')), false);
+    else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) toggleDir(key, true);
+    else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) toggleDir(key, false);
     else if (e.key === 'Enter' || e.key === ' ') row.click();
-    else if (e.key === 'F2' && alterAt(n.path)) renameInline(n);
+    else if (e.key === 'F2' && n && alterAt(n.path)) renameInline(n);
     else return;
     e.preventDefault();
-    if (e.key.startsWith('Arrow') && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { const r = rowFor(n.path); if (r) r.focus(); }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const r = row.dataset.group ? t.querySelector('.row[data-group="' + CSS.escape(row.dataset.group) + '"]') : rowFor(n.path); if (r) r.focus(); }
   });
   if (!S.canManage) return;
   const destFor = e => {
+    const g = e.target.closest('.row[data-group]');
+    if (g) return g.dataset.dir;
     const row = e.target.closest('.row[data-path]');
     if (!row) return S.home;
     const n = S.nodes.get(row.dataset.path);
@@ -1105,11 +1129,26 @@ function bindTree() {
 // shows its date and steps to the days around it.
 const journalBase = dir => { const n = S.nodes.get(dir), l = leadOf(n); return l && /\.base$/i.test(l.path) ? l.path : null; };
 const JOURNALS = new Map(); // base path -> Promise<boolean>, refreshed when bases change
+const JOURNAL_IS = new Map(); // base path -> boolean, once known: what the sidebar draws from
 function isJournal(dir) {
   const bp = journalBase(dir);
   if (!bp) return Promise.resolve(false);
-  if (!JOURNALS.has(bp)) JOURNALS.set(bp, Promise.all([import('./bases.js'), baseText(bp)]).then(([B, t]) => B.parseBase(t || '').config?.journal === true, () => false));
+  if (!JOURNALS.has(bp)) JOURNALS.set(bp, Promise.all([import('./bases.js'), baseText(bp)]).then(([B, t]) => B.parseBase(t || '').config?.journal === true, () => false).then(v => {
+    if (JOURNAL_IS.get(bp) !== v) { JOURNAL_IS.set(bp, v); const here = cur && inside(cur.path, dir); if (here) expandTo(cur.path); renderTree(); if (here) revealActive(); }
+    return v;
+  }));
   return JOURNALS.get(bp);
+}
+// the sidebar: is it a journal (as far as known yet; finding out redraws it)
+function journalNow(dir) { const bp = journalBase(dir); if (!bp) return false; isJournal(dir); return JOURNAL_IS.get(bp) === true; }
+// the sidebar's month and year rows a journal's day page is in (none for the newest month's days)
+function dayGroupsOf(path) {
+  const dir = parentOf(path), n = S.nodes.get(dir);
+  if (!n || !journalNow(dir)) return [];
+  const g = dayGroups(n.children, k => (k.dir ? '' : base(k.path))), p = S.nodes.get(path);
+  if (g.months.some(m => m.items.includes(p))) return [dir + '#' + base(path).slice(0, 7)];
+  const y = g.years.find(y => y.months.some(m => m.items.includes(p)));
+  return y ? [dir + '#' + y.key, dir + '#' + base(path).slice(0, 7)] : [];
 }
 const journalDays = dir => (S.nodes.get(dir)?.children || []).map(n => !n.dir && DAY_RE.exec(base(n.path))?.[1]).filter(Boolean).sort();
 async function createJournal(dir) {

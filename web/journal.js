@@ -36,3 +36,29 @@ export function fillTemplate(text, title, now = new Date()) {
     return k === 'title' ? title : k === 'date' ? ymd(now) : p2(now.getHours()) + ':' + p2(now.getMinutes())
   })
 }
+
+// A journal folder in the sidebar, newest first: the newest month's days as they are, then the older
+// months of that year folded, then each year before (its months inside). Pages that aren't days
+// ("Templates", "Ideas") come first, in the order given. items: tree nodes; nameOf gives a file name.
+const DAYISH = /^((\d{4})-(\d{2}))-\d{2}(?: \d{1,3})?\.md$/
+const monthName = (ym, year) => new Intl.DateTimeFormat(undefined, { month: 'long', ...(year && { year: 'numeric' }) }).format(new Date(+ym.slice(0, 4), +ym.slice(5) - 1, 1))
+export function dayGroups(items, nameOf) {
+  const other = [], days = []
+  for (const it of items) { const m = DAYISH.exec(nameOf(it)); m && ymd(dateOf(nameOf(it).slice(0, 10))) === nameOf(it).slice(0, 10) ? days.push([nameOf(it).slice(0, -3), m[1], m[2], it]) : other.push(it) }
+  days.sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0))
+  const out = { other, days: [], months: [], years: [] }
+  if (!days.length) return out
+  const top = days[0][1], topYear = days[0][2]
+  let mo = null, yr = null
+  for (const [, ym, y, it] of days) {
+    if (ym === top) { out.days.push(it); continue }
+    if (y === topYear) {
+      if (mo?.key !== ym) out.months.push(mo = { key: ym, label: monthName(ym, true), items: [] })
+      mo.items.push(it); continue
+    }
+    if (yr?.key !== y) out.years.push(yr = { key: y, label: y, months: [] })
+    const last = yr.months[yr.months.length - 1]
+    if (last?.key === ym) last.items.push(it); else yr.months.push({ key: ym, label: monthName(ym, false), items: [it] })
+  }
+  return out
+}
