@@ -7,6 +7,7 @@ import { asSheet, swipeDrawer, coarse } from './touch.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
 import { columns } from './dbcolumns.js';
+import { ymd, DAY_RE, dayLabel, journalText, dayTemplate, fillTemplate } from './journal.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -1099,11 +1100,6 @@ function bindTree() {
 // `journal: true` (Diary/Diary.base, Diary/2026-12-08.md). New › Journal makes one anywhere. Its New
 // makes a page named for today from the journal's template (rename it for another day); a day's page
 // shows its date and steps to the days around it.
-const p2 = n => String(n).padStart(2, '0');
-const ymd = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
-const DAY_RE = /^(\d{4}-\d{2}-\d{2})\.md$/;
-const dateOf = day => { const [y, m, d] = day.split('-').map(Number); return new Date(y, m - 1, d); };
-const dayLabel = (day, o = { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) => dateOf(day).toLocaleDateString(undefined, o);
 const journalBase = dir => { const n = S.nodes.get(dir), l = leadOf(n); return l && /\.base$/i.test(l.path) ? l.path : null; };
 const JOURNALS = new Map(); // base path -> Promise<boolean>, refreshed when bases change
 function isJournal(dir) {
@@ -1113,11 +1109,6 @@ function isJournal(dir) {
   return JOURNALS.get(bp);
 }
 const journalDays = dir => (S.nodes.get(dir)?.children || []).map(n => !n.dir && DAY_RE.exec(base(n.path))?.[1]).filter(Boolean).sort();
-function journalText(folder) {
-  const q = s => /:\s|\s#|^[\s'"]|[\s]$/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s;
-  return 'journal: true\nfilters:\n  and:\n    - ' + q('file.inFolder(' + JSON.stringify(folder) + ')') + '\n    - file.ext == "md"\n'
-    + 'views:\n  - type: table\n    name: Days\n    order:\n      - file.name\n    sort:\n      - property: file.name\n        direction: DESC\n';
-}
 async function createJournal(dir) {
   try {
     const f = await api('POST', '/api/folder', { path: join(dir, 'Journal'), unique: true });
@@ -1129,17 +1120,15 @@ async function createJournal(dir) {
     n ? renameInline(n, open) : open(f.path);
   } catch (e) { toastErr(e); }
 }
-// a journal's usual template: one named Daily (or Day, Journal, Entry), else the only one
-const dayTemplate = dir => { const ts = templatesIn(dir); return (ts.find(x => /^(daily|day|journal|entry)/i.test(x.name)) || (ts.length === 1 ? ts[0] : null))?.path || null; };
 // New in a journal: a page named for today ("2026-12-08 2" when today's exists), opened; rename it for
 // another day
 async function newDay(dir, tpl = null) {
   try {
-    const day = ymd(new Date()), t = tpl || dayTemplate(dir);
+    const day = ymd(new Date()), t = tpl || dayTemplate(templatesIn(dir));
     const r = await api('POST', '/api/note', { path: join(dir, day + '.md'), unique: true });
     if (t) {
       const src = await api('GET', '/api/note?path=' + encodeURIComponent(t));
-      await api('PUT', '/api/note', { path: r.path, content: fromTemplate(src.content, stem(base(r.path))), version: null });
+      await api('PUT', '/api/note', { path: r.path, content: fillTemplate(src.content, stem(base(r.path))), version: null });
     }
     toggleDir(dir, true);
     await loadTree();
@@ -1154,12 +1143,12 @@ async function openDay(dir, day = ymd(new Date())) {
   if (S.nodes.get(path)) return openPath(path);
   if (!manageIn(dir)) return toast('There’s no page for ' + dayLabel(day) + '.', 'err');
   try {
-    const t = dayTemplate(dir);
+    const t = dayTemplate(templatesIn(dir));
     try { await api('POST', '/api/note', { path }); }
     catch (e) { if (e.status !== 409) throw e; await loadTree(); return openPath(path); } // made elsewhere meanwhile
     if (t) {
       const r = await api('GET', '/api/note?path=' + encodeURIComponent(t));
-      await api('PUT', '/api/note', { path, content: fromTemplate(r.content, day), version: null });
+      await api('PUT', '/api/note', { path, content: fillTemplate(r.content, day), version: null });
     }
     toggleDir(dir, true);
     await loadTree();
@@ -2626,13 +2615,8 @@ async function updateProp(path, key, value) {
 }
 // Row templates: the pages in a database's Templates folder (Trips/Templates/Packing.md). A new row
 // from one gets its text and properties, the view's own properties added where the template has none,
-// with {{title}}, {{date}} and {{time}} filled in (as Obsidian's templates do).
+// with {{title}}, {{date}} and {{time}} filled in.
 const templatesIn = dir => (S.nodes.get(join(dir, 'Templates'))?.children || []).filter(n => isNote(n)).map(n => ({ path: n.path, name: stem(base(n.path)) }));
-function fromTemplate(text, title) {
-  const d = new Date(), p2 = n => String(n).padStart(2, '0');
-  return text.replace(/\{\{\s*(title|date|time)\s*\}\}/gi, (_, k) => k.toLowerCase() === 'title' ? title
-    : k.toLowerCase() === 'date' ? d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) : p2(d.getHours()) + ':' + p2(d.getMinutes()));
-}
 function withProps(text, props) {
   const keys = Object.entries(props || {});
   if (!keys.length) return text;
@@ -2658,7 +2642,7 @@ async function createBaseNote(folder, props, tpl) {
   const keys = Object.entries(props || {});
   if (tpl) {
     const t = await api('GET', '/api/note?path=' + encodeURIComponent(tpl));
-    await api('PUT', '/api/note', { path: r.path, content: withProps(fromTemplate(t.content, stem(base(r.path))), props), version: null });
+    await api('PUT', '/api/note', { path: r.path, content: withProps(fillTemplate(t.content, stem(base(r.path))), props), version: null });
   } else if (keys.length) await api('PUT', '/api/note', { path: r.path, content: '---\n' + keys.map(([k, v]) => k + ': ' + v).join('\n') + '\n---\n', version: null });
   try { await loadTree(); } catch {}
   propsChanged();
