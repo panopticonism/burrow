@@ -21,6 +21,7 @@ mod notes;
 mod props;
 mod search;
 mod shares;
+mod shares_api;
 mod trash;
 mod users;
 mod users_api;
@@ -266,19 +267,19 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/users", get(users_api::list).post(users_api::create))
         .route("/api/users/update", post(users_api::update))
         .route("/api/users/delete", post(users_api::delete))
-        .route("/api/users/lookup", post(api::lookup))
-        .route("/api/people/recent", get(api::recent))
+        .route("/api/users/lookup", post(shares_api::lookup))
+        .route("/api/people/recent", get(shares_api::recent))
         .route("/api/settings", get(users_api::get_settings).post(users_api::set_settings))
         .route("/api/favorites", get(favorites::get_favorites).put(favorites::put_favorites))
         .route("/api/lock", post(locks::set_lock))
         .route("/api/unlock", post(locks::unlock))
         .route("/api/relock", post(locks::relock))
         .route("/api/lock/touch", post(locks::touch))
-        .route("/api/shares", get(api::list_shares).post(api::create_share))
-        .route("/api/shares/delete", post(api::delete_share))
-        .route("/api/shares/items", post(api::share_items))
-        .route("/api/shares/update", post(api::update_share))
-        .route("/api/shares/for", get(api::shares_for))
+        .route("/api/shares", get(shares_api::list_shares).post(shares_api::create_share))
+        .route("/api/shares/delete", post(shares_api::delete_share))
+        .route("/api/shares/items", post(shares_api::share_items))
+        .route("/api/shares/update", post(shares_api::update_share))
+        .route("/api/shares/for", get(shares_api::shares_for))
         .route("/api/share-info", get(api::share_info))
         .route("/api/share-unlock", post(api::share_unlock))
         .route("/api/tree", get(api::tree))

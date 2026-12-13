@@ -508,7 +508,7 @@ pub async fn delete(State(st): St, headers: HeaderMap, J(b): J<IdBody>) -> ApiRe
             !gone.is_empty()
         })?;
         crate::api::update_users(&st2, |u| gone.iter().fold(false, |c, t| u.unlink(t) | c))?;
-        crate::api::update_grants(&st2, |v| {
+        crate::shares_api::update_grants(&st2, |v| {
             let n = v.len();
             v.retain(|g| g.by.as_deref() != Some(b.id.as_str()) && g.to != b.id);
             v.len() != n
