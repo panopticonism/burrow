@@ -109,7 +109,7 @@ fn new_id() -> String {
     crate::auth::random_hex(6)
 }
 
-fn clip(s: &str, n: usize) -> String {
+fn truncate(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
@@ -225,7 +225,7 @@ pub(crate) fn apply(st: &AppState, real: &str, me: &Writer, owner: bool, b: &Cha
         let mut said: Option<(String, String)> = None;
         match b.op.as_str() {
             "new" => {
-                let quote = clip(b.quote.trim_matches('\n'), MAX_QUOTE);
+                let quote = truncate(b.quote.trim_matches('\n'), MAX_QUOTE);
                 if quote.trim().is_empty() {
                     return Err(ApiError::bad("nothing to comment on"));
                 }
@@ -238,7 +238,7 @@ pub(crate) fn apply(st: &AppState, real: &str, me: &Writer, owner: bool, b: &Cha
                     id: id.clone(),
                     quote,
                     prefix: pre[pre.len().saturating_sub(MAX_CONTEXT)..].iter().collect(),
-                    suffix: clip(&b.suffix, MAX_CONTEXT),
+                    suffix: truncate(&b.suffix, MAX_CONTEXT),
                     resolved: None,
                     messages: vec![Message { id: new_id(), by: me.clone(), at: now, text: text_of(&b.text)?, edited: None }],
                 });
@@ -319,6 +319,6 @@ mod tests {
         let back: Doc = serde_json::from_str(&s).unwrap();
         assert_eq!(back.threads[0].messages[0].text, "hi");
         assert!(!s.contains("resolved"));
-        assert_eq!(clip("héllo", 2), "hé");
+        assert_eq!(truncate("héllo", 2), "hé");
     }
 }
