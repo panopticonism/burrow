@@ -27,14 +27,10 @@ struct Migration {
     apply: fn(&str) -> Option<String>,
 }
 
-/// One-off migrations shipped with this build: a name, a sentence, the files' extension, and a pure
-/// `fn(&str) -> Option<String>` over a file's text.
-const MIGRATIONS: &[Migration] = &[Migration {
-    name: "journal-months",
-    about: "group journal databases' days by month, newest first",
-    ext: "base",
-    apply: crate::dbprops::journal_months,
-}];
+/// One-off migrations shipped with this build. None are needed right now; add one here (a name,
+/// a sentence, the files' extension ("md", "base") and a pure `fn(&str) -> Option<String>` over a
+/// file's text) when a change to existing notes is.
+const MIGRATIONS: &[Migration] = &[];
 
 fn notes_dir(arg: Option<&str>) -> PathBuf {
     let d = arg

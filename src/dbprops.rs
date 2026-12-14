@@ -700,68 +700,15 @@ pub fn used_in_base(text: &str, key: &str) -> bool {
     srcs.iter().any(|s| rename_in_expr(s, key, &probe) != *s)
 }
 
-/// The formula a journal groups its days by: the "2026-12" of "2026-12-08.md".
-pub const JOURNAL_MONTH: &str = "file.name.slice(0, 7)";
-
-/// A journal base (`journal: true`) whose views group its days by month, newest first (journal.js
-/// `journalText` makes new ones so): a `month` formula, and `groupBy` on every view that has none.
-/// None when it isn't a journal, already groups, or has a `month` formula of its own.
-pub fn journal_months(text: &str) -> Option<String> {
-    let doc = yaml(text);
-    let Y::Map(c) = &doc.v else { return None };
-    if get(c, "journal") != Some(&Y::Bool(true)) {
-        return None;
-    }
-    let mut formulas = match get(c, "formulas") {
-        Some(Y::Map(f)) => f.clone(),
-        None | Some(Y::Null) => Vec::new(),
-        _ => return None,
-    };
-    match get(&formulas, "month") {
-        Some(Y::Str(f)) if f == JOURNAL_MONTH => {}
-        Some(_) => return None,
-        None => formulas.push(("month".into(), Y::Str(JOURNAL_MONTH.into()))),
-    }
-    let Some(Y::List(views)) = get(c, "views") else { return None };
-    let group = Y::Map(vec![("property".into(), Y::Str("formula.month".into())), ("direction".into(), Y::Str("DESC".into()))]);
-    let mut any = false;
-    let vs: Vec<Y> = views
-        .iter()
-        .map(|v| match v {
-            Y::Map(m) if get(m, "groupBy").is_none_or(|g| *g == Y::Null) => {
-                any = true;
-                // after the name (and type), where a new view has it
-                let mut w: Vec<(String, Y)> = Vec::new();
-                let at = m.iter().take_while(|(k, _)| k == "type" || k == "name").count();
-                w.extend(m[..at].iter().cloned());
-                w.push(("groupBy".into(), group.clone()));
-                w.extend(m[at..].iter().filter(|(k, _)| k != "groupBy").cloned());
-                Y::Map(w)
-            }
-            other => other.clone(),
-        })
-        .collect();
-    if !any {
-        return None;
-    }
-    Some(rewrite(text, &[("formulas".into(), Some(Y::Map(formulas))), ("views".into(), Some(Y::List(vs)))]))
-}
-
 #[cfg(test)]
 mod tests {
 
     #[test]
-    fn journal_months_groups_a_journal_once() {
-        let new = "journal: true\nfilters:\n  and:\n    - file.inFolder(\"Diary\")\n    - file.ext == \"md\"\nviews:\n  - type: table\n    name: Days\n    order:\n      - file.name\n    sort:\n      - property: file.name\n        direction: DESC\n";
-        let out = journal_months(new).unwrap();
-        assert_eq!(out, "journal: true\nfilters:\n  and:\n    - file.inFolder(\"Diary\")\n    - file.ext == \"md\"\nformulas:\n  month: \"file.name.slice(0, 7)\"\nviews:\n  - type: table\n    name: Days\n    groupBy:\n      property: formula.month\n      direction: DESC\n    order:\n      - file.name\n    sort:\n      - property: file.name\n        direction: DESC\n");
-        assert_eq!(journal_months(&out), None, "idempotent");
-        // a view grouped already keeps its grouping; a formula called month of its own: left alone
-        let grouped = "journal: true\nviews:\n  - type: table\n    name: Days\n    groupBy: mood\n  - type: cards\n    name: Cards\n";
-        let g = journal_months(grouped).unwrap();
-        assert!(g.contains("groupBy: mood") && g.matches("property: formula.month").count() == 1, "{g}");
-        assert_eq!(journal_months("journal: true\nformulas:\n  month: mood\nviews:\n  - type: table\n"), None);
-        assert_eq!(journal_months("views:\n  - type: table\n    name: Days\n"), None, "not a journal");
+    fn rewrite_keeps_a_new_entry_put_where_a_replaced_one_starts() {
+        let text = "journal: true\nviews:\n  - type: table\n    name: Days\n";
+        let views = Y::List(vec![Y::Map(vec![("type".into(), Y::Str("table".into())), ("name".into(), Y::Str("All".into()))])]);
+        let next = [("formulas".to_string(), Some(Y::Map(vec![("n".into(), Y::Str("1".into()))]))), ("views".to_string(), Some(views))];
+        assert_eq!(rewrite(text, &next), "journal: true\nformulas:\n  n: \"1\"\nviews:\n  - type: table\n    name: All\n");
     }
     use super::*;
 

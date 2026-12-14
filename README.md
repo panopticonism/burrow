@@ -274,9 +274,7 @@ docker exec burrow /burrow migrate <name>                   # dry run: shows the
 docker exec burrow /burrow migrate <name> --apply           # writes; originals go to notes/.burrow/migrations/
 ```
 
-Migrations are idempotent, and `--dir <folder>` points at a folder other than `$BURROW_NOTES_DIR`.
-
-- `journal-months`: journals made by earlier versions group their days by month too (a `month` formula and `groupBy` on views that have none).
+Migrations are idempotent, and `--dir <folder>` points at a folder other than `$BURROW_NOTES_DIR`. None are needed right now.
 
 ## Storage layout
 
