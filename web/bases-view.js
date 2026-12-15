@@ -1562,6 +1562,21 @@ export function renderBase(host, o) {
   // ---- table
   function table(v) {
     const wrap = h('div', 'bv-scroll'), t = h('table', 'bv-table'), hr = h('tr')
+    // the table scrolls in its own box (its header stays in sight): where it was stays across redraws,
+    // folding a group, and leaving the page and coming back (Back, a swipe back)
+    const pos = st.scroll?.[v.name]
+    let settling = !!pos
+    wrap.addEventListener('scroll', () => { if (!settling) (st.scroll ||= {})[v.name] = [wrap.scrollTop, wrap.scrollLeft] }, { passive: true })
+    if (pos) {
+      let n = 0
+      const go = () => {
+        wrap.scrollTop = pos[0]; wrap.scrollLeft = pos[1]
+        // not on screen yet, or its rows not in: try again next frame (for half a second)
+        if ((!wrap.isConnected || Math.abs(wrap.scrollTop - pos[0]) > 1) && n++ < 30) requestAnimationFrame(go)
+        else setTimeout(() => { settling = false }, 50)
+      }
+      go()
+    }
     const cols = v.columns.length ? v.columns : [{ id: 'file.name', label: 'Name', kind: 'file' }]
     for (const c of cols) {
       const th = h('th'), b = h('button', 'bv-th'), s = st.sort && st.sort.view === v.name && st.sort.id === c.id ? st.sort.dir : null

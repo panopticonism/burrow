@@ -860,9 +860,17 @@ function savePos() {
   const p = cur && U.scroll && position(U.scroll, cur.file ? null : editor);
   if (p) lsSet('pos', { path: cur.path, ...p });
 }
-function restorePos(path) {
-  const p = lsGet('pos', null);
+function restorePos(path, p = lsGet('pos', null)) {
   if (p && p.path === path && cur && cur.path === path) restore(U.scroll, cur.file ? null : editor, p, [U.page, U.viewer], () => cur && cur.path === path);
+}
+// Where each page was left in this tab, so Back (or a swipe back) returns to the same spot, the
+// journal's table included, rather than to the top.
+const LEFT = new Map();
+function leavePos() {
+  const p = cur && U.scroll && position(U.scroll, cur.file ? null : editor);
+  if (!p) return;
+  LEFT.delete(cur.path); LEFT.set(cur.path, { path: cur.path, ...p });
+  if (LEFT.size > 100) LEFT.delete(LEFT.keys().next().value);
 }
 
 function openSet() { return new Set(lsGet('open', [])); }
@@ -1982,6 +1990,7 @@ function setHash(path, replace) {
 async function openNote(path, opt = {}) {
   if (!S.started) return;
   if (cur && cur.path === path && !opt.force) { closeSide(); return; }
+  leavePos();
   const seq = ++openSeq;
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
@@ -2486,6 +2495,7 @@ async function openPath(path, opt = {}) {
 
 async function openFile(path, opt = {}) {
   if (cur && cur.path === path && !opt.force) { closeSide(); return; }
+  leavePos();
   const seq = ++openSeq;
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
@@ -3336,7 +3346,8 @@ window.addEventListener('hashchange', () => {
   const sr = settingsRoute();
   if (sr) { if (!S.token) S.inSettings && setM ? setM.show(sr.tab) : openSettings(sr.tab, true); return; }
   if (tr) { if (owner()) S.inTrash && trashM ? trashM.show(tr) : openTrash(tr); return; }
-  if (p && (!cur || p !== cur.path)) openPath(p, { replace: true });
+  // Back and Forward come here: the page goes back to where it was left
+  if (p && (!cur || p !== cur.path)) openPath(p, { replace: true }).then(() => restorePos(p, LEFT.get(p)));
   else if (!p && (S.inSettings || S.inTrash)) showEmpty();
 });
 // ---------- offline ----------
