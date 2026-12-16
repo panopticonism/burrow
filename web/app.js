@@ -1057,7 +1057,7 @@ function renderTree() {
     for (const [k, list] of groups) {
       out.push(el('h3.side-sub', { text: k }));
       for (const r of list) {
-        const name = r.name || 'Shared with you';
+        const name = r.name ? (r.kind === 'file' && isNotePath(r.name) ? stem(r.name) : r.name) : 'Shared with you';
         const row = el('div.row.remote' + (r.kind === 'file' ? '' : '.dir'), { 'data-remote': r.id, role: 'treeitem', tabindex: '0', title: name + ' · from ' + k },
           el('span.twisty'), el('span.ico', { html: r.kind === 'file' ? I.page : r.kind === 'person' ? I.people : I.folder }), el('span.name', { text: name }),
           r.locked && el('span.lock-ico', { title: 'Needs its password', 'aria-label': 'Needs its password', html: I.lock }),

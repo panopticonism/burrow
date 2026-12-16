@@ -318,7 +318,7 @@ fn deliver(st: &AppState, to: &str, n: Notice) {
         let mut ib: Inbox = read_json(&p);
         let a = ib.accounts.entry(to.to_string()).or_default();
         // the same mention again soon (saved twice, shared then mentioned): once is enough
-        if n.kind != "reminder" && a.items.iter().any(|x| x.kind == n.kind && x.path == n.path && x.url == n.url && x.text == n.text && n.at.saturating_sub(x.at) < 10 * 60_000) {
+        if n.kind != "reminder" && a.items.iter().any(|x| x.kind == n.kind && x.path == n.path && x.url == n.url && x.title == n.title && x.text == n.text && n.at.saturating_sub(x.at) < 10 * 60_000) {
             return;
         }
         a.items.insert(0, n.clone());
