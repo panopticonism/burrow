@@ -57,6 +57,10 @@ pub struct Share {
     /// could share is the owner's), else the user id. Never sent to clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// The connected Burrow (its pair id, see fed.rs) that added this link: from then on the link
+    /// works only through that Burrow, not in a browser or anywhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed: Option<String>,
 }
 
 /// Client namespace of the items shared WITH the owner (they live in users'

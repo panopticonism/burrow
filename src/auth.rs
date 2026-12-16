@@ -227,10 +227,22 @@ impl AppState {
         self.shares.lock().unwrap().iter().find(|s| s.token == token && !s.expired(t)).cloned()
     }
 
+    /// The share a request uses: not expired, and a link a connected Burrow claimed only when the
+    /// request comes from it (fed.rs runs those through here with its internal header).
+    pub fn find_share_for(&self, token: &str, h: &HeaderMap) -> ApiResult<Share> {
+        let s = self.find_share(token).ok_or_else(|| ApiError::not_found("share not found"))?;
+        match &s.claimed {
+            Some(peer) if !self.fed.internal_from(h, peer) => {
+                Err(ApiError::new(axum::http::StatusCode::GONE, "This link has been added to another Burrow, and works only there."))
+            }
+            _ => Ok(s),
+        }
+    }
+
     /// Share referenced by the request header, if any (Err if invalid/expired).
     pub fn header_share(&self, h: &HeaderMap) -> Option<ApiResult<Share>> {
         let v = h.get(SHARE_HEADER)?;
-        Some(v.to_str().ok().and_then(|t| self.find_share(t.trim())).ok_or_else(|| ApiError::not_found("share not found")))
+        Some(v.to_str().map_err(|_| ApiError::not_found("share not found")).and_then(|t| self.find_share_for(t.trim(), h)))
     }
 
     pub fn share_unlocked(&self, h: &HeaderMap, share: &Share) -> bool {
@@ -288,7 +300,7 @@ impl AppState {
         let (Some(token), false) = (token, h.contains_key(SHARE_HEADER)) else {
             return self.scope(h);
         };
-        let share = self.find_share(token).ok_or_else(|| ApiError::not_found("share not found"))?;
+        let share = self.find_share_for(token, h)?;
         if !self.share_unlocked(h, &share) {
             return Err(ApiError::unauthorized("password"));
         }

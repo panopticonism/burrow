@@ -116,6 +116,7 @@ BURROW_PASSWORD=change-me ./target/release/burrow
 | `BURROW_BIND`, `BURROW_PORT` | `127.0.0.1`, `8080` | Docker Compose only: the address and port the container is published on. `127.0.0.1` keeps it local, for a reverse proxy on the same machine. |
 | `BURROW_HISTORY_DAYS` | `365` | How long page history is kept (`0` = forever). Recent versions are kept in full, older ones thinned to hourly, daily, then weekly. |
 | `BURROW_TRASH_DAYS` | `0` | Delete items from the trash for good once they've been there this many days, checked at startup and daily (`0` = keep until you empty it). |
+| `BURROW_FED_LOOPBACK` | `0` | Testing only: `1` lets two Burrows on the same machine connect to each other (see [Between Burrows](#between-burrows)). Real connections never go to this machine's own address. |
 | `TZ` | `UTC` | Time zone for reminders of someone whose browser hasn't told Burrow theirs yet (for example `Europe/Oslo`). Everyone else's reminders follow the time zone of the browser they use Burrow in. |
 
 Logins last 30 days, but sessions live in the server's memory: restarting or updating the server logs everyone out.
@@ -188,6 +189,7 @@ Click your name at the bottom of the sidebar to open **Settings**:
 
   Each user's **⋯** resets their password or deletes the account. Deleting keeps their private notes on disk, where no one can open them, and ends everything they shared and everything shared with them.
 - **Claude:** connections that let Claude read and write your notes (see [Connect Claude](#connect-claude)).
+- **Connected Burrows** (the owner): other people's Burrows this one is connected to, to share between them (see [Between Burrows](#between-burrows)).
 - **About:** the version and the `BURROW_*` settings in use.
 
 A user logs in with their username and password and gets:
@@ -198,6 +200,22 @@ A user logs in with their username and password and gets:
 Anyone with a personal link can turn it into an account from **Create your own space** in the sidebar, as the switches allow. Their link keeps working. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
 
 When a user shares with you, the owner, it shows up in your sidebar under **Shared with you**, below your notes. These pages live in that user's space, not in your notes folder.
+
+### Between Burrows
+
+Two people who each run a Burrow can share with each other. The owners connect the two Burrows once:
+1. One owner opens **Settings → Connected Burrows → Invite**, checks the address the other Burrow reaches theirs at, and sends the invite (`burrow-pair:http://…`) in a message. It works once, for a day.
+2. The other owner pastes it under **Join with an invite**. Both Burrows now list each other, and **⋯ → Disconnect** on either side ends it for both.
+
+Then anyone with an account on one can open what the other shares with them: make a link there as usual (**Anyone with the link** or a personal link) and send it. In your Burrow, **New page ▾ → Link from another Burrow…** adds it. It shows in your sidebar under **From other Burrows**, opens in your own Burrow, and can be edited when the link allows it. A password link asks for its password once. From then on the link works only in your Burrow, not in a browser or another Burrow.
+
+How it's kept safe:
+- **Connections:** a Burrow only connects to addresses its owner approved, checks them on every request, follows no redirects, and reads only answers sealed with the key the two Burrows agreed on when they connected (XChaCha20-Poly1305; the invite's secret never crosses the network). Old or repeated requests are refused.
+- **Storage:** nothing from the other Burrow is stored, only the links.
+- **What a link can do:** it can do no more than in a browser, and only the share's own pages are reachable through it.
+- **Files** are served the way Burrow serves its own: typed by their name, never shown as web pages, SVGs sandboxed.
+
+Burrows connect over plain http for now, so connect ones on your home network or tailnet. Search, favorites and offline copies leave pages from other Burrows out for now, and uploads to them are limited to 5 MB.
 
 ## Connect Claude
 
@@ -291,6 +309,8 @@ notes/
     ├── shares.json            # account shares, person links and links (passwords as salted hashes)
     ├── users.json             # accounts, your profile and the sign-up switch
     ├── mcp.json               # Claude connections (tokens as SHA-256 hashes)
+    ├── peers.json             # connected Burrows and open invites
+    ├── remote-shares.json     # links from connected Burrows added here
     ├── password               # only if generated
     └── migrations/            # originals saved by `migrate --apply`
 ```

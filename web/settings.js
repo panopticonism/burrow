@@ -1,4 +1,4 @@
-// Settings page: Profile and Claude (everyone signed in), Users (the owner), About. Lazy-loaded by app.js, which
+// Settings page: Profile and Claude (everyone signed in), Users and Connected Burrows (the owner), About. Lazy-loaded by app.js, which
 // passes its helpers as `ctx` (el, api, dialogs, dropdown, menus…). Each tab has its own URL
 // (#/.settings, #/.settings/users, #/.settings/about); switching tabs pushes a history entry.
 
@@ -53,8 +53,9 @@ export function open(ctx, host, tab, push) {
   show(tab, push)
 }
 
-const TABS = [['profile', 'Profile'], ['claude', 'Claude'], ['users', 'Users'], ['about', 'About']]
-const tabsFor = ctx => TABS.filter(([k]) => k !== 'users' || ctx.isOwner())
+const TABS = [['profile', 'Profile'], ['claude', 'Claude'], ['users', 'Users'], ['burrows', 'Connected Burrows'], ['about', 'About']]
+const OWNER_TABS = new Set(['users', 'burrows'])
+const tabsFor = ctx => TABS.filter(([k]) => !OWNER_TABS.has(k) || ctx.isOwner())
 
 export function show(tab, push) {
   if (!T) return
@@ -76,7 +77,7 @@ export function show(tab, push) {
   })
   host.replaceChildren(el('div.settings', {}, el('h1.set-h1', { text: 'Settings' }), bar, panel))
   ctx.scroller().scrollTop = 0
-  ;({ profile, claude, users, about })[tab](ctx, panel)
+  ;({ profile, claude, users, burrows, about })[tab](ctx, panel)
 }
 
 // GET /api/settings (the owner): {signup, version, env: [{key, value}]}. Fetched once per visit.
@@ -386,6 +387,14 @@ function users(ctx, panel) {
   refresh()
 }
 
+// a value to copy: shown, with a Copy button
+function copyRow(ctx, text, label, secret) {
+  const { el } = ctx
+  const b = el('button.btn.small', { type: 'button', text: 'Copy', 'aria-label': 'Copy ' + label })
+  b.onclick = async () => { const ok = await ctx.copyText(text); b.textContent = ok ? 'Copied' : 'Couldn’t copy'; setTimeout(() => { b.textContent = 'Copy' }, 1600) }
+  return el('div.cl-copy', {}, el('code.cl-code' + (secret ? '.cl-secret' : ''), { text: text, 'aria-label': label }), b)
+}
+
 // ---------- Claude (MCP connections; src/mcp.rs) ----------
 function claude(ctx, panel) {
   const { el, api } = ctx
@@ -394,12 +403,7 @@ function claude(ctx, panel) {
   const formHost = el('div.add-host')
   const newBtn = el('button.btn.small.new-link', { type: 'button', onclick: () => openNew() }, el('span', { html: ctx.I.plus }), 'New connection')
   const access = w => w ? 'Can read and edit' : 'Read only'
-  // a value to copy: shown, with a Copy button
-  const copyBox = (text, label, secret) => {
-    const b = el('button.btn.small', { type: 'button', text: 'Copy', 'aria-label': 'Copy ' + label })
-    b.onclick = async () => { const ok = await ctx.copyText(text); b.textContent = ok ? 'Copied' : 'Couldn’t copy'; setTimeout(() => { b.textContent = 'Copy' }, 1600) }
-    return el('div.cl-copy', {}, el('code.cl-code' + (secret ? '.cl-secret' : ''), { text: text, 'aria-label': label }), b)
-  }
+  const copyBox = (text, label, secret) => copyRow(ctx, text, label, secret)
 
   const refresh = async () => {
     try {
@@ -510,6 +514,146 @@ function claude(ctx, panel) {
       el('p.muted.cl-intro', { text: 'Let Claude read and write your notes from Claude Code or Claude Desktop, on any device that can reach this server. It can search and read what you can see, create pages, add to them and change text in them. It can’t delete, move or share anything, and password-locked folders stay closed. Every change is kept in the page’s history, marked with the connection’s name.' }),
       where),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Connections' }), newBtn), formHost,
+      el('div.set-users-wrap', { role: 'list' }, list)))
+  refresh()
+}
+
+// ---------- Connected Burrows (the owner; src/fed.rs) ----------
+// "Anna's Burrow"; a Burrow without an owner name is just "Burrow"
+export const burrowName = name => (!name || name === 'Burrow' ? 'Burrow' : name + '’s Burrow')
+// "in 23 h", "in 40 min" (t in seconds)
+export const expiresIn = (t, now = Date.now()) => { const s = Math.max(0, t - now / 1000); return s >= 3600 ? 'in ' + Math.round(s / 3600) + ' h' : 'in ' + Math.max(1, Math.round(s / 60)) + ' min' }
+
+function burrows(ctx, panel) {
+  const { el, api } = ctx
+  const local = mcpAddress(location.origin).local
+  const list = el('div.set-users', {}, el('p.muted', { text: 'Loading…' }))
+  const formHost = el('div.add-host')
+  const inviteBtn = el('button.btn.small.new-link', { type: 'button', onclick: () => openInvite() }, el('span', { html: ctx.I.plus }), 'Invite')
+  const joinBtn = el('button.btn.small', { type: 'button', text: 'Join with an invite', onclick: () => openJoin() })
+  const btns = [inviteBtn, joinBtn]
+  const done = () => { formHost.replaceChildren(); btns.forEach(b => { b.hidden = false }) }
+  const busy = () => btns.forEach(b => { b.hidden = true })
+
+  const refresh = async () => {
+    try {
+      const d = await api('GET', '/api/fed')
+      if (!live(panel)) return
+      const ps = (d && d.peers) || [], is = (d && d.invites) || []
+      list.replaceChildren(...ps.map(peerRow), ...is.map(inviteRow),
+        ...(ps.length || is.length ? [] : [el('p.muted.set-empty', { text: 'No connected Burrows yet.' })]))
+    } catch (e) { if (live(panel)) list.replaceChildren(el('p.err', { text: e.message })) }
+  }
+
+  function peerRow(p) {
+    const name = burrowName(p.name), state = el('span.set-when', { text: 'Connected ' + ago(p.created) })
+    const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + name, 'aria-haspopup': 'menu', html: ctx.I.more })
+    more.onclick = () => ctx.menu([['Check the connection', () => check(p, state)], null, ['Disconnect…', () => disconnect(p), 'danger']], more)
+    return el('div.set-user.cl-conn', { role: 'listitem' },
+      el('div.set-user-m', {},
+        el('div.set-user-n', {}, el('span.person-name', { text: name })),
+        el('div.set-user-meta', {}, el('span.set-chip', {}, el('code', { text: p.url })), state)),
+      more)
+  }
+  function inviteRow(i) {
+    const cancel = el('button.btn.small', { type: 'button', text: 'Cancel', onclick: async () => {
+      try { await api('POST', '/api/fed', { op: 'cancel', id: i.id }) } catch (e) { return ctx.toastErr(e) }
+      ctx.toast('Invite cancelled'); refresh()
+    } })
+    return el('div.set-user.cl-conn', { role: 'listitem' },
+      el('div.set-user-m', {},
+        el('div.set-user-n', {}, el('span.person-name', { text: 'Invite not used yet' })),
+        el('div.set-user-meta', {}, el('span.set-when', { text: 'Works once, ends ' + expiresIn(i.expires) }))),
+      cancel)
+  }
+
+  async function check(p, state) {
+    state.textContent = 'Checking…'
+    let r
+    try { r = await api('POST', '/api/fed', { op: 'check', id: p.id }) } catch (e) { state.textContent = 'Connected ' + ago(p.created); return ctx.toastErr(e) }
+    if (r.ok) { ctx.toast(`${burrowName(r.name)} answers (Burrow ${r.version})`); refresh() }
+    else { state.textContent = 'Connected ' + ago(p.created); ctx.toast(r.error, 'err') }
+  }
+
+  async function disconnect(p) {
+    const name = burrowName(p.name)
+    const ok = await ctx.askConfirm({
+      title: `Disconnect ${name}?`,
+      body: `The two Burrows stop talking to each other, on both sides. To connect again, one of you makes a new invite.`,
+      ok: 'Disconnect', danger: true,
+    })
+    if (!ok) return
+    let r
+    try { r = await api('POST', '/api/fed', { op: 'remove', id: p.id }) } catch (e) { return ctx.toastErr(e) }
+    ctx.toast(r.told ? `Disconnected ${name}` : `Disconnected ${name} here. It couldn’t be reached, so it finds out the next time it tries.`)
+    refresh()
+  }
+
+  // where the other Burrow reaches this one: the address it's open at, unless that only works here
+  const addressField = hint => {
+    const inp = el('input', { type: 'url', value: local ? '' : location.origin, autocomplete: 'off', spellcheck: 'false', placeholder: 'http://192.168.1.20:8080' })
+    return { inp, f: ctx.field('This Burrow’s address', inp, hint) }
+  }
+
+  function openInvite() {
+    busy()
+    const { inp, f } = addressField('Where the other Burrow can reach this one, on your home network or tailnet.')
+    const err = el('p.err.fld-err', { role: 'alert' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Create invite' })
+    const form = el('form.np.fields.set-new', {
+      onsubmit: async e => {
+        e.preventDefault(); err.textContent = ''
+        if (!inp.value.trim()) { err.textContent = 'Add this Burrow’s address.'; return inp.focus() }
+        ok.disabled = true
+        let r
+        try { r = await api('POST', '/api/fed', { op: 'invite', url: inp.value.trim() }) }
+        catch (x) { ok.disabled = false; err.textContent = x.message; return }
+        formHost.replaceChildren(el('div.np.np-done.cl-ready', {},
+          el('div.np-title', {}, el('strong', { text: 'Invite ready' }),
+            el('span.muted', { text: `Send it to the other Burrow’s owner (a message is fine). They paste it under Join with an invite. It works once, and ends ${expiresIn(r.expires)}.` })),
+          copyRow(ctx, r.invite, 'invite', true),
+          el('div.np-actions', {}, el('button.btn.primary.small', { type: 'button', text: 'Done', onclick: done }))))
+        refresh()
+      },
+    },
+    el('div.np-title', {}, el('strong', { text: 'Invite another Burrow' }), el('span.muted', { text: 'Its owner joins with the invite, and the two Burrows are connected.' })),
+    f, local && el('p.cl-warn', { text: 'You opened Burrow on this computer’s own address. Type the address other devices use, like http://192.168.1.20:8080.' }), err,
+    el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
+    formHost.replaceChildren(form)
+    setTimeout(() => inp.focus())
+  }
+
+  function openJoin() {
+    busy()
+    const code = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'burrow-pair:http://…' })
+    const { inp, f } = addressField('Where the other Burrow can reach this one. It’s sent along when you connect.')
+    const err = el('p.err.fld-err', { role: 'alert' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Connect' })
+    const form = el('form.np.fields.set-new', {
+      onsubmit: async e => {
+        e.preventDefault(); err.textContent = ''
+        if (!code.value.trim()) { err.textContent = 'Paste the invite you were sent.'; return code.focus() }
+        if (!inp.value.trim()) { err.textContent = 'Add this Burrow’s address.'; return inp.focus() }
+        ok.disabled = true; ok.textContent = 'Connecting…'
+        let r
+        try { r = await api('POST', '/api/fed', { op: 'join', invite: code.value.trim(), url: inp.value.trim() }) }
+        catch (x) { ok.disabled = false; ok.textContent = 'Connect'; err.textContent = x.message; return }
+        done()
+        ctx.toast(`Connected to ${burrowName(r.name)}`)
+        refresh()
+      },
+    },
+    el('div.np-title', {}, el('strong', { text: 'Join with an invite' }), el('span.muted', { text: 'Paste the invite another Burrow’s owner sent you.' })),
+    ctx.field('Invite', code), f, err,
+    el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
+    formHost.replaceChildren(form)
+    setTimeout(() => code.focus())
+  }
+
+  panel.append(
+    el('div.set-sec', {}, el('h2.set-h2', { text: 'Connected Burrows' }),
+      el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other: New page ▾ → Link from another Burrow…. Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
+    el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Burrows' }), joinBtn, inviteBtn), formHost,
       el('div.set-users-wrap', { role: 'list' }, list)))
   refresh()
 }

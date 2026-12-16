@@ -10,6 +10,7 @@ mod push;
 mod error;
 mod export;
 mod favorites;
+mod fed;
 mod files;
 mod history;
 mod links;
@@ -19,6 +20,7 @@ mod mcp;
 mod migrate;
 mod notes;
 mod props;
+mod remote;
 mod search;
 mod shares;
 mod shares_api;
@@ -87,6 +89,10 @@ pub struct AppState {
     pub search_cache: search::Cache,
     /// Password-locked folders and what each browser has unlocked.
     pub locks: locks::Locks,
+    /// Connected Burrows (`.burrow/peers.json`) and the sealed channel to them.
+    pub fed: fed::Fed,
+    /// Shares from connected Burrows that accounts here added (`.burrow/remote-shares.json`).
+    pub remote: remote::Remote,
 }
 
 fn max_upload_from_env() -> u64 {
@@ -192,6 +198,9 @@ fn build_state() -> AppState {
         search_cache: search::Cache::default(),
         // five wrong folder passwords a minute per client and folder
         locks: locks::Locks::new(users::Limiter::new(5, 60)),
+        // BURROW_FED_LOOPBACK=1 lets two test servers on one machine connect
+        fed: fed::Fed::load(state_dir.join("peers.json"), env::var("BURROW_FED_LOOPBACK").is_ok_and(|v| v.trim() == "1")),
+        remote: remote::Remote::load(state_dir.join("remote-shares.json")),
     }
 }
 
@@ -224,6 +233,8 @@ pub fn test_state(root: &Path) -> AppState {
         trash_days: 0,
         search_cache: search::Cache::default(),
         locks: locks::Locks::new(users::Limiter::new(1000, 60)),
+        fed: fed::Fed::load(state_dir.join("peers.json"), true),
+        remote: remote::Remote::load(state_dir.join("remote-shares.json")),
     }
 }
 
@@ -254,6 +265,7 @@ fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(assets::index))
         .route("/s/{token}", get(assets::index))
+        .route("/r/{id}", get(assets::index))
         .route("/assets/{name}", get(assets::serve))
         .route("/assets/{ver}/{name}", get(assets::serve_versioned))
         .route("/manifest.webmanifest", get(assets::manifest))
@@ -270,6 +282,11 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/users/lookup", post(shares_api::lookup))
         .route("/api/people/recent", get(shares_api::recent))
         .route("/api/settings", get(users_api::get_settings).post(users_api::set_settings))
+        .route("/api/fed", get(fed::list).post(fed::change))
+        .route("/api/fed/pair", post(fed::pair))
+        .route("/api/fed/call", post(fed::incoming))
+        .route("/api/remote", get(remote::list).post(remote::change))
+        .route("/api/remote/{id}/{*rest}", get(remote::proxy).put(remote::proxy).post(remote::proxy).layer(DefaultBodyLimit::max(6 << 20)))
         .route("/api/favorites", get(favorites::get_favorites).put(favorites::put_favorites))
         .route("/api/lock", post(locks::set_lock))
         .route("/api/unlock", post(locks::unlock))

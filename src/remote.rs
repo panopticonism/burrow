@@ -1,0 +1,426 @@
+//! Shares from connected Burrows (docs/plans/cross-server-sharing.md, steps 2–4): an account
+//! pastes a share link from a Burrow this one is paired with (fed.rs); the other Burrow claims
+//! the link for us, so from then on it works only here. The account opens it at `/r/<id>`, where
+//! the app runs as on a share link, with every `/api/…` call going to `/api/remote/<id>/…`: we
+//! check the share is the caller's and forward the call over the sealed channel. Nothing from the
+//! other Burrow is stored here; `.burrow/remote-shares.json` holds only the links.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::api::blocking;
+use crate::auth::{SessionKind, now, random_hex};
+use crate::error::{ApiError, ApiResult, J};
+use crate::fed::{self, CallErr, Peer};
+use crate::notes::atomic_write;
+
+/// Most links one Burrow keeps.
+const MAX: usize = 500;
+/// Most bytes sent to another Burrow in one call (an upload, base64 in a sealed request).
+const MAX_SEND: usize = 5 << 20;
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct RemoteShare {
+    pub id: String,
+    /// Who added it: "owner" or a user id. Only they see and open it.
+    pub account: String,
+    /// The pair id of the Burrow it's from.
+    pub peer: String,
+    token: String,
+    /// A password link's session there, once unlocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    /// "dir", "file" or "person".
+    pub kind: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub perm: Value,
+    #[serde(default)]
+    pub password: bool,
+    pub added: u64,
+}
+
+pub struct Remote {
+    file: PathBuf,
+    list: Mutex<Vec<RemoteShare>>,
+}
+
+impl Remote {
+    pub fn load(file: PathBuf) -> Self {
+        let list = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Remote { file, list: Mutex::new(list) }
+    }
+
+    fn update<T>(&self, f: impl FnOnce(&mut Vec<RemoteShare>) -> T) -> ApiResult<T> {
+        let mut l = self.list.lock().unwrap();
+        let mut next = l.clone();
+        let out = f(&mut next);
+        if let Some(p) = self.file.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        atomic_write(&self.file, &serde_json::to_vec_pretty(&next).unwrap_or_default())?;
+        *l = next;
+        Ok(out)
+    }
+
+    fn mine(&self, account: &str, id: &str) -> Option<RemoteShare> {
+        self.list.lock().unwrap().iter().find(|r| r.id == id && r.account == account).cloned()
+    }
+}
+
+/// The caller's account: the owner or a user (share-link visitors have none).
+fn account(st: &AppState, h: &HeaderMap) -> ApiResult<String> {
+    if st.header_share(h).is_some() {
+        return Err(ApiError::forbidden("not on a shared link"));
+    }
+    match st.session_kind(h) {
+        Some(SessionKind::Owner) => Ok("owner".into()),
+        Some(SessionKind::User(id)) => Ok(id),
+        Some(_) => Err(ApiError::forbidden("not on a shared link")),
+        None => Err(ApiError::unauthorized("log in")),
+    }
+}
+
+/// A share link's Burrow address and token: `<address>/s/<token>`.
+fn parse_link(url: &str) -> Result<(String, String), String> {
+    let bad = || "That isn’t a Burrow share link. It looks like http://…/s/…".to_string();
+    let u = url.trim().split(['?', '#']).next().unwrap_or("");
+    let (base, token) = u.trim_end_matches('/').rsplit_once("/s/").ok_or_else(bad)?;
+    if token.len() < 16 || token.len() > 128 || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(bad());
+    }
+    Ok((fed::normal_url(base)?, token.to_string()))
+}
+
+fn json_of(r: &RemoteShare, peers: &[Peer]) -> Value {
+    let p = peers.iter().find(|p| p.id == r.peer);
+    json!({
+        "id": r.id, "kind": r.kind, "name": r.name, "perm": r.perm,
+        "locked": r.password && r.session.is_none(),
+        "added": r.added,
+        "from": p.map(|p| json!({ "name": p.name, "url": p.url })),
+    })
+}
+
+fn call_err(e: CallErr, p: &Peer) -> ApiError {
+    match e {
+        CallErr::Remote(404 | 410, m) => ApiError::new(StatusCode::GONE, m),
+        CallErr::Remote(401, m) => ApiError::unauthorized(m),
+        CallErr::Remote(s, m) => ApiError::new(StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_GATEWAY), m),
+        e => ApiError::new(StatusCode::BAD_GATEWAY, e.message(p)),
+    }
+}
+
+/// `GET /api/remote`: the caller's shares from connected Burrows.
+pub async fn list(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let me = account(&st, &headers)?;
+    let peers = st.fed.peers();
+    let l = st.remote.list.lock().unwrap();
+    Ok(Json(json!(l.iter().filter(|r| r.account == me).map(|r| json_of(r, &peers)).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+pub struct Change {
+    op: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    id: String,
+}
+
+/// `POST /api/remote {op}`: `add {url}` (a share link from a connected Burrow), `remove {id}`.
+pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J<Change>) -> ApiResult<Json<Value>> {
+    let me = account(&st, &headers)?;
+    let st2 = st.clone();
+    blocking(move || {
+        let st = &*st2;
+        match b.op.as_str() {
+            "add" => {
+                let (base, token) = parse_link(&b.url).map_err(ApiError::bad)?;
+                let peers = st.fed.peers();
+                let Some(peer) = peers.iter().find(|p| p.url == base) else {
+                    return Err(ApiError::bad(format!("{base} isn’t connected to this Burrow. Its owner and yours connect them first, in Settings → Connected Burrows.")));
+                };
+                if let Some(r) = st.remote.list.lock().unwrap().iter().find(|r| r.account == me && r.peer == peer.id && r.token == token) {
+                    return Ok(json_of(r, &peers));
+                }
+                let info = fed::call(st, peer, "claim", json!({ "token": token })).map_err(|e| call_err(e, peer))?;
+                let r = RemoteShare {
+                    id: random_hex(8),
+                    account: me.clone(),
+                    peer: peer.id.clone(),
+                    token,
+                    session: None,
+                    kind: info["kind"].as_str().unwrap_or("dir").to_string(),
+                    name: info["name"].as_str().map(|s| s.chars().take(120).collect()),
+                    perm: info["perm"].clone(),
+                    password: info["locked"] == json!(true),
+                    added: now(),
+                };
+                let out = json_of(&r, &peers);
+                st.remote.update(|l| {
+                    l.push(r);
+                    let n = l.len();
+                    if n > MAX {
+                        l.drain(..n - MAX);
+                    }
+                })?;
+                Ok(out)
+            }
+            "remove" => {
+                st.remote.update(|l| l.retain(|r| !(r.id == b.id && r.account == me)))?;
+                Ok(json!({ "ok": true }))
+            }
+            _ => Err(ApiError::bad("unknown op")),
+        }
+    })
+    .await
+    .map(Json)
+}
+
+/// `/api/remote/<id>/<call>`: one of the share's API calls, forwarded to its Burrow. `share-unlock`
+/// unlocks a password link (its session stays here); `file` answers the bytes, served as our own
+/// files are; everything else answers JSON.
+pub async fn proxy(State(st): State<Arc<AppState>>, Path((id, rest)): Path<(String, String)>, method: Method, RawQuery(query): RawQuery, headers: HeaderMap, body: Bytes) -> Response {
+    match forward(st, id, rest, method, query, headers, body).await {
+        Ok(r) => r,
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, query: Option<String>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let me = account(&st, &headers)?;
+    // only the app's own requests change things: JSON, or an upload saying it's ours (another site
+    // can send neither without the browser asking first)
+    if method != Method::GET {
+        let json = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("application/json"));
+        let ours = headers.get("x-requested-with").and_then(|v| v.to_str().ok()) == Some("burrow");
+        if !json && !ours {
+            return Err(ApiError::forbidden("not from Burrow"));
+        }
+    }
+    if body.len() > MAX_SEND {
+        return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Files sent to another Burrow can be at most 5 MB for now."));
+    }
+    let r = st.remote.mine(&me, &id).ok_or_else(|| ApiError::not_found("share not found"))?;
+    let peer = st.fed.peer(&r.peer).ok_or_else(|| ApiError::new(StatusCode::GONE, "The Burrow this came from isn’t connected anymore."))?;
+    let st2 = st.clone();
+    if rest == "share-unlock" && method == Method::POST {
+        let pw = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["password"].as_str().map(str::to_string)).unwrap_or_default();
+        let (p2, tok) = (peer.clone(), r.token.clone());
+        let v = blocking(move || fed::call(&st2, &p2, "unlock", json!({ "token": tok, "password": pw })).map_err(|e| call_err(e, &p2))).await?;
+        let session = v["session"].as_str().map(str::to_string);
+        st.remote.update(|l| l.iter_mut().filter(|x| x.id == r.id).for_each(|x| x.session = session.clone()))?;
+        return Ok(Json(json!({ "ok": true })).into_response());
+    }
+    // the share's own API, nothing else: fed.rs on the other side checks the list too
+    let path = format!("/api/{rest}");
+    let query: String = query.unwrap_or_default().split('&').filter(|kv| !kv.starts_with("s=")).collect::<Vec<_>>().join("&");
+    let file_name = (rest == "file").then(|| {
+        query.split('&').find_map(|kv| kv.strip_prefix("path=")).map(percent_decode).unwrap_or_default()
+    });
+    let download = query.split('&').any(|kv| kv == "download=1");
+    let args = json!({
+        "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query,
+        "type": headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json"),
+        "body": (!body.is_empty()).then(|| crate::push::b64e(&body)),
+    });
+    let p2 = peer.clone();
+    let v = blocking(move || fed::call(&st2, &p2, "api", args).map_err(|e| call_err(e, &p2))).await?;
+    let status = StatusCode::from_u16(v["status"].as_u64().unwrap_or(502) as u16).unwrap_or(StatusCode::BAD_GATEWAY);
+    let bytes = v["body"].as_str().and_then(crate::push::b64d).unwrap_or_default();
+    if let (Some(name), true) = (file_name, status.is_success()) {
+        // a file: its type from our own list by its name, never what the other Burrow said
+        let name = name.rsplit('/').next().unwrap_or("file").to_string();
+        return Ok((status, crate::files::file_headers(&name, download), bytes).into_response());
+    }
+    // JSON only: anything else is refused
+    if !bytes.is_empty() && serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_err() {
+        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "The other Burrow gave an answer that didn’t make sense."));
+    }
+    Ok((status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (hex, b[i]) {
+            (Some(v), _) => {
+                out.push(v);
+                i += 3;
+            }
+            (None, b'+') => {
+                out.push(b' ');
+                i += 1;
+            }
+            (None, c) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_are_read() {
+        let t = "a".repeat(48);
+        assert_eq!(parse_link(&format!("http://Anna.local:8080/s/{t}")).unwrap(), ("http://anna.local:8080".to_string(), t.clone()));
+        assert_eq!(parse_link(&format!("http://10.0.0.2/burrow/s/{t}/?x=1#y")).unwrap(), ("http://10.0.0.2/burrow".to_string(), t.clone()));
+        for bad in ["http://a/s/", "http://a/x/abc", "http://a/s/abc", &format!("https://a/s/{t}"), &format!("http://a/s/{t}x!")] {
+            assert!(parse_link(bad).is_err(), "{bad}");
+        }
+    }
+
+    use crate::shares::{Perm, Share};
+    use std::io::{Read, Write};
+
+    async fn server(name: &str, files: &[(&str, &str)]) -> (Arc<AppState>, String) {
+        let dir = std::env::temp_dir().join(format!("burrow-remote-{}", random_hex(6)));
+        for (p, text) in files {
+            let abs = dir.join(p);
+            std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            std::fs::write(abs, text).unwrap();
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(crate::test_state(&dir.canonicalize().unwrap()));
+        st.users.lock().unwrap().owner.name = name.into();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::router(st.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (st, url)
+    }
+
+    /// One plain HTTP request: (status, head, body).
+    async fn req(url: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, String, Vec<u8>) {
+        let (host, path, method, body) = (url.trim_start_matches("http://").to_string(), path.to_string(), method.to_string(), body.to_string());
+        let hs: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+        tokio::task::spawn_blocking(move || {
+            let mut t = std::net::TcpStream::connect(&host).unwrap();
+            let ct = if hs.to_ascii_lowercase().contains("content-type:") { "" } else { "Content-Type: application/json\r\n" };
+            write!(t, "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{ct}Content-Length: {}\r\n{hs}Connection: close\r\n\r\n{body}", body.len()).unwrap();
+            let mut raw = Vec::new();
+            t.read_to_end(&mut raw).unwrap();
+            let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8_lossy(&raw[..end]).to_string();
+            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let mut b = raw[end + 4..].to_vec();
+            // chunked: good enough for these small answers
+            if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+                let mut out = Vec::new();
+                let mut rest = &b[..];
+                while let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") {
+                    let n = usize::from_str_radix(std::str::from_utf8(&rest[..nl]).unwrap().trim(), 16).unwrap();
+                    if n == 0 { break; }
+                    out.extend_from_slice(&rest[nl + 2..nl + 2 + n]);
+                    rest = &rest[nl + 4 + n..];
+                }
+                b = out;
+            }
+            (status, head, b)
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_share_from_a_connected_burrow() {
+        let (anna, anna_url) = server("Anna", &[("Trips/Rome.md", "# Rome\n\nPasta."), ("Trips/map.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>"), ("Private.md", "secret")]).await;
+        let (bo, bo_url) = server("Bo", &[("Mine.md", "mine")]).await;
+        let token = crate::auth::new_token();
+        let share = Share { token: token.clone(), path: "Trips".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: Some(crate::auth::new_share_password("hunter22")), created_at: now(), name: None, items: Vec::new(), by: None, claimed: None };
+        crate::api::update_shares(&anna, |v| { v.push(share); true }).unwrap();
+        // pair the two Burrows
+        let (a2, au) = (anna.clone(), anna_url.clone());
+        let invite = tokio::task::spawn_blocking(move || crate::fed::test_invite(&a2, &au)).await.unwrap();
+        let (b2, bu) = (bo.clone(), bo_url.clone());
+        tokio::task::spawn_blocking(move || crate::fed::test_join(&b2, &invite, &bu)).await.unwrap();
+
+        let owner = format!("{}={}", crate::auth::SESSION_COOKIE, bo.new_session(SessionKind::Owner));
+        let ck = [("Cookie", owner.as_str())];
+        // a link from a Burrow that isn't connected
+        let (s, _, b) = req(&bo_url, "POST", "/api/remote", &ck, &json!({ "op": "add", "url": format!("http://192.168.9.9/s/{token}") }).to_string()).await;
+        assert_eq!(s, 400, "{}", String::from_utf8_lossy(&b));
+        // added: claimed on Anna's side
+        let (s, _, b) = req(&bo_url, "POST", "/api/remote", &ck, &json!({ "op": "add", "url": format!("{anna_url}/s/{token}") }).to_string()).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        let r: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!((r["kind"].as_str(), r["name"].as_str(), r["locked"].as_bool(), r["from"]["name"].as_str()), (Some("dir"), Some("Trips"), Some(true), Some("Anna")));
+        let id = r["id"].as_str().unwrap().to_string();
+        assert!(anna.find_share(&token).unwrap().claimed.is_some());
+        // the link doesn't work in a browser anymore
+        let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", token.as_str())], "").await;
+        assert_eq!(s, 410);
+        // locked until the password: then the share's own tree, page and edits
+        let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &ck, "").await;
+        assert_eq!(s, 401);
+        let (s, _, _) = req(&bo_url, "POST", &format!("/api/remote/{id}/share-unlock"), &ck, r#"{"password":"nope"}"#).await;
+        assert_eq!(s, 401);
+        let (s, _, _) = req(&bo_url, "POST", &format!("/api/remote/{id}/share-unlock"), &ck, r#"{"password":"hunter22"}"#).await;
+        assert_eq!(s, 200);
+        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &ck, "").await;
+        assert_eq!(s, 200);
+        let tree = String::from_utf8_lossy(&b).to_string();
+        assert!(tree.contains("Rome.md") && !tree.contains("Private") && !tree.contains("Mine"), "{tree}");
+        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/note?path=Rome.md"), &ck, "").await;
+        assert_eq!(s, 200);
+        let note: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(note["content"], "# Rome\n\nPasta.");
+        let put = json!({ "path": "Rome.md", "content": "# Rome\n\nPasta and gelato.", "version": note["version"] }).to_string();
+        let (s, _, b) = req(&bo_url, "PUT", &format!("/api/remote/{id}/note"), &ck, &put).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        assert_eq!(std::fs::read_to_string(anna.root.join("Trips/Rome.md")).unwrap(), "# Rome\n\nPasta and gelato.");
+        // the same old version again: a conflict, as in a browser
+        let (s, _, _) = req(&bo_url, "PUT", &format!("/api/remote/{id}/note"), &ck, &put).await;
+        assert_eq!(s, 409);
+        // a file: served the way ours are, sandboxed
+        let (s, head, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/file?path=map.svg"), &ck, "").await;
+        let head = head.to_ascii_lowercase();
+        assert_eq!(s, 200);
+        assert!(head.contains("content-type: image/svg+xml") && head.contains("sandbox") && head.contains("nosniff"), "{head}");
+        // another site's form post (no JSON, not the app's upload): refused before anything is sent
+        let (s, _, _) = req(&bo_url, "PUT", &format!("/api/remote/{id}/note"), &[ck[0], ("Content-Type", "text/plain")], &put).await;
+        assert_eq!(s, 403);
+        // a made-up internal header on Anna's side doesn't open the claimed link
+        let fake = format!("{}:{}", "0".repeat(64), anna.find_share(&token).unwrap().claimed.unwrap());
+        let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", token.as_str()), ("x-burrow-fed-internal", fake.as_str())], "").await;
+        assert_eq!(s, 410);
+        // not the share's API: refused there
+        let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/export/zip"), &ck, "").await;
+        assert_eq!(s, 403);
+        // someone else here can't use it
+        let other = format!("{}={}", crate::auth::SESSION_COOKIE, bo.new_session(SessionKind::User("u1".into())));
+        let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &[("Cookie", other.as_str())], "").await;
+        assert_eq!(s, 404);
+        // removed here: the link stays Anna's peer's (it doesn't come back to browsers)
+        let (s, _, _) = req(&bo_url, "POST", "/api/remote", &ck, &json!({ "op": "remove", "id": id }).to_string()).await;
+        assert_eq!(s, 200);
+        let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &ck, "").await;
+        assert_eq!(s, 404);
+    }
+
+    #[test]
+    fn query_values_decode() {
+        assert_eq!(percent_decode("Pics%2Fcat%20one.png"), "Pics/cat one.png");
+        assert_eq!(percent_decode("a+b%"), "a b%");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
+}

@@ -211,7 +211,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         let share = match path {
             Some(path) => {
                 let it = new_item(&st2, path, b.perm)?;
-                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new(), by }
+                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new(), by, claimed: None }
             }
             None => {
                 let mut list = Vec::new();
@@ -219,7 +219,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
                     add_item(&mut list, new_item(&st2, p, perm)?);
                 }
                 // The top-level fields point at nothing for older binaries (see `Share`).
-                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by }
+                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by, claimed: None }
             }
         };
         let s = share.clone();

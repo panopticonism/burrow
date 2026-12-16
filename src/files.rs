@@ -234,6 +234,25 @@ pub(crate) fn page_ref_real(st: &AppState, page: &Root, wiki: bool, raw: &str) -
 /// `GET /api/file?path=[&s=token]` (owner, folder shares, a shared file or the
 /// shared note itself) or `GET /api/file?ref=&t=&s=token` (files referenced by
 /// a page-shared note): stream a file with Range/ETag support.
+/// How a file named `name` is served, whatever its bytes are: the type from our own list by its
+/// extension (never the sender's), nosniff, inline only for types safe to show, SVG and PDF
+/// sandboxed. Also for files from connected Burrows (remote.rs).
+pub(crate) fn file_headers(name: &str, download: bool) -> HeaderMap {
+    let mime = mime_for(name);
+    let mut h = HeaderMap::new();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CONTENT_TYPE, hv(&content_type(mime)));
+    h.insert(header::CONTENT_DISPOSITION, hv(&disposition(is_inline(mime) && !download, name)));
+    if mime == "image/svg+xml" {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
+    } else if mime == "application/pdf" {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PDF_CSP));
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
+    }
+    h
+}
+
 pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> ApiResult<Response> {
     let scope = st.scope_with_token(&headers, q.s.as_deref())?;
     let by_ref = match (&q.reference, &q.path) {
@@ -272,22 +291,11 @@ pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> 
     })
     .await?;
 
-    let mime = mime_for(&name);
     let etag = format!("\"{size:x}-{mtime:x}\"");
-    let mut h = HeaderMap::new();
-    h.insert(header::ETAG, hv(&etag));
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static(FILE_CACHE));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(header::CONTENT_TYPE, hv(&content_type(mime)));
     let download = q.download.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
-    h.insert(header::CONTENT_DISPOSITION, hv(&disposition(is_inline(mime) && !download, &name)));
-    if mime == "image/svg+xml" {
-        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SVG_CSP));
-    } else if mime == "application/pdf" {
-        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PDF_CSP));
-        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
-    }
+    let mut h = file_headers(&name, download);
+    h.insert(header::ETAG, hv(&etag));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
     let header_str = |n: header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok());
     if header_str(header::IF_NONE_MATCH).is_some_and(|v| etag_matches(v, &etag)) {
@@ -739,6 +747,7 @@ mod tests {
             name: None,
             items: Vec::new(),
             by: None,
+            claimed: None,
         })
     }
 

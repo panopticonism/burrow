@@ -12,8 +12,12 @@ import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
+// a share from a connected Burrow (/r/<id>): the app runs as on a share link, its API calls going
+// through this Burrow to the other one (remote.rs)
+const remoteMatch = location.pathname.match(/^\/r\/([0-9a-f]{4,32})\/?$/);
 const S = {
-  token: tokenMatch ? decodeURIComponent(tokenMatch[1]) : null,
+  token: tokenMatch ? decodeURIComponent(tokenMatch[1]) : remoteMatch ? 'r-' + remoteMatch[1] : null,
+  remote: remoteMatch ? remoteMatch[1] : null, from: null, remotes: [],
   info: null, started: false, tree: [], nodes: new Map(),
   canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false, person: false, items: [],
   // the signed-in account (GET /api/me): owner or user; a user's tree is "My notes" (home) plus what's shared
@@ -166,7 +170,10 @@ function fmtSize(b) {
   return (b < 10 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i];
 }
 // URL for <img>/<iframe>/<a> (share token in the query: those can't send headers).
-const fileUrl = p => '/api/file?path=' + encodeURIComponent(p) + (S.token ? '&s=' + encodeURIComponent(S.token) : '');
+// on a share from another Burrow, the share's API is under /api/remote/<id>/ (the account's own
+// /api/remote list isn't)
+const apiPath = u => (S.remote && u.startsWith('/api/') && !u.startsWith('/api/remote') ? '/api/remote/' + S.remote + u.slice(4) : u);
+const fileUrl = p => apiPath('/api/file?path=' + encodeURIComponent(p) + (S.token && !S.remote ? '&s=' + encodeURIComponent(S.token) : ''));
 
 // ---------- page links (pure; tested in isolation) ----------
 // Relative href from the page at `from` to the page at `to` (both tree paths).
@@ -234,7 +241,8 @@ function resolveAnyWikilink(target, paths, from) {
 async function api(method, url, body) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (S.token) headers['X-Burrow-Share'] = S.token;
+  if (S.token && !S.remote) headers['X-Burrow-Share'] = S.token;
+  url = apiPath(url);
   let r;
   try {
     r = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
@@ -248,7 +256,7 @@ async function api(method, url, body) {
   if (!r.ok) {
     const e = new Error((data && data.error) || r.statusText || 'Request failed');
     e.status = r.status;
-    if (r.status === 401 && S.started && !/\/api\/(login|share-unlock)$/.test(url)) authLost(e.message);
+    if (r.status === 401 && S.started && !/\/(login|share-unlock)$/.test(url)) authLost(e.message);
     // A share link revoked or expired mid-session answers 404 "share not found".
     if (r.status === 404 && S.token && S.started && e.message === 'share not found') { teardown(); showInvalid(); }
     throw e;
@@ -366,8 +374,14 @@ async function boot() {
   ensureToasts();
   try {
     if (S.token) {
+      if (S.remote) S.from = await remoteFrom();
       try { S.info = await shareInfo(); }
-      catch (e) { if (e.status === 404 || e.status === 400 || e.status === 403) return showInvalid(); throw e; }
+      catch (e) {
+        if (S.remote) return remoteGone(e);
+        if (e.status === 410) return card('Link added to another Burrow', 'Someone added this link to their own Burrow, so it opens only there now. Ask the person who shared it for a new link.');
+        if (e.status === 404 || e.status === 400 || e.status === 403) return showInvalid();
+        throw e;
+      }
       if (S.info.locked) return showUnlock();
       start();
     } else {
@@ -391,6 +405,53 @@ async function boot() {
     else card('Burrow', 'Couldn’t load: ' + e.message, el('button.btn.wide', { text: 'Try again', onclick: boot }));
   }
 }
+// ---------- shares from connected Burrows (remote.rs) ----------
+// Which Burrow a remote share is from ({name, url}), from the account's own list.
+async function remoteFrom() {
+  try { const l = await api('GET', '/api/remote'); return (l.find(r => r.id === S.remote) || {}).from || null; } catch { return null; }
+}
+const fromName = f => (f && f.name && f.name !== 'Burrow' ? f.name + '’s Burrow' : 'another Burrow');
+function remoteGone(e) {
+  const back = el('a.btn.wide', { href: '/', text: 'Back to my notes' });
+  if (e.status === 401 && /log in/i.test(e.message)) return showLogin();
+  if (e.status === 410 || e.status === 404) return card('No longer shared', e.status === 404 ? 'This share isn’t in your Burrow anymore.' : 'It may have been removed, or the link expired. ' + e.message, back);
+  card('Can’t open this right now', e.message || 'The other Burrow can’t be reached right now.', back);
+}
+// the account's shares from connected Burrows, for the sidebar
+async function loadRemotes() {
+  if (!account()) return;
+  try { S.remotes = await api('GET', '/api/remote') || []; } catch { S.remotes = []; }
+  renderTree();
+}
+function addRemote() {
+  const inp = el('input', { type: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'http://…/s/…' });
+  const err = el('p.err.fld-err', { role: 'alert' });
+  const ok = el('button.btn.primary', { type: 'submit', text: 'Add' });
+  const d = modal('Add a link from another Burrow', el('form.fields', {
+    onsubmit: async e => {
+      e.preventDefault(); err.textContent = '';
+      if (!inp.value.trim()) return inp.focus();
+      ok.disabled = true; ok.textContent = 'Adding…';
+      let r;
+      try { r = await api('POST', '/api/remote', { op: 'add', url: inp.value.trim() }); }
+      catch (x) { ok.disabled = false; ok.textContent = 'Add'; err.textContent = x.message; return; }
+      d.close();
+      location.href = '/r/' + r.id;
+    },
+  }, el('p.confirm-text', { text: 'Paste a share link someone sent you from their Burrow. It opens here, and from then on it works only in your Burrow. Your Burrow and theirs need to be connected first (their owner and yours do that once, in Settings).' }),
+  field('Share link', inp), err,
+  el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), ok)));
+  d.classList.add('dlg-form');
+  setTimeout(() => inp.focus());
+}
+async function removeRemote(r) {
+  const name = r.name || 'this share';
+  if (!await askConfirm({ title: `Remove ${name}?`, body: `It leaves your sidebar. Nothing changes on ${fromName(r.from)}, and the link doesn’t start working anywhere else again.`, ok: 'Remove', danger: true })) return;
+  try { await api('POST', '/api/remote', { op: 'remove', id: r.id }); } catch (e) { return toastErr(e); }
+  toast(`Removed ${name}`);
+  loadRemotes();
+}
+
 // GET /api/me: {kind: owner|user|share|null, name, username, items?}; older servers answer {owner}.
 function meOf(r) {
   const kind = r && (r.kind || (r.owner ? 'owner' : null));
@@ -673,6 +734,7 @@ function buildShell() {
 
   const side = el('aside.side', {},
     el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), U.rootBtn),
+    S.remote && el('p.brand-from', { text: 'From ' + fromName(S.from) }),
     el('div.search-wrap', {}, U.search,
       manageIn(S.home) && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => pickUpload(S.home) })),
     // a user's New page / folder / Upload go into My notes (S.home); the owner's into the top level ('')
@@ -684,7 +746,8 @@ function buildShell() {
           onclick: e => {
             const b = e.currentTarget;
             if (pop && pop.anchor === b) return closePop();
-            openMenu([['Folder', () => createFolder(S.home)], ['Database', () => createDatabase(S.home)], ['Journal', () => createJournal(S.home)]], b);
+            openMenu([['Folder', () => createFolder(S.home)], ['Database', () => createDatabase(S.home)], ['Journal', () => createJournal(S.home)],
+              ...(account() ? [null, ['Link from another Burrow…', addRemote]] : [])], b);
           } }))),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
@@ -694,7 +757,8 @@ function buildShell() {
       !S.user && (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
         U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' }))),
       U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
-    share && S.person && joinFoot());
+    share && S.person && !S.remote && joinFoot(),
+    S.remote && el('div.side-foot', {}, el('a.side-btn', { href: '/' }, el('span', { html: I.back }), 'Back to my notes')));
   if (U.acctBtn) setAcct();
   if (!share) IB.start(IBC);
 
@@ -772,6 +836,7 @@ async function start() {
   U.page.hidden = true; U.empty.hidden = true;
   S.favs = [];
   try { await Promise.all([loadTree(), loadFavs()]); } catch (e) { toastErr(e); }
+  loadRemotes();
   if (!offline) setTimeout(() => offFlush().then(() => offPrefetch()), 1500);
   else { offline = false; setOffline(true); } // started without the server: say so
   const pend = S.pending; S.pending = null;
@@ -949,6 +1014,26 @@ function renderTree() {
   };
   const favs = (S.favs || []).map(p => S.nodes.get(p)).filter(Boolean); // gone or not visible: left out, kept in the list
   if (favs.length) { out.push(el('h2.side-head', { text: 'Favorites' })); walk(favs, 0, true); if (!S.user) out.push(el('h2.side-head.side-head-2', { text: 'Pages' })); }
+  // shares from connected Burrows, by Burrow: each opens at /r/<id>
+  const remoteSection = () => {
+    const rs = account() ? S.remotes || [] : [];
+    if (!rs.length) return;
+    out.push(el('h2.side-head.side-head-2', { text: 'From other Burrows' }));
+    const groups = new Map();
+    for (const r of rs) { const k = fromName(r.from); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
+    for (const [k, list] of groups) {
+      out.push(el('h3.side-sub', { text: k }));
+      for (const r of list) {
+        const name = r.name || 'Shared with you';
+        const row = el('div.row.remote' + (r.kind === 'file' ? '' : '.dir'), { 'data-remote': r.id, role: 'treeitem', tabindex: '0', title: name + ' · from ' + k },
+          el('span.twisty'), el('span.ico', { html: r.kind === 'file' ? I.page : r.kind === 'person' ? I.people : I.folder }), el('span.name', { text: name }),
+          r.locked && el('span.lock-ico', { title: 'Needs its password', 'aria-label': 'Needs its password', html: I.lock }),
+          el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more }));
+        row.style.setProperty('--depth', 0);
+        out.push(row);
+      }
+    }
+  };
   if (S.user) {
     // My notes is a section (its pages at the top level), then the shared items as on a person link
     const home = S.tree.find(n => n.path === S.home), rest = S.tree.filter(n => n !== home);
@@ -961,6 +1046,7 @@ function renderTree() {
     if (!S.tree.length) out.push(el('p.tree-empty', { text: S.person ? 'Nothing is shared with you right now.' : S.canManage ? 'No pages yet.' : 'No pages shared.' }));
     if (S.inTree && S.inTree.length) sharedSection(S.inTree);
   }
+  remoteSection();
 
   // the same tree as shown (the 30-second refresh, a re-render that changed nothing): left as it is, with
   // its focus, hover and open menu
@@ -1017,6 +1103,13 @@ function bindTree() {
   t.addEventListener('click', e => {
     const g = e.target.closest('.row[data-group]');
     if (g) return toggleDir(g.dataset.group);
+    const rm = e.target.closest('.row[data-remote]');
+    if (rm) {
+      const r = (S.remotes || []).find(x => x.id === rm.dataset.remote); if (!r) return;
+      if (e.target.closest('.more')) return openMenu([['Open', () => { location.href = '/r/' + r.id; }], null, ['Remove…', () => removeRemote(r), 'danger']], e.target.closest('.more'));
+      location.href = '/r/' + r.id;
+      return;
+    }
     const row = e.target.closest('.row[data-path]');
     if (!row || e.target.closest('input')) return;
     const n = S.nodes.get(row.dataset.path); if (!n) return;
@@ -1070,6 +1163,7 @@ function bindTree() {
     itemMenu(n, row.querySelector('.more') || row, byKey ? null : { x: e.clientX, y: e.clientY });
   });
   t.addEventListener('keydown', e => {
+    if (e.target.matches?.('.row[data-remote]') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return e.target.click(); }
     const row = e.target.closest('.row[data-path], .row[data-group]');
     if (!row || e.target !== row) return;
     const rows = [...t.querySelectorAll('.row[data-path], .row[data-group]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
@@ -1700,7 +1794,7 @@ function closeSub(refocus) {
 
 // ---------- print and export (export.js, loaded on first use) ----------
 const canZip = () => !S.fileShare; // the owner, or a folder share (read or edit)
-const tokQ = () => (S.token ? '&s=' + encodeURIComponent(S.token) : '');
+const tokQ = () => (S.token && !S.remote ? '&s=' + encodeURIComponent(S.token) : '');
 let exportP = null;
 const exportMod = () => (exportP ??= import('./export.js').catch(e => { exportP = null; throw e; }));
 function saveUrl(url, name) {
@@ -1760,7 +1854,7 @@ async function exportMarkdown() {
   if (c !== cur) return;
   if (c.dirty || c.conflict) return toast('This page has changes that aren’t saved yet. Save them first, then export.', 'err');
   try { await api('GET', '/api/note/version?path=' + encodeURIComponent(c.path)); } catch (e) { return toastErr(e); }
-  saveUrl('/api/file?path=' + encodeURIComponent(c.path) + '&download=1' + tokQ(), safeFileName(stem(base(c.path)), 'md'));
+  saveUrl(apiPath('/api/file?path=' + encodeURIComponent(c.path) + '&download=1' + tokQ()), safeFileName(stem(base(c.path)), 'md'));
 }
 async function exportZip(path) {
   const q = 'path=' + encodeURIComponent(path) + tokQ();
@@ -2856,9 +2950,9 @@ function showBase(body, f, source) {
 function uploadRaw(file, dir, onProgress) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('POST', '/api/upload?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name || 'file'));
+    x.open('POST', apiPath('/api/upload?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name || 'file')));
     x.setRequestHeader('X-Requested-With', 'burrow');
-    if (S.token) x.setRequestHeader('X-Burrow-Share', S.token);
+    if (S.token && !S.remote) x.setRequestHeader('X-Burrow-Share', S.token);
     const t = file.type && !/^(multipart\/|application\/x-www-form-urlencoded)/i.test(file.type) ? file.type : 'application/octet-stream';
     x.setRequestHeader('Content-Type', t);
     if (onProgress) x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };

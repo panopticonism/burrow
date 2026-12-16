@@ -1,0 +1,983 @@
+//! Connected Burrows: two people who each run a Burrow pair their servers once, and from then on
+//! the servers talk over a sealed channel (docs/plans/cross-server-sharing.md, step 1).
+//!
+//! Pairing (owners only):
+//! 1. Anna's owner makes an invite, `burrow-pair:<her url>#<secret>` (one use, 24 hours). Her
+//!    server keeps only keys derived from the secret.
+//! 2. Our owner pastes it. Our server checks the address and sends `POST /api/fed/pair` with a
+//!    nonce, MAC'd under the invite key; hers burns the invite and answers its own nonce, MAC'd too.
+//! 3. Both derive the pair key from the invite key and the two nonces (the secret never crosses
+//!    the network) and keep the peer in `.burrow/peers.json`.
+//!
+//! Every later request is `POST /api/fed/call` with `X-Burrow-Peer: <pair id>` and a body sealed
+//! with XChaCha20-Poly1305 under the pair key, holding a timestamp and a one-time id (replays and
+//! old requests are refused). The answer is sealed too, bound to that request; anything else is
+//! dropped unread. Our server only connects to addresses an owner approved, re-checks the address
+//! on every request, follows no redirects and caps what it reads.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use graviola::aead::XChaCha20Poly1305;
+use graviola::hashing::Sha256;
+use graviola::hashing::hmac::Hmac;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::api::blocking;
+use crate::auth::{hex, now};
+use crate::error::{ApiError, ApiResult, J};
+use crate::notes::atomic_write;
+use crate::users::{ClientIp, Limiter};
+
+/// An invite works once, for this long.
+const INVITE_TTL: u64 = 24 * 3600;
+/// A sealed request older (or newer) than this is refused.
+const SKEW: u64 = 300;
+/// Most bytes read from a peer's answer.
+const MAX_ANSWER: usize = 8 << 20;
+/// Most peers and open invites kept.
+const MAX_PEERS: usize = 50;
+const MAX_INVITES: usize = 20;
+const PREFIX: &str = "burrow-pair:";
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Peer {
+    /// The pair id, the same on both servers.
+    pub id: String,
+    /// What the other Burrow calls itself (its owner's name).
+    pub name: String,
+    /// Its address as the owners approved it: `http://host:port[/prefix]`.
+    pub url: String,
+    /// The pair key, hex.
+    key: String,
+    pub created: u64,
+}
+
+// no key in logs or test output
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Peer {{ id: {}, name: {:?}, url: {} }}", self.id, self.name, self.url)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Invite {
+    id: String,
+    /// The key the handshake is MAC'd under, hex (derived from the secret, which isn't kept).
+    key: String,
+    created: u64,
+    expires: u64,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Data {
+    #[serde(default)]
+    peers: Vec<Peer>,
+    #[serde(default)]
+    invites: Vec<Invite>,
+}
+
+pub struct Fed {
+    file: PathBuf,
+    data: Mutex<Data>,
+    /// One-time ids of sealed requests seen lately -> when.
+    seen: Mutex<HashMap<String, u64>>,
+    /// Pairing attempts per client.
+    limiter: Limiter,
+    /// `BURROW_FED_LOOPBACK=1`: allow peers on this machine (two test servers side by side).
+    loopback: bool,
+    /// Marks a peer's request as it runs through our router (`INTERNAL` header): made anew at
+    /// every start and never sent anywhere, so no outside request can carry it.
+    internal: String,
+}
+
+/// The header a peer's request carries inside this server: `<internal secret>:<pair id>`.
+const INTERNAL: &str = "x-burrow-fed-internal";
+
+impl Fed {
+    pub fn load(file: PathBuf, loopback: bool) -> Self {
+        let data = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Fed { file, data: Mutex::new(data), seen: Mutex::new(HashMap::new()), limiter: Limiter::new(10, 60), loopback, internal: hex(&random::<32>()) }
+    }
+
+    fn save(&self, d: &Data) -> io::Result<()> {
+        if let Some(p) = self.file.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        atomic_write(&self.file, &serde_json::to_vec_pretty(d).unwrap_or_default())
+    }
+
+    /// Change the data and write it, all under the lock.
+    fn update<T>(&self, f: impl FnOnce(&mut Data) -> T) -> io::Result<T> {
+        let mut d = self.data.lock().unwrap();
+        let t = now();
+        d.invites.retain(|i| i.expires > t);
+        let out = f(&mut d);
+        self.save(&d)?;
+        Ok(out)
+    }
+
+    pub fn peer(&self, id: &str) -> Option<Peer> {
+        self.data.lock().unwrap().peers.iter().find(|p| p.id == id).cloned()
+    }
+
+    /// Whether a request is peer `peer`'s, run through our router by `api` below.
+    pub fn internal_from(&self, h: &HeaderMap, peer: &str) -> bool {
+        let want = format!("{}:{peer}", self.internal);
+        h.get(INTERNAL).and_then(|v| v.to_str().ok()).is_some_and(|v| crate::auth::ct_eq(v.as_bytes(), want.as_bytes()))
+    }
+
+    pub fn peers(&self) -> Vec<Peer> {
+        self.data.lock().unwrap().peers.clone()
+    }
+}
+
+// ---------------------------------------------------------------- crypto
+
+/// HMAC-SHA256 over length-prefixed parts (no two different lists give the same bytes).
+fn mac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Hmac::<Sha256>::new(key);
+    for p in parts {
+        h.update((p.len() as u32).to_be_bytes());
+        h.update(p);
+    }
+    let out = h.finish();
+    let mut k = [0u8; 32];
+    k.copy_from_slice(out.as_ref());
+    k
+}
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut b = [0u8; N];
+    graviola::random::fill(&mut b).expect("system random");
+    b
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+fn key32(s: &str) -> Option<[u8; 32]> {
+    unhex(s)?.try_into().ok()
+}
+
+/// nonce ‖ ciphertext ‖ tag
+fn seal(key: &[u8; 32], aad: &[u8], plain: &[u8]) -> Vec<u8> {
+    let nonce = random::<24>();
+    let mut buf = plain.to_vec();
+    let mut tag = [0u8; 16];
+    XChaCha20Poly1305::new(*key).encrypt(&nonce, aad, &mut buf, &mut tag);
+    let mut out = Vec::with_capacity(24 + buf.len() + 16);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&buf);
+    out.extend_from_slice(&tag);
+    out
+}
+
+fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    if sealed.len() < 40 {
+        return None;
+    }
+    let nonce: [u8; 24] = sealed[..24].try_into().ok()?;
+    let (body, tag) = sealed[24..].split_at(sealed.len() - 40);
+    let mut buf = body.to_vec();
+    XChaCha20Poly1305::new(*key).decrypt(&nonce, aad, &mut buf, tag).ok()?;
+    Some(buf)
+}
+
+fn aad(parts: &[&[u8]]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for p in parts {
+        v.extend_from_slice(&(p.len() as u32).to_be_bytes());
+        v.extend_from_slice(p);
+    }
+    v
+}
+
+/// The invite's id and handshake key, from its secret.
+fn invite_keys(secret: &[u8]) -> (String, [u8; 32]) {
+    (hex(&mac(secret, &[b"burrow invite id"])[..16]), mac(secret, &[b"burrow invite key"]))
+}
+
+/// The pair key and pair id, from the invite key and both nonces.
+fn pair_keys(ik: &[u8; 32], na: &[u8], nb: &[u8]) -> ([u8; 32], String) {
+    let k = mac(ik, &[b"burrow pair key", na, nb]);
+    let id = hex(&mac(&k, &[b"burrow pair id"])[..12]);
+    (k, id)
+}
+
+// ---------------------------------------------------------------- addresses
+
+/// Where a peer is: `http://host[:port][/prefix]`.
+#[derive(Debug, PartialEq)]
+struct Addr {
+    host: String,
+    port: u16,
+    prefix: String,
+}
+
+impl Addr {
+    fn url(&self) -> String {
+        let h = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        let p = if self.port == 80 { String::new() } else { format!(":{}", self.port) };
+        format!("http://{h}{p}{}", self.prefix)
+    }
+}
+
+/// An address an owner typed or an invite holds, checked and written one way.
+fn parse_url(s: &str) -> Result<Addr, String> {
+    let s = s.trim();
+    let rest = if let Some(r) = s.strip_prefix("http://") {
+        r
+    } else if s.starts_with("https://") {
+        return Err("Only http:// addresses work for now (https comes later).".into());
+    } else {
+        return Err("The address should start with http://".into());
+    };
+    let (hostport, path) = rest.split_once('/').map_or((rest, ""), |(a, b)| (a, b));
+    if hostport.contains('@') {
+        return Err("The address can’t hold a user name or password.".into());
+    }
+    let (host, port) = if let Some(r) = hostport.strip_prefix('[') {
+        let (h, after) = r.split_once(']').ok_or("That address isn’t valid.")?;
+        (h.to_string(), after.strip_prefix(':'))
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (hostport.to_string(), None),
+        }
+    };
+    let port = match port {
+        Some(p) => p.parse::<u16>().ok().filter(|p| *p > 0).ok_or("That port isn’t valid.")?,
+        None => 80,
+    };
+    let host = host.to_ascii_lowercase();
+    let ok = !host.is_empty()
+        && host.len() <= 253
+        && (host.parse::<IpAddr>().is_ok() || host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    if !ok {
+        return Err("That address isn’t valid.".into());
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    if path.split('/').any(|p| p == "." || p == "..") || path.chars().any(|c| c.is_control() || c == ' ' || c == '\\') {
+        return Err("That address isn’t valid.".into());
+    }
+    let prefix = if path.is_empty() { String::new() } else { format!("/{path}") };
+    Ok(Addr { host, port, prefix })
+}
+
+/// An address checked and written the one way peers are stored (`http://host[:port][/prefix]`).
+pub fn normal_url(s: &str) -> Result<String, String> {
+    parse_url(s).map(|a| a.url())
+}
+
+/// Addresses a peer may be at: private networks and tailnets yes; this machine, link-local,
+/// unspecified, broadcast and multicast no.
+fn ip_ok(ip: IpAddr, loopback: bool) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_loopback() && !loopback) && !v.is_link_local() && !v.is_unspecified() && !v.is_multicast() && !v.is_broadcast() && o[0] != 0
+        }
+        IpAddr::V6(v) => {
+            if let Some(m) = v.to_ipv4_mapped() {
+                return ip_ok(IpAddr::V4(m), loopback);
+            }
+            !(v.is_loopback() && !loopback) && !v.is_unspecified() && !v.is_multicast() && (v.segments()[0] & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+/// Look the host up now (every request), and use only an allowed address.
+fn resolve(a: &Addr, loopback: bool) -> Result<SocketAddr, String> {
+    let all: Vec<SocketAddr> = (a.host.as_str(), a.port).to_socket_addrs().map_err(|_| format!("Can’t find {}.", a.host))?.collect();
+    if all.is_empty() {
+        return Err(format!("Can’t find {}.", a.host));
+    }
+    if all.iter().any(|s| !ip_ok(s.ip(), loopback)) {
+        return Err(format!("{} points to an address Burrow doesn’t connect to.", a.host));
+    }
+    Ok(all[0])
+}
+
+// ---------------------------------------------------------------- http
+
+/// One POST; the status and the body (no redirects followed, at most MAX_ANSWER bytes).
+fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], loopback: bool) -> Result<(u16, Vec<u8>), String> {
+    let sock = resolve(a, loopback)?;
+    let unreachable = |_| format!("{} can’t be reached right now.", a.url());
+    let mut tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(5)).map_err(unreachable)?;
+    tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
+    tcp.set_write_timeout(Some(Duration::from_secs(20))).ok();
+    let host = if a.host.contains(':') { format!("[{}]:{}", a.host, a.port) } else { format!("{}:{}", a.host, a.port) };
+    let mut head = format!(
+        "POST {}{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nUser-Agent: burrow/{}\r\nConnection: close\r\n",
+        a.prefix,
+        body.len(),
+        env!("CARGO_PKG_VERSION")
+    );
+    for (k, v) in extra {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    tcp.write_all(head.as_bytes()).and_then(|_| tcp.write_all(body)).and_then(|_| tcp.flush()).map_err(unreachable)?;
+    let mut got = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match tcp.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                got.extend_from_slice(&buf[..n]);
+                if got.len() > MAX_ANSWER + 64 * 1024 {
+                    return Err("The answer was too big.".into());
+                }
+            }
+            Err(e) if got.is_empty() => return Err(unreachable(e)),
+            Err(_) => break,
+        }
+    }
+    parse_response(&got).ok_or_else(|| format!("{} didn’t answer like a Burrow.", a.url()))
+}
+
+fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let status: u16 = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
+    let (mut len, mut chunked) = (None, false);
+    for l in lines {
+        let (k, v) = l.split_once(':')?;
+        match k.trim().to_ascii_lowercase().as_str() {
+            "content-length" => len = Some(v.trim().parse::<usize>().ok()?),
+            "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+            _ => {}
+        }
+    }
+    let body = &raw[end + 4..];
+    let body = if chunked {
+        let mut out = Vec::new();
+        let mut rest = body;
+        loop {
+            let nl = rest.windows(2).position(|w| w == b"\r\n")?;
+            let size = usize::from_str_radix(std::str::from_utf8(&rest[..nl]).ok()?.split(';').next()?.trim(), 16).ok()?;
+            rest = &rest[nl + 2..];
+            if size == 0 {
+                break;
+            }
+            out.extend_from_slice(rest.get(..size)?);
+            rest = rest.get(size + 2..)?;
+        }
+        out
+    } else if let Some(n) = len {
+        body.get(..n)?.to_vec()
+    } else {
+        body.to_vec()
+    };
+    (body.len() <= MAX_ANSWER).then_some((status, body))
+}
+
+// ---------------------------------------------------------------- pairing
+
+/// What this Burrow calls itself to a peer: its owner's name.
+fn our_name(st: &AppState) -> String {
+    let u = st.users.lock().unwrap();
+    let n = u.owner.name.trim();
+    if !n.is_empty() { n.to_string() } else { u.owner.username.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "Burrow".into()) }
+}
+
+fn clean_name(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !c.is_control()).take(60).collect();
+    let s = s.trim();
+    if s.is_empty() { "Burrow".into() } else { s.to_string() }
+}
+
+/// A new invite for another Burrow to join with: `burrow-pair:<our url>#<secret>`.
+fn make_invite(st: &AppState, our_url: &str) -> Result<(String, u64), String> {
+    let a = parse_url(our_url)?;
+    let secret = random::<16>();
+    let (id, key) = invite_keys(&secret);
+    let t = now();
+    st.fed
+        .update(|d| {
+            d.invites.push(Invite { id, key: hex(&key), created: t, expires: t + INVITE_TTL });
+            let n = d.invites.len();
+            if n > MAX_INVITES {
+                d.invites.drain(..n - MAX_INVITES);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((format!("{PREFIX}{}#{}", a.url(), hex(&secret)), t + INVITE_TTL))
+}
+
+fn parse_invite(s: &str) -> Result<(Addr, Vec<u8>), String> {
+    let bad = || "That isn’t an invite from a Burrow. It starts with burrow-pair:".to_string();
+    let rest = s.trim().strip_prefix(PREFIX).ok_or_else(bad)?;
+    let (url, secret) = rest.rsplit_once('#').ok_or_else(bad)?;
+    let secret = unhex(secret.trim()).filter(|s| s.len() == 16).ok_or_else(bad)?;
+    Ok((parse_url(url)?, secret))
+}
+
+#[derive(Serialize, Deserialize)]
+struct PairReq {
+    invite: String,
+    url: String,
+    name: String,
+    nonce: String,
+    mac: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PairResp {
+    name: String,
+    nonce: String,
+    mac: String,
+}
+
+/// Join another Burrow with its invite; `our_url` is where it can reach us.
+fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
+    let (them, secret) = parse_invite(invite)?;
+    let us = parse_url(our_url)?;
+    let (id, ik) = invite_keys(&secret);
+    let na = random::<16>();
+    let (name, url) = (our_name(st), us.url());
+    let m = mac(&ik, &[b"pair-req", id.as_bytes(), url.as_bytes(), name.as_bytes(), &na]);
+    let req = PairReq { invite: id.clone(), url, name, nonce: hex(&na), mac: hex(&m) };
+    let body = serde_json::to_vec(&req).unwrap_or_default();
+    let (status, ans) = post(&them, "/api/fed/pair", "application/json", &[], &body, st.fed.loopback)?;
+    if status == 404 {
+        return Err(format!("{} doesn’t know about connecting Burrows. It may need an update.", them.url()));
+    }
+    if status != 200 {
+        return Err("The invite didn’t work: it may have been used already, or be more than a day old. Ask for a new one.".into());
+    }
+    let r: PairResp = serde_json::from_slice(&ans).map_err(|_| "The other Burrow gave an answer that didn’t make sense.".to_string())?;
+    let nb = unhex(&r.nonce).filter(|n| n.len() == 16).ok_or("The other Burrow gave an answer that didn’t make sense.")?;
+    let want = mac(&ik, &[b"pair-resp", id.as_bytes(), &na, &nb, r.name.as_bytes()]);
+    if !crate::auth::ct_eq(&unhex(&r.mac).unwrap_or_default(), &want) {
+        return Err("The answer wasn’t from the Burrow that made this invite.".into());
+    }
+    let (k, pid) = pair_keys(&ik, &na, &nb);
+    let peer = Peer { id: pid, name: clean_name(&r.name), url: them.url(), key: hex(&k), created: now() };
+    let p = peer.clone();
+    st.fed
+        .update(move |d| {
+            d.peers.retain(|x| x.url != p.url && x.id != p.id);
+            d.peers.push(p);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(peer)
+}
+
+/// `POST /api/fed/pair`: another Burrow joins with one of our invites.
+pub async fn pair(State(st): State<Arc<AppState>>, ip: ClientIp, body: Bytes) -> ApiResult<Json<Value>> {
+    if !st.fed.limiter.allow(&ip.0, now()) {
+        return Err(crate::users::too_many());
+    }
+    let refused = || ApiError::forbidden("invite not valid");
+    let req: PairReq = serde_json::from_slice(&body).map_err(|_| refused())?;
+    let addr = parse_url(&req.url).map_err(|_| refused())?;
+    let na = unhex(&req.nonce).filter(|n| n.len() == 16).ok_or_else(refused)?;
+    let st2 = st.clone();
+    blocking(move || {
+        let ours = our_name(&st2);
+        st2.fed
+            .update(|d| {
+                let i = d.invites.iter().position(|i| i.id == req.invite).ok_or_else(refused)?;
+                let ik = key32(&d.invites[i].key).ok_or_else(refused)?;
+                let want = mac(&ik, &[b"pair-req", req.invite.as_bytes(), req.url.as_bytes(), req.name.as_bytes(), &na]);
+                if !crate::auth::ct_eq(&unhex(&req.mac).unwrap_or_default(), &want) {
+                    return Err(refused());
+                }
+                if d.peers.len() >= MAX_PEERS {
+                    return Err(ApiError::forbidden("too many connected Burrows"));
+                }
+                d.invites.remove(i); // used: burnt
+                let nb = random::<16>();
+                let (k, pid) = pair_keys(&ik, &na, &nb);
+                let url = addr.url();
+                d.peers.retain(|x| x.url != url && x.id != pid);
+                d.peers.push(Peer { id: pid, name: clean_name(&req.name), url, key: hex(&k), created: now() });
+                let m = mac(&ik, &[b"pair-resp", req.invite.as_bytes(), &na, &nb, ours.as_bytes()]);
+                Ok(json!(PairResp { name: ours.clone(), nonce: hex(&nb), mac: hex(&m) }))
+            })
+            .map_err(|_| ApiError::internal())?
+    })
+    .await
+    .map(Json)
+}
+
+// ---------------------------------------------------------------- sealed calls
+
+#[derive(Serialize, Deserialize)]
+struct Call {
+    ts: u64,
+    /// One-time id; the answer is bound to it.
+    n: String,
+    op: String,
+    #[serde(default)]
+    args: Value,
+}
+
+/// Why a call to a peer didn't give an answer.
+#[derive(Debug)]
+pub enum CallErr {
+    /// Not reachable, or not a Burrow answering.
+    Unreachable(String),
+    /// It doesn't take our requests anymore (it disconnected us, or the key is wrong).
+    Refused,
+    /// It answered with an error: its status (404/410 will mean "no longer shared" once
+    /// shares go through here) and message.
+    #[allow(dead_code)]
+    Remote(u16, String),
+}
+
+impl CallErr {
+    pub fn message(&self, peer: &Peer) -> String {
+        match self {
+            CallErr::Unreachable(m) => m.clone(),
+            CallErr::Refused => format!("{}’s Burrow doesn’t accept this connection anymore. Connect again with a new invite.", peer.name),
+            CallErr::Remote(_, m) => m.clone(),
+        }
+    }
+}
+
+/// One sealed request to a peer, and its answer's data.
+pub fn call(st: &AppState, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
+    let key = key32(&peer.key).ok_or(CallErr::Refused)?;
+    let addr = parse_url(&peer.url).map_err(CallErr::Unreachable)?;
+    let n = hex(&random::<16>());
+    let plain = serde_json::to_vec(&Call { ts: now(), n: n.clone(), op: op.into(), args }).unwrap_or_default();
+    let body = seal(&key, &aad(&[b"req", peer.id.as_bytes()]), &plain);
+    let (status, ans) = post(&addr, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &peer.id)], &body, st.fed.loopback).map_err(CallErr::Unreachable)?;
+    if status == 401 || status == 403 {
+        return Err(CallErr::Refused);
+    }
+    if status != 200 {
+        return Err(CallErr::Unreachable(format!("{}’s Burrow didn’t answer like a Burrow.", peer.name)));
+    }
+    // only an answer sealed with our key, for this request, is read
+    let plain = open(&key, &aad(&[b"resp", peer.id.as_bytes(), n.as_bytes()]), &ans).ok_or(CallErr::Refused)?;
+    let v: Value = serde_json::from_slice(&plain).map_err(|_| CallErr::Refused)?;
+    if v["ok"] == json!(true) {
+        Ok(v["data"].clone())
+    } else {
+        let status = v["status"].as_u64().unwrap_or(500) as u16;
+        Err(CallErr::Remote(status, v["error"].as_str().unwrap_or("Something went wrong on the other Burrow.").chars().take(300).collect()))
+    }
+}
+
+/// `POST /api/fed/call`: a sealed request from a peer.
+pub async fn incoming(State(st): State<Arc<AppState>>, headers: HeaderMap, body: Bytes) -> Response {
+    let refused = || (StatusCode::UNAUTHORIZED, "refused").into_response();
+    let Some(pid) = headers.get("x-burrow-peer").and_then(|v| v.to_str().ok()).map(str::to_string) else { return refused() };
+    let Some(peer) = st.fed.peer(&pid) else { return refused() };
+    let Some(key) = key32(&peer.key) else { return refused() };
+    let Some(plain) = open(&key, &aad(&[b"req", pid.as_bytes()]), &body) else { return refused() };
+    let Ok(c) = serde_json::from_slice::<Call>(&plain) else { return refused() };
+    let t = now();
+    if c.ts.abs_diff(t) > SKEW || c.n.len() != 32 {
+        return refused();
+    }
+    {
+        let mut seen = st.fed.seen.lock().unwrap();
+        seen.retain(|_, at| t.saturating_sub(*at) <= 2 * SKEW);
+        if seen.insert(format!("{pid}|{}", c.n), t).is_some() {
+            return refused(); // a replay
+        }
+    }
+    let answer = match dispatch(&st, &peer, &c.op, c.args).await {
+        Ok(data) => json!({ "ok": true, "data": data }),
+        Err((status, error)) => json!({ "ok": false, "status": status, "error": error }),
+    };
+    let sealed = seal(&key, &aad(&[b"resp", pid.as_bytes(), c.n.as_bytes()]), &serde_json::to_vec(&answer).unwrap_or_default());
+    if c.op == "bye" {
+        let _ = st.fed.update(|d| d.peers.retain(|p| p.id != pid));
+    }
+    ([(header::CONTENT_TYPE, "application/octet-stream")], sealed).into_response()
+}
+
+type Answer = Result<Value, (u16, String)>;
+
+fn no(status: u16, msg: &str) -> (u16, String) {
+    (status, msg.to_string())
+}
+
+/// What a peer may ask for: who we are, goodbye, and (for a share link one of its accounts added)
+/// claiming it, unlocking it and the share's own API.
+async fn dispatch(st: &Arc<AppState>, peer: &Peer, op: &str, args: Value) -> Answer {
+    let token = args["token"].as_str().unwrap_or("").to_string();
+    match op {
+        "hello" => Ok(json!({ "name": our_name(st), "version": env!("CARGO_PKG_VERSION") })),
+        "bye" => Ok(Value::Null),
+        "claim" => claim(st, peer, &token),
+        "unlock" => unlock(st, peer, &token, args["password"].as_str().unwrap_or("")).await,
+        "api" => api(st, peer, &token, &args).await,
+        _ => Err(no(404, "This Burrow doesn’t know that request. It may need an update.")),
+    }
+}
+
+/// A share link, as long as it's this peer's (or nobody's yet, when claiming it).
+fn share_of(st: &AppState, peer: &Peer, token: &str) -> Result<crate::shares::Share, (u16, String)> {
+    let s = st.find_share(token).ok_or_else(|| no(404, "This link doesn’t work anymore. It may have been removed or have expired."))?;
+    match &s.claimed {
+        Some(p) if *p != peer.id => Err(no(409, "This link has already been added to another Burrow.")),
+        _ => Ok(s),
+    }
+}
+
+/// `claim {token}`: the link works only through this peer from now on. What it is.
+fn claim(st: &AppState, peer: &Peer, token: &str) -> Answer {
+    let s = share_of(st, peer, token)?;
+    if s.claimed.is_none() {
+        let (t, pid) = (token.to_string(), peer.id.clone());
+        crate::api::update_shares(st, |all| {
+            all.iter_mut().filter(|x| x.token == t).for_each(|x| x.claimed = Some(pid.clone()));
+            true
+        })
+        .map_err(|_| no(500, "Couldn’t save that on the other Burrow."))?;
+    }
+    Ok(json!({
+        "kind": if s.is_person() { "person" } else if s.is_dir { "dir" } else { "file" },
+        "name": if s.is_person() { None } else { Some(s.label()) },
+        "perm": s.perm,
+        "locked": s.password.is_some(),
+    }))
+}
+
+/// `unlock {token, password}`: a password link's session, kept by the peer (no cookie).
+async fn unlock(st: &AppState, peer: &Peer, token: &str, password: &str) -> Answer {
+    let s = share_of(st, peer, token)?;
+    let Some(pw) = s.password.clone() else { return Ok(json!({ "session": null })) };
+    let _g = st.auth_lock.lock().await;
+    let typed = password.to_string();
+    let good = tokio::task::spawn_blocking(move || crate::auth::verify_share_password(&pw, &typed)).await.unwrap_or(false);
+    if !good {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        return Err(no(401, "That password isn’t right."));
+    }
+    Ok(json!({ "session": st.new_session(crate::auth::SessionKind::Share(s.token.clone())) }))
+}
+
+/// What a peer may call on a share's API: reading, and editing where the link allows it.
+const API: &[(&str, &str)] = &[
+    ("GET", "/api/share-info"),
+    ("GET", "/api/tree"),
+    ("GET", "/api/note"),
+    ("GET", "/api/note/version"),
+    ("GET", "/api/file"),
+    ("GET", "/api/refs"),
+    ("GET", "/api/text"),
+    ("GET", "/api/props"),
+    ("GET", "/api/base-rows"),
+    ("GET", "/api/history"),
+    ("GET", "/api/history/version"),
+    ("PUT", "/api/note"),
+    ("PUT", "/api/text"),
+    ("POST", "/api/note"),
+    ("POST", "/api/folder"),
+    ("POST", "/api/move"),
+    ("POST", "/api/delete"),
+    ("POST", "/api/heading-renamed"),
+    ("POST", "/api/upload"),
+];
+
+/// `api {token, session?, method, path, query?, body?}`: one call to the share's API, run through
+/// our own router as the link (its permissions, expiry and version checks apply as for a browser).
+/// The answer: `{status, type, body}` (body base64).
+async fn api(st: &Arc<AppState>, peer: &Peer, token: &str, args: &Value) -> Answer {
+    let s = share_of(st, peer, token)?;
+    if s.claimed.as_deref() != Some(peer.id.as_str()) {
+        return Err(no(403, "Add the link first."));
+    }
+    let method = args["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
+    let path = args["path"].as_str().unwrap_or("");
+    if !API.iter().any(|(m, p)| *m == method && *p == path) {
+        return Err(no(403, "That isn’t something a connected Burrow can do."));
+    }
+    let query = args["query"].as_str().unwrap_or("");
+    if query.chars().any(|c| c.is_control() || c == ' ' || c == '#') {
+        return Err(no(400, "bad query"));
+    }
+    let body = match args["body"].as_str() {
+        Some(b) => crate::push::b64d(b).ok_or_else(|| no(400, "bad body"))?,
+        None => Vec::new(),
+    };
+    let uri = if query.is_empty() { path.to_string() } else { format!("{path}?{query}") };
+    let mut req = axum::http::Request::builder()
+        .method(method.as_str())
+        .uri(uri)
+        .header(crate::auth::SHARE_HEADER, &s.token)
+        .header(INTERNAL, format!("{}:{}", st.fed.internal, peer.id))
+        // checked as for a browser's upload; the peer's own account checked the request already
+        .header("x-requested-with", "burrow")
+        .header(header::CONTENT_TYPE, args["type"].as_str().unwrap_or("application/json"));
+    if let Some(sess) = args["session"].as_str().filter(|x| !x.is_empty()) {
+        req = req.header(header::COOKIE, format!("{}={sess}", crate::auth::share_cookie_name(&s.token)));
+    }
+    let req = req.body(axum::body::Body::from(body)).map_err(|_| no(400, "bad request"))?;
+    let mut svc = crate::router(st.clone());
+    std::future::poll_fn(|cx| tower_service::Service::<axum::http::Request<axum::body::Body>>::poll_ready(&mut svc, cx)).await.map_err(|_| no(500, "busy"))?;
+    let res = tower_service::Service::call(&mut svc, req).await.map_err(|_| no(500, "Something went wrong on the other Burrow."))?;
+    let status = res.status().as_u16();
+    let ctype = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let bytes = axum::body::to_bytes(res.into_body(), MAX_ANSWER * 3 / 4).await.map_err(|_| no(413, "That is too big to send to another Burrow."))?;
+    Ok(json!({ "status": status, "type": ctype, "body": crate::push::b64e(&bytes) }))
+}
+
+// ---------------------------------------------------------------- the owner's API
+
+/// `GET /api/fed`: connected Burrows and open invites (the owner).
+pub async fn list(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let d = st.fed.data.lock().unwrap();
+    let t = now();
+    Ok(Json(json!({
+        "peers": d.peers.iter().map(|p| json!({ "id": p.id, "name": p.name, "url": p.url, "created": p.created })).collect::<Vec<_>>(),
+        "invites": d.invites.iter().filter(|i| i.expires > t).map(|i| json!({ "id": i.id, "created": i.created, "expires": i.expires })).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct Change {
+    op: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    invite: String,
+    #[serde(default)]
+    id: String,
+}
+
+/// `POST /api/fed {op}` (the owner): `invite {url}`, `join {invite, url}`, `check {id}`,
+/// `remove {id}`, `cancel {id}` (an invite).
+pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J<Change>) -> ApiResult<Json<Value>> {
+    st.require_owner(&headers)?;
+    let st2 = st.clone();
+    blocking(move || {
+        let st = &*st2;
+        let peer = || st.fed.peer(&b.id).ok_or_else(|| ApiError::not_found("not connected"));
+        let io = |e: io::Error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        match b.op.as_str() {
+            "invite" => {
+                let (invite, expires) = make_invite(st, &b.url).map_err(ApiError::bad)?;
+                Ok(json!({ "invite": invite, "expires": expires }))
+            }
+            "join" => {
+                let p = join(st, &b.invite, &b.url).map_err(ApiError::bad)?;
+                Ok(json!({ "id": p.id, "name": p.name, "url": p.url, "created": p.created }))
+            }
+            "check" => {
+                let p = peer()?;
+                match call(st, &p, "hello", Value::Null) {
+                    Ok(v) => {
+                        let name = clean_name(v["name"].as_str().unwrap_or(&p.name));
+                        if name != p.name {
+                            let n2 = name.clone();
+                            st.fed.update(|d| d.peers.iter_mut().filter(|x| x.id == p.id).for_each(|x| x.name = n2.clone())).map_err(io)?;
+                        }
+                        Ok(json!({ "ok": true, "name": name, "version": v["version"] }))
+                    }
+                    Err(e) => Ok(json!({ "ok": false, "error": e.message(&p) })),
+                }
+            }
+            "remove" => {
+                let p = peer()?;
+                // tell the other side (if it can be reached); forgotten here either way
+                let told = call(st, &p, "bye", Value::Null).is_ok();
+                st.fed.update(|d| d.peers.retain(|x| x.id != p.id)).map_err(io)?;
+                Ok(json!({ "ok": true, "told": told }))
+            }
+            "cancel" => {
+                st.fed.update(|d| d.invites.retain(|i| i.id != b.id)).map_err(io)?;
+                Ok(json!({ "ok": true }))
+            }
+            _ => Err(ApiError::bad("unknown op")),
+        }
+    })
+    .await
+    .map(Json)
+}
+
+#[cfg(test)]
+pub fn test_invite(st: &AppState, url: &str) -> String {
+    make_invite(st, url).unwrap().0
+}
+
+#[cfg(test)]
+pub fn test_join(st: &AppState, invite: &str, url: &str) -> Peer {
+    join(st, invite, url).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_are_checked_and_written_one_way() {
+        let a = parse_url("http://Anna.local:8080/burrow/").unwrap();
+        assert_eq!(a, Addr { host: "anna.local".into(), port: 8080, prefix: "/burrow".into() });
+        assert_eq!(a.url(), "http://anna.local:8080/burrow");
+        assert_eq!(parse_url("http://100.64.1.2").unwrap().url(), "http://100.64.1.2");
+        assert_eq!(parse_url("http://[fd00::1]:9000").unwrap().url(), "http://[fd00::1]:9000");
+        for bad in ["https://a.example", "ftp://a", "http://u:p@a", "http://", "http://a:0", "http://a:99999", "http://a b", "http://a/../x", "a.example"] {
+            assert!(parse_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_allowed_networks() {
+        let ok = |s: &str| ip_ok(s.parse().unwrap(), false);
+        for s in ["192.168.1.10", "10.0.0.2", "100.101.102.103", "172.16.0.1", "203.0.113.5", "fd00::1", "2001:db8::1"] {
+            assert!(ok(s), "{s}");
+        }
+        for s in ["127.0.0.1", "169.254.1.1", "0.0.0.0", "0.1.2.3", "224.0.0.1", "255.255.255.255", "::1", "::", "fe80::1", "ff02::1", "::ffff:127.0.0.1"] {
+            assert!(!ok(s), "{s}");
+        }
+        assert!(ip_ok("127.0.0.1".parse().unwrap(), true));
+    }
+
+    #[test]
+    fn sealing_round_trips_and_binds() {
+        let k = random::<32>();
+        let s = seal(&k, b"a", b"hello");
+        assert_eq!(open(&k, b"a", &s).unwrap(), b"hello");
+        assert!(open(&k, b"b", &s).is_none(), "other aad");
+        assert!(open(&random::<32>(), b"a", &s).is_none(), "other key");
+        let mut t = s.clone();
+        t[30] ^= 1;
+        assert!(open(&k, b"a", &t).is_none(), "tampered");
+        assert!(open(&k, b"a", &s[..20]).is_none(), "short");
+    }
+
+    #[test]
+    fn both_sides_derive_the_same_pair() {
+        let secret = random::<16>();
+        let (id, ik) = invite_keys(&secret);
+        let (na, nb) = (random::<16>(), random::<16>());
+        assert_eq!(pair_keys(&ik, &na, &nb), pair_keys(&invite_keys(&secret).1, &na, &nb));
+        assert_ne!(pair_keys(&ik, &na, &nb).0, pair_keys(&ik, &nb, &na).0);
+        assert_eq!(id.len(), 32);
+        let inv = format!("{PREFIX}http://anna.local:8080#{}", hex(&secret));
+        let (a, s) = parse_invite(&inv).unwrap();
+        assert_eq!((a.url(), s), ("http://anna.local:8080".to_string(), secret.to_vec()));
+        assert!(parse_invite("burrow-pair:http://a#1234").is_err());
+        assert!(parse_invite("http://a#00112233445566778899aabbccddeeff").is_err());
+    }
+
+    /// A Burrow on a free local port, with its owner's name.
+    async fn server(name: &str) -> (Arc<AppState>, String) {
+        let dir = std::env::temp_dir().join(format!("burrow-fed-{}", crate::auth::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(crate::test_state(&dir));
+        st.users.lock().unwrap().owner.name = name.into();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::router(st.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (st, url)
+    }
+
+    async fn run<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        tokio::task::spawn_blocking(f).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_burrows_pair_talk_and_part() {
+        let ((anna, anna_url), (bo, bo_url)) = (server("Anna").await, server("Bo").await);
+        let (a2, u2) = (anna.clone(), anna_url.clone());
+        let (invite, _) = run(move || make_invite(&a2, &u2)).await.unwrap();
+        assert!(invite.starts_with(&format!("{PREFIX}{anna_url}#")));
+        assert!(!std::fs::read_to_string(anna.root.join(".burrow/peers.json")).unwrap().contains(invite.rsplit('#').next().unwrap()), "the secret isn't kept");
+
+        let (b2, i2, bu) = (bo.clone(), invite.clone(), bo_url.clone());
+        let peer = run(move || join(&b2, &i2, &bu)).await.unwrap();
+        assert_eq!((peer.name.as_str(), peer.url.as_str()), ("Anna", anna_url.as_str()));
+        let theirs = anna.fed.peers();
+        assert_eq!(theirs.len(), 1);
+        assert_eq!((theirs[0].id.as_str(), theirs[0].key.as_str(), theirs[0].name.as_str(), theirs[0].url.as_str()), (peer.id.as_str(), peer.key.as_str(), "Bo", bo_url.as_str()));
+        assert!(anna.fed.data.lock().unwrap().invites.is_empty(), "the invite is burnt");
+
+        // a used invite doesn't work again
+        let (b2, i2, bu) = (bo.clone(), invite.clone(), bo_url.clone());
+        assert!(run(move || join(&b2, &i2, &bu)).await.unwrap_err().contains("didn’t work"));
+
+        // the sealed channel
+        let (b2, p2) = (bo.clone(), peer.clone());
+        let v = run(move || call(&b2, &p2, "hello", Value::Null)).await.unwrap();
+        assert_eq!(v["name"], "Anna");
+        let (b2, p2) = (bo.clone(), peer.clone());
+        assert!(matches!(run(move || call(&b2, &p2, "nope", Value::Null)).await, Err(CallErr::Remote(404, _))));
+
+        // a wrong key, a replay, an old request: refused
+        let mut wrong = peer.clone();
+        wrong.key = hex(&random::<32>());
+        let b2 = bo.clone();
+        assert!(matches!(run(move || call(&b2, &wrong, "hello", Value::Null)).await, Err(CallErr::Refused)));
+        let key = key32(&peer.key).unwrap();
+        let raw = |ts: u64, n: &str| seal(&key, &aad(&[b"req", peer.id.as_bytes()]), &serde_json::to_vec(&Call { ts, n: n.into(), op: "hello".into(), args: Value::Null }).unwrap());
+        let a = parse_url(&anna_url).unwrap();
+        let send = |body: Vec<u8>| {
+            let (a, id) = (Addr { host: a.host.clone(), port: a.port, prefix: String::new() }, peer.id.clone());
+            async move { run(move || post(&a, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &id)], &body, true).unwrap().0).await }
+        };
+        let n = hex(&random::<16>());
+        assert_eq!(send(raw(now(), &n)).await, 200);
+        assert_eq!(send(raw(now(), &n)).await, 401, "replay");
+        assert_eq!(send(raw(now() - 2 * SKEW, &hex(&random::<16>()))).await, 401, "too old");
+
+        // Bo disconnects: Anna forgets Bo too, and the key stops working
+        let (b2, p2) = (bo.clone(), peer.clone());
+        run(move || call(&b2, &p2, "bye", Value::Null)).await.unwrap();
+        assert!(anna.fed.peers().is_empty());
+        let (b2, p2) = (bo.clone(), peer.clone());
+        assert!(matches!(run(move || call(&b2, &p2, "hello", Value::Null)).await, Err(CallErr::Refused)));
+    }
+
+    #[tokio::test]
+    async fn pairing_refuses_bad_invites_and_addresses() {
+        let ((anna, anna_url), (bo, _)) = (server("Anna").await, server("Bo").await);
+        let (a2, u2) = (anna.clone(), anna_url.clone());
+        let (invite, _) = run(move || make_invite(&a2, &u2)).await.unwrap();
+        // the secret changed: its id is unknown
+        let forged = format!("{}#{}", invite.rsplit_once('#').unwrap().0, hex(&random::<16>()));
+        let b2 = bo.clone();
+        assert!(run(move || join(&b2, &forged, "http://192.168.1.20")).await.unwrap_err().contains("didn’t work"));
+        // a MAC that doesn't match: refused, and the invite still works afterwards
+        let (_, secret) = parse_invite(&invite).unwrap();
+        let (id, _) = invite_keys(&secret);
+        let req = PairReq { invite: id, url: "http://192.168.1.20".into(), name: "Eve".into(), nonce: hex(&random::<16>()), mac: hex(&random::<32>()) };
+        let a = parse_url(&anna_url).unwrap();
+        let body = serde_json::to_vec(&req).unwrap();
+        let code = run(move || post(&a, "/api/fed/pair", "application/json", &[], &body, true).unwrap().0).await;
+        assert_eq!(code, 403);
+        assert_eq!(anna.fed.data.lock().unwrap().invites.len(), 1);
+        // an invite (or our own address) pointing at this machine, without the test switch
+        let mut strict = crate::test_state(&anna.root);
+        strict.fed.loopback = false;
+        let i2 = invite.clone();
+        let err = run(move || join(&strict, &i2, "http://192.168.1.20")).await.unwrap_err();
+        assert!(err.contains("doesn’t connect to"), "{err}");
+    }
+
+    #[test]
+    fn responses_parse() {
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhiXX").unwrap(), (200, b"hi".to_vec()));
+        assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n3\r\nyou\r\n0\r\n\r\n").unwrap(), (200, b"hiyou".to_vec()));
+        assert_eq!(parse_response(b"HTTP/1.1 302 Found\r\nLocation: /x\r\n\r\n").unwrap().0, 302);
+        assert!(parse_response(b"garbage").is_none());
+    }
+}

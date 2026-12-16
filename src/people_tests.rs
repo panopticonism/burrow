@@ -556,6 +556,7 @@ fn shares_file_round_trip() {
         name: Some("Maja".into()),
         items: vec![Item { path: "Work".into(), is_dir: true, perm: Perm::Edit }],
         by: None,
+        claimed: None,
     };
     crate::shares::save(&f, std::slice::from_ref(&p)).unwrap();
     let raw: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();
