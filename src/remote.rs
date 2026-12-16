@@ -306,6 +306,40 @@ pub async fn pages_all(State(st): State<Arc<AppState>>, headers: HeaderMap) -> A
     .await
 }
 
+/// `notify {token, username, kind, path, title, text, who}` from Burrow `peer`: our account was
+/// mentioned on a page it shares with them. Into their inbox, opening the page here.
+pub fn notified(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<Value, (u16, String)> {
+    let username = args["username"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let account = st.users.lock().unwrap().account(&username).ok_or((404, "No account with that username".to_string()))?;
+    // only for something they have from that Burrow
+    let r = st.remote.list.lock().unwrap().iter().find(|r| r.peer == peer.id && r.token == token && r.account == account).cloned().ok_or((404, "not shared".to_string()))?;
+    let kind = match args["kind"].as_str() {
+        Some(k @ ("mention" | "comment")) => k,
+        _ => return Err((400, "bad kind".into())),
+    };
+    let path = args["path"].as_str().unwrap_or("");
+    let url = if path.is_empty() { format!("/r/{}", r.id) } else { format!("/r/{}#/{}", r.id, enc_path(path)) };
+    let who = fed::person_name(args["who"].as_str().unwrap_or(""));
+    let who = match who.as_str() {
+        "" => format!("Someone · {}", fed::burrow_label(&peer.name)),
+        // already someone from a Burrow (a third one)
+        w if w.contains(" · ") => w.to_string(),
+        w => format!("{w} · {}", fed::burrow_label(&peer.name)),
+    };
+    let title = fed::person_name(args["title"].as_str().unwrap_or(""));
+    let text: String = args["text"].as_str().unwrap_or("").chars().take(500).collect();
+    crate::notify::deliver_remote(st, &account, kind, &title, &text, &url, &who);
+    Ok(json!({ "ok": true }))
+}
+
+/// A path for a URL hash: each segment percent-encoded as the app does (`encodeURIComponent`).
+fn enc_path(p: &str) -> String {
+    p.split('/')
+        .map(|s| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The Burrow `peer` freed or revoked link `token`: it leaves the sidebars here.
 pub fn released(st: &AppState, peer: &str, token: &str) {
     if let Err(e) = st.remote.update(|l| l.retain(|r| !(r.peer == peer && r.token == token))) {
@@ -642,6 +676,31 @@ mod tests {
         let (_, _, b) = req(&bo_url, "GET", "/api/remote-pages", &bck, "").await;
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert!(v[0]["tree"].to_string().contains("Rome.md") && !v[0]["tree"].to_string().contains("Diary"), "{v}");
+        // Anna mentions him on the page, then in a comment: it reaches his inbox, opening the page
+        let (_, _, b) = req(&anna_url, "GET", "/api/note?path=Trips/Rome.md", &ack, "").await;
+        let note: Value = serde_json::from_slice(&b).unwrap();
+        let put = json!({ "path": "Trips/Rome.md", "content": "# Rome\n\n@bo which day?", "version": note["version"] }).to_string();
+        let (s, _, b) = req(&anna_url, "PUT", "/api/note", &ack, &put).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        let c = json!({ "path": "Trips/Rome.md", "op": "new", "text": "@bo, the Forum first?", "quote": "Rome", "prefix": "", "suffix": "" }).to_string();
+        let (s, _, b) = req(&anna_url, "POST", "/api/comments", &ack, &c).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        let inbox = || async {
+            let (_, _, b) = req(&bo_url, "GET", "/api/inbox", &bck, "").await;
+            serde_json::from_slice::<Value>(&b).unwrap()["items"].as_array().unwrap().clone()
+        };
+        for _ in 0..100 {
+            if inbox().await.len() >= 3 { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let items = inbox().await;
+        let kinds: Vec<&str> = items.iter().filter_map(|n| n["kind"].as_str()).collect();
+        assert!(kinds.contains(&"mention") && kinds.contains(&"comment"), "{items:?}");
+        let m = items.iter().find(|n| n["kind"] == "mention").unwrap();
+        assert_eq!((m["who"].as_str(), m["title"].as_str(), m["url"].as_str()), (Some("Anna · Anna’s Burrow"), Some("Rome"), Some(format!("/r/{id}#/Trips/Rome.md").as_str())));
+        // the people she can mention there include him
+        let (_, _, b) = req(&anna_url, "GET", "/api/people?path=Trips/Rome.md", &ack, "").await;
+        assert!(String::from_utf8_lossy(&b).contains("Bo’s Burrow"), "{}", String::from_utf8_lossy(&b));
         // there's no link to open in a browser
         let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", token.as_str())], "").await;
         assert_eq!(s, 410);

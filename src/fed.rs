@@ -673,6 +673,7 @@ async fn dispatch(st: &Arc<AppState>, peer: &Peer, op: &str, args: Value) -> Ans
         "drop" => drop_link(st, peer, &token),
         "lookup" => lookup(st, peer, args["username"].as_str().unwrap_or("")),
         "offer" => crate::remote::offered(st, peer, &token, &args),
+        "notify" => crate::remote::notified(st, peer, &token, &args),
         "release" => {
             crate::remote::released(st, &peer.id, &token);
             Ok(Value::Null)
@@ -798,6 +799,7 @@ const API: &[(&str, &str)] = &[
     ("GET", "/api/history"),
     ("GET", "/api/history/version"),
     ("GET", "/api/comments"),
+    ("GET", "/api/people"),
     ("GET", "/api/search"),
     ("GET", "/api/search/facets"),
     ("POST", "/api/comments"),

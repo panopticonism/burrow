@@ -357,6 +357,56 @@ fn url_path(p: &str) -> String {
         .join("/")
 }
 
+// ---------------------------------------------------------------- people on connected Burrows
+
+/// Who `@name` is on a connected Burrow, for page `real`: a share with an account there (by its
+/// username) that covers the page, when no account here has the name (ours come first). Trailing
+/// punctuation is tried without, as in `resolve`.
+fn remote_of(shares: &[crate::shares::Share], users: &crate::users::Users, real: &str, name: &str) -> Option<crate::shares::Share> {
+    let mut n = name;
+    loop {
+        let lower = n.to_ascii_lowercase();
+        if n.len() >= 2 && users.account(&lower).is_none()
+            && let Some(s) = shares.iter().find(|s| s.claimed.is_some() && s.to_remote.as_deref() == Some(lower.as_str()) && s.covers(real))
+        {
+            return Some(s.clone());
+        }
+        let t = n.trim_end_matches(['.', '-', '_']);
+        if t.len() == n.len() || t.is_empty() {
+            return None;
+        }
+        n = t;
+    }
+}
+
+/// The writer's name as someone on another Burrow sees it.
+fn who_out(st: &AppState, w: &Writer) -> String {
+    let nobody = Writer { by: "peer".into(), name: None, person: false, of: None, via: None, remote: None };
+    let shares = st.shares.lock().unwrap().clone();
+    let users = st.users.lock().unwrap().clone();
+    history::label(w, &nobody, &shares, &users).1
+}
+
+/// Mentions in `new` (not in `old`) of people on connected Burrows: their Burrow puts a notice in
+/// their inbox that opens the page there. Not the writer themselves.
+fn notify_remote(st: &AppState, real: &str, old: &str, new: &str, kind: &str, text_of: impl Fn(&str) -> String, w: &Writer) {
+    let shares = st.shares.lock().unwrap().clone();
+    let users = st.users.lock().unwrap().clone();
+    let had: HashSet<String> = mentions(old).into_iter().filter_map(|(n, _)| remote_of(&shares, &users, real, &n)).map(|s| s.token).collect();
+    let mut done = HashSet::new();
+    for (n, line) in mentions(new) {
+        let Some(s) = remote_of(&shares, &users, real, &n) else { continue };
+        let mine = w.by.strip_prefix("share:").is_some_and(|p| s.token.starts_with(p));
+        if mine || had.contains(&s.token) || !done.insert(s.token.clone()) {
+            continue;
+        }
+        let Some(peer) = s.claimed.as_deref().and_then(|p| st.fed.peer(p)) else { continue };
+        let page = crate::shares::Scope::for_share(&s).to_client(real).unwrap_or_default();
+        let args = json!({ "token": s.token, "username": s.to_remote, "kind": kind, "path": page, "title": title_of(real), "text": text_of(&line), "who": who_out(st, w) });
+        crate::fed::tell(st, peer, "notify", args);
+    }
+}
+
 // ---------------------------------------------------------------- saves and comments
 
 /// After a page was saved: notify the people it newly mentions (who can see it), and note who set its new
@@ -382,6 +432,7 @@ pub fn on_write(st: &AppState, real: &str, old: Option<&[u8]>, new: &str, w: &Wr
         }
         deliver(st, &acct, Notice { id: new_id(), kind: "mention".into(), path: real.into(), by: Some(w.clone()), at: now_ms(), text: snippet(&line), when: None, read: false, url: None, title: None, who: None });
     }
+    notify_remote(st, real, &old, new, "mention", snippet, w);
     // who set the new reminders: they're reminded (not the page's owner)
     let old_keys: HashSet<String> = reminders(&old).iter().map(rem_key).collect();
     let fresh: Vec<String> = reminders(new).iter().map(rem_key).filter(|k| !old_keys.contains(k)).collect();
@@ -410,6 +461,7 @@ pub fn on_comment(st: &AppState, real: &str, old: &str, text: &str, w: &Writer) 
         }
         deliver(st, &acct, Notice { id: new_id(), kind: "comment".into(), path: real.into(), by: Some(w.clone()), at: now_ms(), text: snippet(text), when: None, read: false, url: None, title: None, who: None });
     }
+    notify_remote(st, real, old, text, "comment", |_| snippet(text), w);
 }
 
 // ---------------------------------------------------------------- reminders
@@ -719,6 +771,16 @@ pub async fn people(State(st): St, headers: HeaderMap, Q(q): Q<PathQ>) -> ApiRes
                 continue;
             }
             out.push(json!({ "username": username_of(&st, &a), "name": name_of(&st, &a), "access": sees, "owner": a == TO_OWNER }));
+        }
+        // people on connected Burrows the page is shared with (when the name isn't one of ours)
+        let mut seen = HashSet::new();
+        for s in st.shares.lock().unwrap().iter().filter(|s| s.claimed.is_some() && s.covers(&real)) {
+            let (Some(un), Some(p)) = (&s.to_remote, s.claimed.as_deref().and_then(|p| st.fed.peer(p))) else { continue };
+            if users.account(un).is_some() || !seen.insert(un.clone()) {
+                continue;
+            }
+            let name = s.name.clone().unwrap_or_else(|| un.clone());
+            out.push(json!({ "username": un, "name": name, "access": true, "owner": false, "burrow": crate::fed::burrow_label(&p.name) }));
         }
         Ok(json!({ "people": out }))
     })

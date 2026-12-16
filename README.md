@@ -223,6 +223,7 @@ Pages from other Burrows work like your own in most ways:
 - **Search** and the **quick switcher** find them too, under "From Anna's Burrow".
 - You can add them to your **Favorites**.
 - You can **comment** on them. Edits and comments show there as "Bo · Bo's Burrow".
+- **Mentions** reach across: when Anna types `@bo` on a page she shares with Bo's account, or in a comment on it, Bo gets it in his Inbox (and as a push notification), and it opens the page in his Burrow. The `@` picker lists him as "@bo · Bo's Burrow". Accounts on your own Burrow come first if a username is taken in both.
 
 Burrows connect over plain http for now, so connect ones on your home network or tailnet. Offline copies leave pages from other Burrows out for now, and uploads to them are limited to 5 MB.
 

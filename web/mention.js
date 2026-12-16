@@ -120,7 +120,7 @@ export function attachMentions(editor) {
       icon.className = 'slash-icon'; txt.className = 'slash-text'; nm.className = 'slash-name'; hint.className = 'slash-hint'
       if (it.k === 'person') {
         icon.classList.add('mn-av'); icon.textContent = initials(it.p.name)
-        nm.textContent = it.p.name; hint.textContent = '@' + it.p.username + (it.p.access === false ? ' · can’t see this page' : '')
+        nm.textContent = it.p.name; hint.textContent = '@' + it.p.username + (it.p.burrow ? ' · ' + it.p.burrow : '') + (it.p.access === false ? ' · can’t see this page' : '')
         if (it.p.access === false) o.classList.add('mn-noaccess')
       } else if (it.k === 'page') {
         icon.innerHTML = IC.page; nm.textContent = it.page.title; hint.textContent = (it.page.path || '').replace(/\/?[^/]*$/, '') || 'Page'

@@ -87,7 +87,7 @@ function draw(items) {
       ? [el('strong', { text: 'Reminder' }), ' in ', el('strong', { text: n.title })]
       : n.kind === 'share' ? [el('strong', { text: who }), ' shared ', el('strong', { text: n.title }), ' with you']
       : [el('strong', { text: who }), n.kind === 'comment' ? ' mentioned you in a comment on ' : ' mentioned you in ', el('strong', { text: n.title })]
-    const icon = n.kind === 'reminder' ? el('span.ib-ic.ib-alarm', { html: I.alarm }) : el('span.ib-ic.ib-av', { text: initials(who) })
+    const icon = n.kind === 'reminder' ? el('span.ib-ic.ib-alarm', { html: I.alarm }) : el('span.ib-ic.ib-av', { text: initials(who.split(' · ')[0]) })
     // n.url: on a connected Burrow (opens at /r/<id>…)
     const row = el('button.ib-row' + (n.read ? '' : '.ib-unread'), { type: 'button', title: n.page || n.url ? 'Open ' + n.title : 'This page is no longer available' },
       icon,
