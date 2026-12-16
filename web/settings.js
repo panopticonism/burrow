@@ -646,7 +646,7 @@ function burrows(ctx, panel) {
     const name = burrowName(p.name)
     const ok = await ctx.askConfirm({
       title: `Disconnect ${name}?`,
-      body: `The two Burrows stop talking to each other, on both sides. To connect again, one of you makes a new invite.`,
+      body: `The two Burrows stop talking to each other, on both sides. Links added to ${name} stop working for good, even if you connect again later. To connect again, one of you makes a new invite.`,
       ok: 'Disconnect', danger: true,
     })
     if (!ok) return

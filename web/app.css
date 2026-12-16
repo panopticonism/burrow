@@ -204,6 +204,8 @@ input::placeholder { color: var(--faint); }
 }
 .side-btn:hover { background: var(--hover); color: var(--fg); }
 a.side-btn, a.btn { text-decoration: none; }
+/* the chevron is short: centred on its box it sits above the text's middle */
+.side-back { transform: translateY(1px); }
 .side-scroll { flex: 1; overflow: auto; padding: 6px 6px 16px; border-top: 1px solid var(--border); min-height: 0; }
 .side-foot { display: grid; padding: 6px; border-top: 1px solid var(--border); }
 .side-btn.active { background: var(--accent-tint); color: var(--fg); }

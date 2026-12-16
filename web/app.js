@@ -74,7 +74,6 @@ const I = {
   prev: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
   next: svg('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
   back: svg('<path d="M10 4L6 8l4 4"/>'),
-  arrowLeft: svg('<path d="M13 8H3M7.5 3.5L3 8l4.5 4.5"/>'),
   link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
   upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
   inbox: svg('<path d="M2.25 9.25h3.25l1 1.75h3l1-1.75h3.25"/><path d="M2.25 9.25l1.6-5a1 1 0 0 1 .95-.75h6.4a1 1 0 0 1 .95.75l1.6 5v3.5a1 1 0 0 1-1 1H3.25a1 1 0 0 1-1-1z"/>'),
@@ -760,7 +759,7 @@ function buildShell() {
         U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' }))),
       U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
     share && S.person && !S.remote && joinFoot(),
-    S.remote && el('div.side-foot', {}, el('a.side-btn', { href: '/' }, el('span', { html: I.arrowLeft }), 'Back to my notes')));
+    S.remote && el('div.side-foot', {}, el('a.side-btn', { href: '/' }, el('span.side-back', { html: I.back }), 'Back to my notes')));
   if (U.acctBtn) setAcct();
   if (!share) IB.start(IBC);
 

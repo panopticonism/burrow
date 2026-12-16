@@ -62,18 +62,10 @@ function addedText(s) {
   if (!a.connected) return 'Added to a Burrow that’s no longer connected';
   return 'Added to ' + (a.name && a.name !== 'Burrow' ? a.name + '’s Burrow' : 'another Burrow');
 }
-const addedTip = s => (s.added_to ? (s.added_to.connected ? 'It opens only there now, not in a browser or anywhere else.' : 'It was added to a Burrow that’s no longer connected, so it doesn’t open anywhere.') : '');
-// A link added to a Burrow that's since been disconnected opens nowhere: make it work again
-async function freeLink(s, refresh) {
-  if (!await askConfirm({ title: 'Make this link work again?', body: 'It was added to a Burrow that’s no longer connected, so right now it doesn’t open anywhere. After this it opens in a browser again, and whoever has it can add it to their Burrow.', ok: 'Make it work again' })) return;
-  try { await api('POST', '/api/shares/update', { token: s.token, release: true }); } catch (e) { return toastErr(e); }
-  toast('The link works again');
-  refresh && refresh();
-}
-// under a link someone added to their Burrow: where it is. Stuck (that Burrow is gone): a way out
-const addedRow = (s, refresh) => s.added_to && el('div.link-added' + (s.added_to.connected ? '' : '.stuck'), {},
-  el('span.added', { title: addedTip(s) }, s.added_to.connected ? addedText(s) : 'Added to a Burrow that’s no longer connected, so it doesn’t open anywhere'),
-  !s.added_to.connected && el('button.btn.small', { type: 'button', text: 'Make it work again', onclick: () => freeLink(s, refresh) }));
+const addedTip = s => (s.added_to ? (s.added_to.connected ? 'It opens only there now, not in a browser or anywhere else.' : 'Connecting that Burrow again doesn’t bring it back.') : '');
+// under a link someone added to their Burrow: where it works. That Burrow disconnected: it's dead
+const addedRow = s => s.added_to && el('div.link-added' + (s.added_to.connected ? '' : '.stuck'), { title: addedTip(s) },
+  el('span.added', { text: s.added_to.connected ? addedText(s) : 'It was added to a Burrow that’s no longer connected, so it doesn’t open anywhere. Revoke it, and make a new link if you still want to share this.' }));
 
 // An account on a connected Burrow (share.to.peer): "@bo · Bo’s Burrow"; keyed apart from ours.
 const atOf = s => { const t = (s && s.to) || {}; return '@' + (t.username || '') + (t.peer ? ' · ' + (t.burrow || 'a Burrow that’s no longer connected') : ''); };
@@ -93,7 +85,7 @@ function linkRow(s, refresh, withPath) {
       s.has_password && el('span.locked', { title: 'Password protected' }, el('span', { html: I.lock }), 'Password'),
     ),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
-    addedRow(s, refresh));
+    addedRow(s));
 }
 
 async function editItems(s, body) { return api('POST', '/api/shares/items', { token: s.token, ...body }); }
@@ -468,7 +460,7 @@ function personCard(s, refresh, dlg) {
           )),
       menuBtn),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
-    addedRow(s, refresh),
+    addedRow(s),
     shareItems(s, refresh, dlg, s.name));
 }
 function askPassword(s, update) {
