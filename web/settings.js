@@ -652,7 +652,7 @@ function burrows(ctx, panel) {
 
   panel.append(
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Connected Burrows' }),
-      el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other: New page ▾ → Link from another Burrow…. Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
+      el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other (New page ▾ → Link from another Burrow…). Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Burrows' }), joinBtn, inviteBtn), formHost,
       el('div.set-users-wrap', { role: 'list' }, list)))
   refresh()
