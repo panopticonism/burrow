@@ -370,6 +370,9 @@ pub struct UpdateShare {
     /// Absent or null: unchanged; "": remove the password.
     #[serde(default)]
     password: Option<String>,
+    /// A link added to a connected Burrow: let it be added again (it leaves that Burrow).
+    #[serde(default)]
+    release: bool,
 }
 
 fn some<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -415,6 +418,7 @@ pub async fn update_share(State(st): St, headers: HeaderMap, J(b): J<UpdateShare
         }
         let password = b.password.map(|p| (!p.is_empty()).then(|| auth::new_share_password(&p)));
         let mut out = None;
+        let mut freed = None;
         update_shares(&st2, |v| {
             let Some(s) = v.iter_mut().find(|s| s.token == b.token && s.by == by) else { return false };
             if let Some(n) = name {
@@ -430,9 +434,15 @@ pub async fn update_share(State(st): St, headers: HeaderMap, J(b): J<UpdateShare
             if let Some(pw) = password {
                 s.password = pw;
             }
+            if b.release {
+                freed = s.claimed.take();
+            }
             out = Some(s.clone());
             true
         })?;
+        if let Some(p) = freed.and_then(|pid| st2.fed.peer(&pid)) {
+            crate::fed::tell(&st2, p, "release", json!({ "token": b.token }));
+        }
         out.map(|s| link_json(&st2, &scope, &s)).ok_or_else(|| ApiError::not_found("share not found"))
     })
     .await?;
@@ -474,10 +484,17 @@ pub async fn delete_share(State(st): St, headers: HeaderMap, J(b): J<TokenBody>)
                 v.len() != n
             });
         }
+        let claimed = st2.find_share(&b.token).filter(|s| s.by == by).and_then(|s| s.claimed);
         update_shares(&st2, |v| {
             let n = v.len();
             v.retain(|s| !(s.token == b.token && s.by == by));
             v.len() != n
+        })
+        .inspect(|&removed| {
+            // a link added to a connected Burrow leaves it there too
+            if let (true, Some(p)) = (removed, claimed.and_then(|pid| st2.fed.peer(&pid))) {
+                crate::fed::tell(&st2, p, "release", json!({ "token": b.token }));
+            }
         })
         .and_then(|removed| {
             // A revoked link no longer feeds anyone's account.

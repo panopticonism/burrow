@@ -62,8 +62,17 @@ function addedText(s) {
   if (!a.connected) return 'Added to a Burrow that’s no longer connected';
   return 'Added to ' + (a.name && a.name !== 'Burrow' ? a.name + '’s Burrow' : 'another Burrow');
 }
-const addedTip = s => (s.added_to ? (s.added_to.connected ? 'It opens only there now, not in a browser or anywhere else.' : 'It no longer opens anywhere. Revoke it and share a new link.') : '');
-const addedEl = (s, sep) => s.added_to && el('span.added', { title: addedTip(s) }, sep ? ' · ' : '', addedText(s));
+const addedTip = s => (s.added_to ? (s.added_to.connected ? 'It opens only there now, not in a browser or anywhere else.' : 'It doesn’t open anywhere now. Let it be added again, or revoke it.') : '');
+// "Free": the link leaves that Burrow and works as before it was added
+async function freeLink(s, refresh) {
+  const where = s.added_to.connected ? addedText(s).replace(/^Added to /, '') : 'the Burrow it was added to';
+  if (!await askConfirm({ title: 'Let this link be added again?', body: `It leaves ${where}. Then it opens in a browser again, and whoever has it can add it to their Burrow.`, ok: 'Let it be added again' })) return;
+  try { await api('POST', '/api/shares/update', { token: s.token, release: true }); } catch (e) { return toastErr(e); }
+  toast('The link can be added again');
+  refresh && refresh();
+}
+const addedEl = (s, sep, refresh) => s.added_to && el('span.added', { title: addedTip(s) }, sep ? ' · ' : '', addedText(s),
+  refresh && el('button.added-free', { type: 'button', text: 'Let it be added again', onclick: () => freeLink(s, refresh) }));
 
 // An "anyone with the link" link (and today's links, from before people).
 function linkRow(s, refresh, withPath) {
@@ -76,7 +85,7 @@ function linkRow(s, refresh, withPath) {
       el('span.badge' + (s.perm === 'edit' ? '.edit' : ''), { text: permText(s.perm) }),
       el('span', { text: expiryText(s) }),
       s.has_password && el('span.locked', { title: 'Password protected' }, el('span', { html: I.lock }), 'Password'),
-      addedEl(s)),
+      addedEl(s, false, refresh)),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)));
 }
 
@@ -433,7 +442,7 @@ function personCard(s, refresh, dlg) {
       el('div.person-main', {}, nameEl,
         el('span.person-sub', {}, el('span', { text: permText(s.perm) + ' by default' }), el('span', { text: ' · ' + expiryText(s) }),
           s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'),
-          addedEl(s, true))),
+          addedEl(s, true, refresh))),
       menuBtn),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
     shareItems(s, refresh, dlg, s.name));

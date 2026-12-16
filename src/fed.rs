@@ -586,12 +586,26 @@ impl CallErr {
 
 /// One sealed request to a peer, and its answer's data.
 pub fn call(st: &AppState, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
+    call_as(st.fed.loopback, peer, op, args)
+}
+
+/// A sealed request whose answer nobody waits for (telling a peer something), in its own thread.
+pub fn tell(st: &AppState, peer: Peer, op: &'static str, args: Value) {
+    let loopback = st.fed.loopback;
+    std::thread::spawn(move || {
+        if let Err(e) = call_as(loopback, &peer, op, args) {
+            eprintln!("burrow: telling {} ({op}): {}", peer.name, e.message(&peer));
+        }
+    });
+}
+
+fn call_as(loopback: bool, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
     let key = key32(&peer.key).ok_or(CallErr::Refused)?;
     let addr = parse_url(&peer.url).map_err(CallErr::Unreachable)?;
     let n = hex(&random::<16>());
     let plain = serde_json::to_vec(&Call { ts: now(), n: n.clone(), op: op.into(), args }).unwrap_or_default();
     let body = seal(&key, &aad(&[b"req", peer.id.as_bytes()]), &plain);
-    let (status, ans) = post(&addr, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &peer.id)], &body, st.fed.loopback).map_err(CallErr::Unreachable)?;
+    let (status, ans) = post(&addr, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &peer.id)], &body, loopback).map_err(CallErr::Unreachable)?;
     if status == 401 || status == 403 {
         return Err(CallErr::Refused);
     }
@@ -656,6 +670,11 @@ async fn dispatch(st: &Arc<AppState>, peer: &Peer, op: &str, args: Value) -> Ans
         "claim" => claim(st, peer, &token),
         "unlock" => unlock(st, peer, &token, args["password"].as_str().unwrap_or("")).await,
         "api" => api(st, peer, &token, &args).await,
+        "drop" => drop_link(st, peer, &token),
+        "release" => {
+            crate::remote::released(st, &peer.id, &token);
+            Ok(Value::Null)
+        }
         _ => Err(no(404, "This Burrow doesn’t know that request. It may need an update.")),
     }
 }
@@ -717,6 +736,22 @@ fn claim(st: &AppState, peer: &Peer, token: &str) -> Answer {
         "perm": s.perm,
         "locked": s.password.is_some(),
     }))
+}
+
+/// `drop {token}`: the peer's account removed a link it added: it can be added again (by anyone
+/// it was sent to), as before it was added.
+fn drop_link(st: &AppState, peer: &Peer, token: &str) -> Answer {
+    let (t, pid) = (token.to_string(), peer.id.clone());
+    crate::api::update_shares(st, |all| {
+        let mut changed = false;
+        for s in all.iter_mut().filter(|s| s.token == t && s.claimed.as_deref() == Some(pid.as_str())) {
+            s.claimed = None;
+            changed = true;
+        }
+        changed
+    })
+    .map_err(|_| no(500, "Couldn’t save that on the other Burrow."))?;
+    Ok(Value::Null)
 }
 
 /// `unlock {token, password}`: a password link's session, kept by the peer (no cookie).

@@ -178,7 +178,13 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                 Ok(out)
             }
             "remove" => {
-                st.remote.update(|l| l.retain(|r| !(r.id == b.id && r.account == me)))?;
+                let Some(r) = st.remote.mine(&me, &b.id) else { return Ok(json!({ "ok": true })) };
+                st.remote.update(|l| l.retain(|x| x.id != r.id))?;
+                // the other Burrow frees the link (no one else here had it)
+                let others = st.remote.list.lock().unwrap().iter().any(|x| x.peer == r.peer && x.token == r.token);
+                if let (Some(p), false) = (st.fed.peer(&r.peer), others) {
+                    fed::tell(st, p, "drop", json!({ "token": r.token }));
+                }
                 Ok(json!({ "ok": true }))
             }
             _ => Err(ApiError::bad("unknown op")),
@@ -186,6 +192,13 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
     })
     .await
     .map(Json)
+}
+
+/// The Burrow `peer` freed or revoked link `token`: it leaves the sidebars here.
+pub fn released(st: &AppState, peer: &str, token: &str) {
+    if let Err(e) = st.remote.update(|l| l.retain(|r| !(r.peer == peer && r.token == token))) {
+        eprintln!("burrow: forgetting a link: {}", e.msg);
+    }
 }
 
 /// `/api/remote/<id>/<call>`: one of the share's API calls, forwarded to its Burrow. `share-unlock`
@@ -438,11 +451,29 @@ mod tests {
         let other = format!("{}={}", crate::auth::SESSION_COOKIE, bo.new_session(SessionKind::User("u1".into())));
         let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &[("Cookie", other.as_str())], "").await;
         assert_eq!(s, 404);
-        // removed here: the link stays Anna's peer's (it doesn't come back to browsers)
+        // removed here: Anna's Burrow frees the link, so it can be added again
         let (s, _, _) = req(&bo_url, "POST", "/api/remote", &ck, &json!({ "op": "remove", "id": id }).to_string()).await;
         assert_eq!(s, 200);
         let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &ck, "").await;
         assert_eq!(s, 404);
+        let freed = || anna.find_share(&token).unwrap().claimed.is_none();
+        for _ in 0..100 {
+            if freed() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(freed());
+        // added again, then Anna lets it go from her side: it leaves Bo's sidebar
+        let (s, _, b) = req(&bo_url, "POST", "/api/remote", &ck, &json!({ "op": "add", "url": format!("{anna_url}/s/{token}") }).to_string()).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        assert!(!freed());
+        let (s, _, b) = req(&anna_url, "POST", "/api/shares/update", &[("Cookie", anna_owner_l.as_str())], &json!({ "token": token, "release": true }).to_string()).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        assert!(freed());
+        for _ in 0..100 {
+            if bo.remote.list.lock().unwrap().is_empty() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(bo.remote.list.lock().unwrap().is_empty());
     }
 
     #[test]
