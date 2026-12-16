@@ -318,10 +318,10 @@ export function renderBase(host, o) {
       menuKeys(el, P)
       viewItems(v).forEach(([sec, ...items], i, all) => {
         if (i && !(sec === 'props' && all[i - 1][0] === 'filter')) el.append(h('hr'))
-        if (sec === 'props') el.append(mi('Properties…', IC.props, () => { P.close(false); propsPanel(b, v) }))
+        if (sec === 'props') el.append(mi('Properties', IC.props, () => { P.close(false); propsPanel(b, v) }))
         else if (sec === 'filter') {
           const f = st.filter?.view === v.name ? st.filter : null
-          el.append(mi(f ? 'Edit filter…' : 'Filter…', IC.filter, () => { P.close(false); filterMenu(b, v) }))
+          el.append(mi(f ? 'Edit filter' : 'Filter', IC.filter, () => { P.close(false); filterMenu(b, v) }))
         } else if (sec === 'width') {
           el.append(h('div', 'bv-pop-label', 'Width'))
           for (const w of items) el.append(mi(WIDTHS[w][0], w === 'fit' ? IC.wideOff : w === 'extra' ? IC.wideOn : IC.wideFull, () => { P.close(false); setWidth(v, w) }, w === curW, 'menuitemradio'))
@@ -505,7 +505,7 @@ export function renderBase(host, o) {
       if (s) el.append(mi('Clear sort', IC.x, sort(null)))
       if (canSave()) {
         const ids = colIds(v), i = ids.indexOf(c.id)
-        el.append(h('hr'), mi('Rename…', IC.rename, () => renameCol(el, P, v, c)))
+        el.append(h('hr'), mi('Rename', IC.rename, () => renameCol(el, P, v, c)))
         const at = i < 0 ? ids.length : i
         el.append(mi('Insert column left', IC.plus, () => { P.close(false); addColMenu(b, v, at, sel) }))
         el.append(mi('Insert column right', IC.plus, () => { P.close(false); addColMenu(b, v, at + 1, sel) }))
@@ -533,13 +533,13 @@ export function renderBase(host, o) {
         if (c.field.type === 'relation') {
           // which database it points at, and a way to change it
           el.append(h('hr'), h('div', 'bv-pop-label', 'Related database'))
-          const db = c.field.database, it = mi(db ? dbName(db) : 'Choose a database…', IC.base, pickDb)
-          if (db) it.append(h('span', 'bv-mi-note', 'Change…'))
+          const db = c.field.database, it = mi(db ? dbName(db) : 'Choose a database', IC.base, pickDb)
+          if (db) it.append(h('span', 'bv-mi-note', 'Change'))
           el.append(it)
         }
       }
       const ru = /^formula\./.test(c.id) && canSave() ? rollupOf(parsed.config, c.id) : null
-      if (ru) el.append(h('hr'), mi('Edit rollup…', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, id: c.id, ru }) }))
+      if (ru) el.append(h('hr'), mi('Edit rollup', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, id: c.id, ru }) }))
       // Delete: a property column deletes the property, from the base and every row (after asking),
       // as deleting it inside a page does; a file or formula column leaves every view of this table.
       // (Hide is this view only.)

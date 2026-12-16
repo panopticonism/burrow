@@ -62,19 +62,18 @@ function addedText(s) {
   if (!a.connected) return 'Added to a Burrow that’s no longer connected';
   return 'Added to ' + (a.name && a.name !== 'Burrow' ? a.name + '’s Burrow' : 'another Burrow');
 }
-const addedTip = s => (s.added_to ? (s.added_to.connected ? 'It opens only there now, not in a browser or anywhere else.' : 'It doesn’t open anywhere now. Let it be added again, or revoke it.') : '');
-// "Free": the link leaves that Burrow and works as before it was added
+const addedTip = s => (s.added_to ? (s.added_to.connected ? 'It opens only there now, not in a browser or anywhere else.' : 'It was added to a Burrow that’s no longer connected, so it doesn’t open anywhere.') : '');
+// A link added to a Burrow that's since been disconnected opens nowhere: make it work again
 async function freeLink(s, refresh) {
-  const where = s.added_to.connected ? addedText(s).replace(/^Added to /, '') : 'the Burrow it was added to';
-  if (!await askConfirm({ title: 'Let this link be added again?', body: `It leaves ${where}. Then it opens in a browser again, and whoever has it can add it to their Burrow.`, ok: 'Let it be added again' })) return;
+  if (!await askConfirm({ title: 'Make this link work again?', body: 'It was added to a Burrow that’s no longer connected, so right now it doesn’t open anywhere. After this it opens in a browser again, and whoever has it can add it to their Burrow.', ok: 'Make it work again' })) return;
   try { await api('POST', '/api/shares/update', { token: s.token, release: true }); } catch (e) { return toastErr(e); }
-  toast('The link can be added again');
+  toast('The link works again');
   refresh && refresh();
 }
-// under a link someone added to their Burrow: where it is, and taking it back
-const addedRow = (s, refresh) => s.added_to && el('div.link-added', {},
-  el('span.added', { title: addedTip(s) }, addedText(s)),
-  el('button.btn.small', { type: 'button', text: 'Let it be added again', title: 'Take it back from that Burrow, so it works as before it was added', onclick: () => freeLink(s, refresh) }));
+// under a link someone added to their Burrow: where it is. Stuck (that Burrow is gone): a way out
+const addedRow = (s, refresh) => s.added_to && el('div.link-added' + (s.added_to.connected ? '' : '.stuck'), {},
+  el('span.added', { title: addedTip(s) }, s.added_to.connected ? addedText(s) : 'Added to a Burrow that’s no longer connected, so it doesn’t open anywhere'),
+  !s.added_to.connected && el('button.btn.small', { type: 'button', text: 'Make it work again', onclick: () => freeLink(s, refresh) }));
 
 // An account on a connected Burrow (share.to.peer): "@bo · Bo’s Burrow"; keyed apart from ours.
 const atOf = s => { const t = (s && s.to) || {}; return '@' + (t.username || '') + (t.peer ? ' · ' + (t.burrow || 'a Burrow that’s no longer connected') : ''); };
@@ -330,8 +329,8 @@ function shareDialog(path, isDir) {
     const has = new Set(rows.filter(s => isPerson(s) && grantFor(s, path).path === path).map(s => s.token));
     const others = all.filter(s => isPerson(s) && !has.has(s.token)).sort((a, b) => a.name.localeCompare(b.name));
     const n = s => sharesItems(s).length;
-    const add = dropdown([...others.map(s => [s.token, s.name, n(s) ? n(s) + ' item' + (n(s) === 1 ? '' : 's') : 'Nothing yet']), ...(others.length ? [null] : []), ['new', 'New person link…']],
-      { placeholder: others.length ? 'Add to someone’s link…' : 'Share with a personal link…', label: 'Add to a person’s link', cls: 'dd-add' });
+    const add = dropdown([...others.map(s => [s.token, s.name, n(s) ? n(s) + ' item' + (n(s) === 1 ? '' : 's') : 'Nothing yet']), ...(others.length ? [null] : []), ['new', 'New person link']],
+      { placeholder: others.length ? 'Add to someone’s link' : 'Share with a personal link', label: 'Add to a person’s link', cls: 'dd-add' });
     add.addEventListener('change', async () => {
       const v = add.value; add.value = null;
       if (v === 'new') return openNew();
@@ -402,7 +401,7 @@ function sharedLinks() {
     el('h3.first', { text: 'People' }), accts,
     el('h3', {}, el('span', { text: 'Personal links' }), newBtn), newHost, people,
     el('h3', { text: 'Links' }), list,
-    S.canShare && el('div.dlg-foot', {}, el('button.btn.small', { type: 'button', text: 'Share all notes…', onclick: () => { d.close(); shareDialog('', true); } })));
+    S.canShare && el('div.dlg-foot', {}, el('button.btn.small', { type: 'button', text: 'Share all notes', onclick: () => { d.close(); shareDialog('', true); } })));
   d.classList.add('dlg-share', 'dlg-wide');
   refresh();
 }
@@ -455,10 +454,10 @@ function personCard(s, refresh, dlg) {
   };
   const menuBtn = el('button.more.pc-more', { type: 'button', title: 'Settings', 'aria-label': 'Settings for ' + s.name + '’s link', 'aria-haspopup': 'menu', html: I.more });
   menuBtn.onclick = () => openMenu([
-    ['Rename…', rename],
+    ['Rename', rename],
     { label: 'Default access', sub: PERMS.map(([v, t]) => [t, () => v !== s.perm && update({ perm: v })]) },
     { label: 'Expiry', sub: EXPIRY.map(([v, t]) => [t, () => update({ expires_at: expiresIn(v) })]) },
-    [s.has_password ? 'Change password…' : 'Set password…', () => askPassword(s, update)],
+    [s.has_password ? 'Change password' : 'Set password', () => askPassword(s, update)],
     s.has_password && ['Remove password', () => update({ password: '' })],
   ].filter(Boolean), menuBtn);
   return el('section.pcard' + (expired ? '.expired' : ''), { 'aria-label': s.name },

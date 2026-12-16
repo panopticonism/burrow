@@ -272,9 +272,9 @@ function users(ctx, panel) {
     const name = u.name || u.username
     const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + name, 'aria-haspopup': 'menu', html: ctx.I.more })
     more.onclick = () => ctx.menu([
-      ['Reset password…', () => resetPw(u)],
+      ['Reset password', () => resetPw(u)],
       null,
-      ['Delete account…', () => delUser(u), 'danger'],
+      ['Delete account', () => delUser(u), 'danger'],
     ], more)
     const links = (u.shares || []).map(s => el('span.set-chip', { title: 'Linked person link' }, el('span', { html: ctx.I.link }), el('span', { text: (s.name || 'Person') + '’s link' })))
     return el('div.set-user', { role: 'listitem' },
@@ -417,10 +417,10 @@ function claude(ctx, panel) {
   function row(c) {
     const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + c.name, 'aria-haspopup': 'menu', html: ctx.I.more })
     more.onclick = () => ctx.menu([
-      ['Rename…', () => rename(c)],
+      ['Rename', () => rename(c)],
       [c.write ? 'Make read only' : 'Allow editing', () => update(c, c.name, !c.write)],
       null,
-      ['Revoke…', () => revoke(c), 'danger'],
+      ['Revoke', () => revoke(c), 'danger'],
     ], more)
     return el('div.set-user.cl-conn', { role: 'listitem' },
       el('div.set-user-m', {},
@@ -548,7 +548,7 @@ function burrows(ctx, panel) {
   function peerRow(p) {
     const name = burrowName(p.name), state = el('span.set-when', { text: 'Connected ' + ago(p.created) })
     const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + name, 'aria-haspopup': 'menu', html: ctx.I.more })
-    more.onclick = () => ctx.menu([['Check the connection', () => check(p, state)], ['Change its address…', () => openAddress(p)], null, ['Disconnect…', () => disconnect(p), 'danger']], more)
+    more.onclick = () => ctx.menu([['Check the connection', () => check(p, state)], ['Change its address', () => openAddress(p)], null, ['Disconnect', () => disconnect(p), 'danger']], more)
     // it told us it moved: our owner decides
     const moved = p.moved && el('div.fed-moved', {},
       el('span', {}, `${name} says it moved to `, el('code', { text: p.moved }), '.'),
@@ -719,10 +719,10 @@ function burrows(ctx, panel) {
 
   panel.append(
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Connected Burrows' }),
-      el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other (New page ▾ → Link from another Burrow…). Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
+      el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other (New page ▾ → Link from another Burrow). Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Burrows' }), joinBtn, inviteBtn), formHost,
       el('div.set-users-wrap', { role: 'list' }, list),
-      el('div.set-foot-acts', {}, el('button.btn.small', { type: 'button', text: 'This Burrow moved…', title: 'Tell the connected Burrows its new address', onclick: () => openMoved() }))))
+      el('div.set-foot-acts', {}, el('button.btn.small', { type: 'button', text: 'Did this Burrow move to a new address?', title: 'Tell the connected Burrows where it is now', onclick: () => openMoved() }))))
   refresh()
 }
 

@@ -74,6 +74,7 @@ const I = {
   prev: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
   next: svg('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
   back: svg('<path d="M10 4L6 8l4 4"/>'),
+  arrowLeft: svg('<path d="M13 8H3M7.5 3.5L3 8l4.5 4.5"/>'),
   link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
   upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
   inbox: svg('<path d="M2.25 9.25h3.25l1 1.75h3l1-1.75h3.25"/><path d="M2.25 9.25l1.6-5a1 1 0 0 1 .95-.75h6.4a1 1 0 0 1 .95.75l1.6 5v3.5a1 1 0 0 1-1 1H3.25a1 1 0 0 1-1-1z"/>'),
@@ -748,7 +749,7 @@ function buildShell() {
             const b = e.currentTarget;
             if (pop && pop.anchor === b) return closePop();
             openMenu([['Folder', () => createFolder(S.home)], ['Database', () => createDatabase(S.home)], ['Journal', () => createJournal(S.home)],
-              ...(account() ? [null, ['Link from another Burrow…', addRemote]] : [])], b);
+              ...(account() ? [null, ['Link from another Burrow', addRemote]] : [])], b);
           } }))),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
@@ -759,7 +760,7 @@ function buildShell() {
         U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' }))),
       U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
     share && S.person && !S.remote && joinFoot(),
-    S.remote && el('div.side-foot', {}, el('a.side-btn', { href: '/' }, el('span', { html: I.back }), 'Back to my notes')));
+    S.remote && el('div.side-foot', {}, el('a.side-btn', { href: '/' }, el('span', { html: I.arrowLeft }), 'Back to my notes')));
   if (U.acctBtn) setAcct();
   if (!share) IB.start(IBC);
 
@@ -1146,7 +1147,7 @@ function bindTree() {
         S.favsAll = (S.favsAll || []).filter(p => p !== k); S.favs = viewFavs(S.favsAll);
         api('PUT', '/api/favorites', { paths: S.favsAll }).catch(x => toastErr(x)); renderTree();
       }]], more);
-      if (more) return openMenu([['Open', () => { location.href = href; }], null, ['Remove…', () => removeRemote(r), 'danger']], more);
+      if (more) return openMenu([['Open', () => { location.href = href; }], null, ['Remove', () => removeRemote(r), 'danger']], more);
       location.href = href;
       return;
     }
@@ -1614,15 +1615,15 @@ async function askUnlock(path) {
 function lockItems(n) {
   const out = [];
   const own = account() && manageIn(n.path) && (!S.user || inside(n.path, S.home));
-  if (n.lock === 'locked') out.push(['Unlock…', () => askUnlock(n.path)]);
+  if (n.lock === 'locked') out.push(['Unlock', () => askUnlock(n.path)]);
   if (n.lock === 'open') out.push(['Lock now', async () => { await api('POST', '/api/relock', { path: n.path }).catch(toastErr); offDropUnder(n.path); if (cur && inside(cur.path, n.path)) closeNote(); loadTree().catch(() => {}); }]);
   if (!own) return out;
-  if (!n.lock) out.push(['Lock with password…', () => pwDialog(`Lock “${base(n.path)}”`, 'Anyone opening this folder in Burrow, you included, will need this password. The files themselves stay as they are.', ['New password', 'Repeat it'], 'Lock',
+  if (!n.lock) out.push(['Lock with password', () => pwDialog(`Lock “${base(n.path)}”`, 'Anyone opening this folder in Burrow, you included, will need this password. The files themselves stay as they are.', ['New password', 'Repeat it'], 'Lock',
     async (a, b) => { if (a !== b) throw new Error('The two passwords don’t match.'); await api('POST', '/api/lock', { path: n.path, password: a }); }).then(ok => { if (ok) { offDropUnder(n.path); if (cur && inside(cur.path, n.path)) closeNote(); toast(`“${base(n.path)}” is locked`); loadTree().catch(() => {}); } })]);
   if (n.lock === 'open') {
-    out.push(['Change password…', () => pwDialog(`New password for “${base(n.path)}”`, null, ['Current password', 'New password', 'Repeat it'], 'Change',
+    out.push(['Change password', () => pwDialog(`New password for “${base(n.path)}”`, null, ['Current password', 'New password', 'Repeat it'], 'Change',
       async (o, a, b) => { if (a !== b) throw new Error('The two new passwords don’t match.'); await api('POST', '/api/lock', { path: n.path, old: o, password: a }); }).then(ok => { if (ok) { toast('Password changed'); loadTree().catch(() => {}); } })]);
-    out.push(['Remove password…', () => pwDialog(`Remove the password from “${base(n.path)}”`, 'Anyone who can open the folder will see it without one.', ['Current password'], 'Remove',
+    out.push(['Remove password', () => pwDialog(`Remove the password from “${base(n.path)}”`, 'Anyone who can open the folder will see it without one.', ['Current password'], 'Remove',
       o => api('POST', '/api/lock', { path: n.path, old: o })).then(ok => { if (ok) { toast('Password removed'); loadTree().catch(() => {}); } })]);
   }
   return out.length ? [null, ...out] : out;
@@ -1909,7 +1910,7 @@ function pageMenu(anchor) {
     ...(U.baseSrc ? [[U.baseSrc.on ? 'Show the table' : 'Show source (YAML)', () => U.baseSrc.toggle()]] : []),
     ['Download', () => download(cur.path)],
   ] : [
-    ['Print…', () => printPage(false)],
+    ['Print', () => printPage(false)],
     { label: 'Export', sub: [['Markdown (.md)', exportMarkdown], ['HTML (.html)', exportHtml], ['PDF', () => printPage(true)]] },
   ];
   if (!cur.file && alterAt(cur.path) && manageIn(parentOf(cur.path))) {
@@ -1929,15 +1930,15 @@ function pageMenu(anchor) {
 }
 function rootItems() {
   const items = [];
-  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['New journal', () => createJournal(S.home)], ['Upload files…', () => pickUpload(S.home)], null);
+  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['New journal', () => createJournal(S.home)], ['Upload files', () => pickUpload(S.home)], null);
   if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
-  if (S.canShare) items.push(['Share all notes…', () => shareDialog('', true)]);
+  if (S.canShare) items.push(['Share all notes', () => shareDialog('', true)]);
   return tidyItems(items);
 }
 
 function itemMenu(n, anchor, at) {
   const items = [];
-  if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['New database inside', () => createDatabase(n.path)], ['New journal inside', () => createJournal(n.path)], ['Upload files…', () => pickUpload(n.path)], null);
+  if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['New database inside', () => createDatabase(n.path)], ['New journal inside', () => createJournal(n.path)], ['Upload files', () => pickUpload(n.path)], null);
   else if (!n.dir && isNote(n) && alterAt(n.path) && manageIn(parentOf(n.path))) items.push(['New page inside', () => pageInside(n.path)], null);
   if (isFile(n)) items.push(['Download', () => download(n.path)]);
   if (n.dir && canZip()) items.push(['Export folder (.zip)', () => exportZip(n.path)], null);
@@ -1945,7 +1946,7 @@ function itemMenu(n, anchor, at) {
   if (!n.dir && canDup(n.path)) items.push(['Duplicate', () => duplicateNote(n.path)]);
   const fav = favItem(n.path); if (fav) items.push(fav);
   if (n.dir) items.push(...lockItems(n));
-  if (canShareAt(n.path)) items.push(['Share…', () => shareDialog(n.path, n.dir)]);
+  if (canShareAt(n.path)) items.push(['Share', () => shareDialog(n.path, n.dir)]);
   if (alterAt(n.path)) items.push(null, ['Move to trash', () => del(n), 'danger']);
   openMenu(items, anchor, at);
 }

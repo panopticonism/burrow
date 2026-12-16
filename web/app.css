@@ -401,6 +401,7 @@ a.side-btn, a.btn { text-decoration: none; }
 .link-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .link-added { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12.5px; }
 .link-added .added { color: var(--accent); }
+.link-added.stuck .added { color: var(--muted); }
 .badge { padding: 1px 7px; border-radius: 99px; background: var(--hover); color: var(--fg); font-weight: 550; }
 .badge.edit { background: var(--accent-tint); color: var(--accent); }
 .locked { display: inline-flex; align-items: center; gap: 3px; }
