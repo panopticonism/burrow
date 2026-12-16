@@ -671,6 +671,8 @@ async fn dispatch(st: &Arc<AppState>, peer: &Peer, op: &str, args: Value) -> Ans
         "unlock" => unlock(st, peer, &token, args["password"].as_str().unwrap_or("")).await,
         "api" => api(st, peer, &token, &args).await,
         "drop" => drop_link(st, peer, &token),
+        "lookup" => lookup(st, peer, args["username"].as_str().unwrap_or("")),
+        "offer" => crate::remote::offered(st, peer, &token, &args),
         "release" => {
             crate::remote::released(st, &peer.id, &token);
             Ok(Value::Null)
@@ -744,7 +746,8 @@ fn drop_link(st: &AppState, peer: &Peer, token: &str) -> Answer {
     let (t, pid) = (token.to_string(), peer.id.clone());
     crate::api::update_shares(st, |all| {
         let mut changed = false;
-        for s in all.iter_mut().filter(|s| s.token == t && s.claimed.as_deref() == Some(pid.as_str())) {
+        // (shared with one of its accounts: there's no link to free)
+        for s in all.iter_mut().filter(|s| s.token == t && s.claimed.as_deref() == Some(pid.as_str()) && s.to_remote.is_none()) {
             s.claimed = None;
             changed = true;
         }
@@ -752,6 +755,19 @@ fn drop_link(st: &AppState, peer: &Peer, token: &str) -> Answer {
     })
     .map_err(|_| no(500, "Couldn’t save that on the other Burrow."))?;
     Ok(Value::Null)
+}
+
+/// `lookup {username}`: whether an account here has exactly this username, and its name, so the
+/// peer's people can share with it. 20 a minute per peer, as for our own accounts.
+fn lookup(st: &AppState, peer: &Peer, username: &str) -> Answer {
+    if !st.lookup_limiter.allow(&format!("peer|{}", peer.id), now()) {
+        return Err(no(429, "Too many lookups. Wait a minute, then try again."));
+    }
+    let u = st.users.lock().unwrap();
+    Ok(match u.account(username) {
+        Some(a) => json!({ "exists": true, "name": u.display_name((a != crate::shares::TO_OWNER).then_some(a.as_str())) }),
+        None => json!({ "exists": false }),
+    })
 }
 
 /// `unlock {token, password}`: a password link's session, kept by the peer (no cookie).

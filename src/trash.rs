@@ -797,7 +797,7 @@ mod tests {
         let (d, st) = vault("acl");
         let tok = "editdir0000000000";
         *st.shares.lock().unwrap() =
-            vec![Share { token: tok.into(), path: "A".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None }];
+            vec![Share { token: tok.into(), path: "A".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None }];
         assert!(owner(&st, &headers(&st, None)).is_ok());
         assert_eq!(owner(&st, &headers(&st, Some(tok))).unwrap_err().status, 403);
         // Even with the owner's cookie in the same browser, a share request is a share request.

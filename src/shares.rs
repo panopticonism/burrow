@@ -61,6 +61,10 @@ pub struct Share {
     /// works only through that Burrow, not in a browser or anywhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed: Option<String>,
+    /// Shared with an account on the connected Burrow `claimed`: its username there. A person
+    /// share without a link: it shows up in their sidebar by itself (fed.rs `offer`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_remote: Option<String>,
 }
 
 /// Client namespace of the items shared WITH the owner (they live in users'

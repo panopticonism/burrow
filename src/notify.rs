@@ -258,6 +258,23 @@ struct Notice {
     when: Option<String>,
     #[serde(default)]
     read: bool,
+    /// From a connected Burrow (`path` is empty): where it opens here (`/r/<id>#/…`), the page's
+    /// title and who it's from, as that Burrow said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    who: Option<String>,
+}
+
+/// A notice about something on a connected Burrow, for account `to` here: `kind` "share",
+/// "mention" or "comment"; it opens `url` (a share from that Burrow, `/r/<id>#/…`).
+pub fn deliver_remote(st: &AppState, to: &str, kind: &str, title: &str, text: &str, url: &str, who: &str) {
+    deliver(st, to, Notice {
+        id: new_id(), kind: kind.into(), path: String::new(), by: None, at: now_ms(), text: snippet(text), when: None, read: false,
+        url: Some(url.into()), title: Some(title.chars().take(200).collect()), who: Some(who.into()),
+    });
 }
 
 fn lock() -> &'static Mutex<()> {
@@ -301,22 +318,28 @@ fn deliver(st: &AppState, to: &str, n: Notice) {
         let mut ib: Inbox = read_json(&p);
         let a = ib.accounts.entry(to.to_string()).or_default();
         // the same mention again soon (saved twice, shared then mentioned): once is enough
-        if n.kind != "reminder" && a.items.iter().any(|x| x.kind == n.kind && x.path == n.path && x.text == n.text && n.at.saturating_sub(x.at) < 10 * 60_000) {
+        if n.kind != "reminder" && a.items.iter().any(|x| x.kind == n.kind && x.path == n.path && x.url == n.url && x.text == n.text && n.at.saturating_sub(x.at) < 10 * 60_000) {
             return;
         }
         a.items.insert(0, n.clone());
         a.items.truncate(MAX_ITEMS);
         write_json(&p, &ib);
     }
-    let Some(scope) = scope_of(st, to) else { return };
-    let page = scope.to_client(&n.path).unwrap_or_default();
-    let who = n.by.as_ref().map(|w| who_for(st, w, to)).unwrap_or_default();
-    let (title, body) = match n.kind.as_str() {
-        "reminder" => (format!("Reminder · {}", title_of(&n.path)), n.text.clone()),
-        "comment" => (format!("{who} mentioned you in a comment on {}", title_of(&n.path)), n.text.clone()),
-        _ => (format!("{who} mentioned you in {}", title_of(&n.path)), n.text.clone()),
+    let (url, page_title, who) = match &n.url {
+        Some(u) => (u.clone(), n.title.clone().unwrap_or_default(), n.who.clone().unwrap_or_default()),
+        None => {
+            let Some(scope) = scope_of(st, to) else { return };
+            let page = scope.to_client(&n.path).unwrap_or_default();
+            (format!("/#/{}", url_path(&page)), title_of(&n.path), n.by.as_ref().map(|w| who_for(st, w, to)).unwrap_or_default())
+        }
     };
-    crate::push::send(st, to, json!({ "title": title, "body": body, "url": format!("/#/{}", url_path(&page)), "tag": n.id }));
+    let title = match n.kind.as_str() {
+        "reminder" => format!("Reminder · {page_title}"),
+        "comment" => format!("{who} mentioned you in a comment on {page_title}"),
+        "share" => format!("{who} shared {page_title} with you"),
+        _ => format!("{who} mentioned you in {page_title}"),
+    };
+    crate::push::send(st, to, json!({ "title": title, "body": n.text, "url": url, "tag": n.id }));
 }
 
 /// How `to` sees the writer's name (their own: "You").
@@ -357,7 +380,7 @@ pub fn on_write(st: &AppState, real: &str, old: Option<&[u8]>, new: &str, w: &Wr
         if had.contains(&acct) || me.as_deref() == Some(acct.as_str()) || !done.insert(acct.clone()) || !can_see(st, &acct, real) {
             continue;
         }
-        deliver(st, &acct, Notice { id: new_id(), kind: "mention".into(), path: real.into(), by: Some(w.clone()), at: now_ms(), text: snippet(&line), when: None, read: false });
+        deliver(st, &acct, Notice { id: new_id(), kind: "mention".into(), path: real.into(), by: Some(w.clone()), at: now_ms(), text: snippet(&line), when: None, read: false, url: None, title: None, who: None });
     }
     // who set the new reminders: they're reminded (not the page's owner)
     let old_keys: HashSet<String> = reminders(&old).iter().map(rem_key).collect();
@@ -385,7 +408,7 @@ pub fn on_comment(st: &AppState, real: &str, old: &str, text: &str, w: &Writer) 
         if had.contains(&acct) || me.as_deref() == Some(acct.as_str()) || !done.insert(acct.clone()) || !can_see(st, &acct, real) {
             continue;
         }
-        deliver(st, &acct, Notice { id: new_id(), kind: "comment".into(), path: real.into(), by: Some(w.clone()), at: now_ms(), text: snippet(text), when: None, read: false });
+        deliver(st, &acct, Notice { id: new_id(), kind: "comment".into(), path: real.into(), by: Some(w.clone()), at: now_ms(), text: snippet(text), when: None, read: false, url: None, title: None, who: None });
     }
 }
 
@@ -534,7 +557,7 @@ pub fn tick(st: &AppState) -> usize {
             if !can_see(st, &acct, &real) {
                 continue;
             }
-            deliver(st, &acct, Notice { id: new_id(), kind: "reminder".into(), path: real.clone(), by: None, at: now, text: snippet(&r.line), when: Some(format!("{} {}", r.date, r.time)), read: false });
+            deliver(st, &acct, Notice { id: new_id(), kind: "reminder".into(), path: real.clone(), by: None, at: now, text: snippet(&r.line), when: Some(format!("{} {}", r.date, r.time)), read: false, url: None, title: None, who: None });
         }
     }
     n
@@ -571,6 +594,9 @@ pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
             .items
             .iter()
             .map(|n| {
+                if let Some(u) = &n.url {
+                    return json!({ "id": n.id, "kind": n.kind, "page": null, "url": u, "title": n.title, "at": n.at, "text": n.text, "read": n.read, "who": n.who });
+                }
                 let page = scope.to_client(&n.path);
                 json!({
                     "id": n.id, "kind": n.kind, "page": page, "title": title_of(&n.path), "at": n.at, "text": n.text, "when": n.when, "read": n.read,
@@ -726,7 +752,7 @@ pub async fn mention(State(st): St, headers: HeaderMap, J(b): J<MentionBody>) ->
         if !can_see(&st, &acct, &real) || account_of(&st, &w).as_deref() == Some(acct.as_str()) {
             return Ok(json!({ "sent": false }));
         }
-        deliver(&st, &acct, Notice { id: new_id(), kind: "mention".into(), path: real, by: Some(w), at: now_ms(), text: snippet(&line), when: None, read: false });
+        deliver(&st, &acct, Notice { id: new_id(), kind: "mention".into(), path: real, by: Some(w), at: now_ms(), text: snippet(&line), when: None, read: false, url: None, title: None, who: None });
         Ok(json!({ "sent": true }))
     })
     .await?;

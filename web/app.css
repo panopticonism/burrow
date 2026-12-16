@@ -818,3 +818,9 @@ input::placeholder { color: var(--faint); }
 .ib-switch[aria-checked="true"] { background: var(--accent); }
 .ib-switch[aria-checked="true"]::after { transform: translateX(15px); }
 .ib.as-sheet { width: auto; max-width: none; max-height: 80vh; }
+
+/* Share: the same username here and on a connected Burrow */
+.ap-choose { display: grid; gap: 4px; margin-top: 6px; }
+.ap-choose-q { display: flex; align-items: center; justify-content: space-between; margin: 0 0 2px; font-size: 13px; color: var(--muted); }
+.ap-pick { width: 100%; border: 1px solid var(--border); border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ap-pick:hover, .ap-pick:focus-visible { background: var(--hover); }

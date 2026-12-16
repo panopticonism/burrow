@@ -18,7 +18,7 @@ fn vault(tag: &str, files: &[(&str, &str)]) -> (PathBuf, AppState) {
 }
 
 fn page(path: &str, perm: Perm) -> Scope {
-    Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir: false, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None })
+    Scope::for_share(&Share { token: "tok".into(), path: path.into(), is_dir: false, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None })
 }
 
 fn rows_of(st: &AppState, sc: &Scope, raw: &str, view: Option<&str>) -> Result<Value, (u16, String)> {
@@ -318,9 +318,9 @@ fn access_rules() {
     let (d, st) = proj_vault("acc");
     // Owner and folder shares: 400.
     assert_eq!(rows_of(&st, &Scope::owner(), "Proj.base", None).unwrap_err().0, 400);
-    let folder = Scope::for_share(&Share { token: "t".into(), path: "A".into(), is_dir: true, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None });
+    let folder = Scope::for_share(&Share { token: "t".into(), path: "A".into(), is_dir: true, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None });
     assert_eq!(rows_of(&st, &folder, "Proj.base", None).unwrap_err().0, 400);
-    let file = Scope::for_share(&Share { token: "t".into(), path: "A/Proj.base".into(), is_dir: false, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None });
+    let file = Scope::for_share(&Share { token: "t".into(), path: "A/Proj.base".into(), is_dir: false, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None });
     assert_eq!(rows_of(&st, &file, "Proj.base", None).unwrap_err().0, 400);
     // Page shares: only bases the note embeds (not links, not code, not by path).
     assert_eq!(rows_of(&st, &page("A/linked.md", Perm::Read), "Proj.base", None).unwrap_err().0, 404);

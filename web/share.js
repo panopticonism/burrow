@@ -74,6 +74,11 @@ async function freeLink(s, refresh) {
 const addedEl = (s, sep, refresh) => s.added_to && el('span.added', { title: addedTip(s) }, sep ? ' · ' : '', addedText(s),
   refresh && el('button.added-free', { type: 'button', text: 'Let it be added again', onclick: () => freeLink(s, refresh) }));
 
+// An account on a connected Burrow (share.to.peer): "@bo · Bo’s Burrow"; keyed apart from ours.
+const atOf = s => { const t = (s && s.to) || {}; return '@' + (t.username || '') + (t.peer ? ' · ' + (t.burrow || 'a Burrow that’s no longer connected') : ''); };
+const keyOf = p => (p.remote ? p.username + '@' + p.remote.peer : p.username);
+const pAt = p => '@' + p.username + (p.remote ? ' · ' + p.remote.burrow : '');
+
 // An "anyone with the link" link (and today's links, from before people).
 function linkRow(s, refresh, withPath) {
   const { inp, copy } = linkField(s);
@@ -208,22 +213,36 @@ function addPeople({ path, isDir, has, onDone }) {
     hideSug();
     if (!u) { err.textContent = 'Type their username.'; return inp.focus(); }
     if (u === self) { err.textContent = 'That’s you. Type someone else’s username.'; return inp.focus(); }
-    const known = (recent || []).find(p => p.username === u);
-    if (known) return confirm(known);
     busy = true; addBtn.disabled = true; err.textContent = '';
     try {
+      // here, and on the connected Burrows
       const r = await api('POST', '/api/users/lookup', { username: u });
-      if (!r || !r.exists) { err.textContent = 'No account with that username. Check the spelling with them.'; inp.focus(); inp.select(); return; }
-      if (r.username && r.username === self) { err.textContent = 'That’s you. Type someone else’s username.'; return inp.focus(); }
-      confirm({ username: r.username || u, name: r.name || r.username || u });
+      const found = [];
+      if (r && r.exists && (r.username || u) !== self) found.push({ username: r.username || u, name: r.name || r.username || u });
+      for (const x of (r && r.remote) || []) found.push({ username: x.username, name: x.name || x.username, remote: { peer: x.peer, burrow: x.burrow } });
+      if (!found.length) {
+        err.textContent = r && r.exists ? 'That’s you. Type someone else’s username.' : 'No account with that username. Check the spelling with them.';
+        inp.focus(); inp.select(); return;
+      }
+      if (found.length === 1) return confirm(found[0]);
+      choose(found);
     } catch (x) {
       err.textContent = x.status === 429 ? 'Too many lookups. Wait a minute, then try again.' : x.message;
     } finally { busy = false; addBtn.disabled = false; }
   }
+  // The same username here and on a connected Burrow: which one
+  function choose(found) {
+    fill(confirmHost, el('div.ap-choose', { role: 'group', 'aria-label': 'Which ' + found[0].username + '?' },
+      el('p.ap-choose-q', {}, el('span', { text: `More than one @${found[0].username}. Who do you mean?` }), iconBtn('close', 'Cancel', () => reset(true), '.person-x')),
+      ...found.map(p => el('button.person.ap-pick', { type: 'button', onclick: () => confirm(p) },
+        avatar(p.name), el('div.person-main', {}, el('span.person-name', { text: p.name }), el('span.person-sub', { text: p.remote ? pAt(p) : pAt(p) + ' · on this Burrow' }))))));
+    form.hidden = true;
+    setTimeout(() => confirmHost.querySelector('.ap-pick')?.focus());
+  }
   // Who it is, the access to give, Share.
   function confirm(p) {
     err.textContent = '';
-    if (has().includes(p.username)) { err.textContent = `${p.name || '@' + p.username} can already open this. Change their access above.`; return inp.focus(); }
+    if (has().includes(keyOf(p))) { err.textContent = `${p.name || '@' + p.username} can already open this. Change their access above.`; form.hidden = false; fill(confirmHost); return inp.focus(); }
     const perm = dropdown(file ? [['read', 'Can view']] : PERMS, { label: 'Access for ' + (p.name || p.username), disabled: file, cls: 'dd-sm' });
     if (file) perm.title = 'Files are view-only';
     const ok = el('button.btn.primary.small', { type: 'button', text: 'Share' });
@@ -231,10 +250,12 @@ function addPeople({ path, isDir, has, onDone }) {
     ok.addEventListener('click', async () => {
       ok.disabled = true;
       try {
-        const s = await api('POST', '/api/shares', { to_username: p.username, perm: perm.value, items: [{ path, perm: perm.value }] });
+        const s = await api('POST', '/api/shares', p.remote
+          ? { to_remote: { peer: p.remote.peer, username: p.username }, name: p.name, perm: perm.value, items: [{ path, perm: perm.value }] }
+          : { to_username: p.username, perm: perm.value, items: [{ path, perm: perm.value }] });
         recentP = null;
         reset(false);
-        toast(`Shared with ${p.name || '@' + p.username}`);
+        toast(`Shared with ${p.name || '@' + p.username}` + (p.remote ? ' on ' + p.remote.burrow : ''));
         onDone && onDone(s);
       } catch (x) {
         ok.disabled = false;
@@ -243,7 +264,7 @@ function addPeople({ path, isDir, has, onDone }) {
     });
     fill(confirmHost, el('div.person.ap-confirm', { role: 'group', 'aria-label': 'Share with ' + (p.name || p.username) },
       avatar(p.name || p.username),
-      el('div.person-main', {}, el('span.person-name', { text: p.name || p.username }), el('span.person-sub', { text: '@' + p.username })),
+      el('div.person-main', {}, el('span.person-name', { text: p.name || p.username }), el('span.person-sub', { text: pAt(p) })),
       perm, ok, cancel));
     form.hidden = true;
     setTimeout(() => ok.focus());
@@ -289,7 +310,7 @@ function shareDialog(path, isDir) {
       : iconBtn('link', 'Copy ' + s.name + '’s link', async () => { toast(await copyText(shareUrl(s)) ? `Copied ${s.name}’s link` : 'Couldn’t copy the link', null); });
     const n = sharesItems(s).length;
     const sub = !direct ? 'Through “' + itemName(it.path, true) + '”'
-      : acct ? '@' + acctOf(s).username
+      : acct ? atOf(s)
       : [n + ' item' + (n === 1 ? '' : 's') + ' on their link', s.has_password && 'Password', s.expires_at && expiryText(s), addedText(s)].filter(Boolean).join(' · ');
     return el('div.person' + (s.expires_at && s.expires_at * 1000 < Date.now() ? '.expired' : ''), {},
       avatar(name),
@@ -299,7 +320,7 @@ function shareDialog(path, isDir) {
       direct ? iconBtn('close', 'Stop sharing with ' + name, () => removeItem(s, it, refresh), '.person-x') : el('span.person-x'));
   }
   // usernames with access to this item itself (a folder above can still be shared on top)
-  const direct = () => rows.filter(s => isAccount(s) && grantFor(s, path).path === path).map(s => acctOf(s).username);
+  const direct = () => rows.filter(s => isAccount(s) && grantFor(s, path).path === path).map(s => (s.to && s.to.peer ? acctOf(s).username + '@' + s.to.peer : acctOf(s).username));
   const ap = addPeople({ path, isDir, has: direct, onDone: () => refresh() });
   function renderAdd() {
     if (addHost.querySelector('.np')) return; // the new-person form is open
@@ -403,14 +424,14 @@ function accountCard(s, refresh, dlg) {
   const n = sharesItems(s).length;
   const remove = el('button.btn.small.ghost.danger', {
     type: 'button', text: 'Remove', onclick: async () => {
-      if (!await askConfirm({ title: `Stop sharing with ${name}?`, body: `${name} loses access to all ${n === 1 ? 'of it' : n + ' items'} straight away. To share with them again, use Share and type @${username}.`, ok: 'Stop sharing', danger: true })) return;
+      if (!await askConfirm({ title: `Stop sharing with ${name}?`, body: `${name} loses access to all ${n === 1 ? 'of it' : n + ' items'} straight away${s.to && s.to.peer ? ', and it leaves their Burrow’s sidebar' : ''}. To share with them again, use Share and type @${username}.`, ok: 'Stop sharing', danger: true })) return;
       try { await api('POST', '/api/shares/delete', { token: s.token }); toast(`Stopped sharing with ${name}`); refresh(); } catch (e) { toastErr(e); }
     },
   });
   return el('section.pcard', { 'aria-label': name },
     el('div.pc-head', {}, avatar(name),
       el('div.person-main', {}, el('span.person-name', { text: name }),
-        el('span.person-sub', { text: '@' + username + ' · ' + n + ' item' + (n === 1 ? '' : 's') })),
+        el('span.person-sub', { text: atOf(s) + ' · ' + n + ' item' + (n === 1 ? '' : 's') })),
       remove),
     shareItems(s, refresh, dlg, name));
 }

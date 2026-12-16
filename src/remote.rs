@@ -194,6 +194,40 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
     .map(Json)
 }
 
+/// `offer {token, username, from, items, perm}` from Burrow `peer`: `from` there shared `items`
+/// with our account `username`. It goes in their sidebar (once), and their inbox.
+pub fn offered(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<Value, (u16, String)> {
+    let username = args["username"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let account = st.users.lock().unwrap().account(&username).ok_or((404, "No account with that username".to_string()))?;
+    if token.len() < 16 || token.len() > 128 || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err((400, "bad token".into()));
+    }
+    let from = fed::person_name(args["from"].as_str().unwrap_or(""));
+    let from = if from.is_empty() { peer.name.clone() } else { from };
+    let existing = st.remote.list.lock().unwrap().iter().find(|r| r.peer == peer.id && r.token == token && r.account == account).map(|r| r.id.clone());
+    let id = match existing {
+        Some(id) => id,
+        None => {
+            let r = RemoteShare {
+                id: random_hex(8), account: account.clone(), peer: peer.id.clone(), token: token.into(), session: None,
+                kind: "person".into(), name: Some(from.clone()), perm: args["perm"].clone(), password: false, added: now(),
+            };
+            let id = r.id.clone();
+            st.remote.update(|l| l.push(r)).map_err(|e| (500, e.msg))?;
+            id
+        }
+    };
+    let items: Vec<String> = args["items"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(|s| fed::person_name(s.strip_suffix(".md").unwrap_or(s))).filter(|s| !s.is_empty()).take(20).collect()).unwrap_or_default();
+    let title = match items.as_slice() {
+        [] => "something".to_string(),
+        [one] => one.clone(),
+        [one, rest @ ..] => format!("{one} and {} more", rest.len()),
+    };
+    let who = format!("{from} · {}", fed::burrow_label(&peer.name));
+    crate::notify::deliver_remote(st, &account, "share", &title, "", &format!("/r/{id}"), &who);
+    Ok(json!({ "ok": true }))
+}
+
 /// The Burrow `peer` freed or revoked link `token`: it leaves the sidebars here.
 pub fn released(st: &AppState, peer: &str, token: &str) {
     if let Err(e) = st.remote.update(|l| l.retain(|r| !(r.peer == peer && r.token == token))) {
@@ -361,7 +395,7 @@ mod tests {
         let (anna, anna_url) = server("Anna", &[("Trips/Rome.md", "# Rome\n\nPasta."), ("Trips/map.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>"), ("Private.md", "secret")]).await;
         let (bo, bo_url) = server("Bo", &[("Mine.md", "mine")]).await;
         let token = crate::auth::new_token();
-        let share = Share { token: token.clone(), path: "Trips".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: Some(crate::auth::new_share_password("hunter22")), created_at: now(), name: None, items: Vec::new(), by: None, claimed: None };
+        let share = Share { token: token.clone(), path: "Trips".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: Some(crate::auth::new_share_password("hunter22")), created_at: now(), name: None, items: Vec::new(), by: None, claimed: None, to_remote: None };
         crate::api::update_shares(&anna, |v| { v.push(share); true }).unwrap();
         // pair the two Burrows
         let (a2, au) = (anna.clone(), anna_url.clone());
@@ -469,6 +503,70 @@ mod tests {
         let (s, _, b) = req(&anna_url, "POST", "/api/shares/update", &[("Cookie", anna_owner_l.as_str())], &json!({ "token": token, "release": true }).to_string()).await;
         assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
         assert!(freed());
+        for _ in 0..100 {
+            if bo.remote.list.lock().unwrap().is_empty() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(bo.remote.list.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sharing_with_someone_on_a_connected_burrow() {
+        let (anna, anna_url) = server("Anna", &[("Trips/Rome.md", "# Rome"), ("Diary.md", "private")]).await;
+        let (bo, bo_url) = server("Bo", &[]).await;
+        bo.users.lock().unwrap().owner.username = Some("bo".into());
+        let (a2, au) = (anna.clone(), anna_url.clone());
+        let invite = tokio::task::spawn_blocking(move || crate::fed::test_invite(&a2, &au)).await.unwrap();
+        let (b2, bu) = (bo.clone(), bo_url.clone());
+        let peer = tokio::task::spawn_blocking(move || crate::fed::test_join(&b2, &invite, &bu)).await.unwrap();
+        let anna_ck = format!("{}={}", crate::auth::SESSION_COOKIE, anna.new_session(SessionKind::Owner));
+        let ack = [("Cookie", anna_ck.as_str())];
+        let bo_ck = format!("{}={}", crate::auth::SESSION_COOKIE, bo.new_session(SessionKind::Owner));
+        let bck = [("Cookie", bo_ck.as_str())];
+        // Anna looks Bo up: found on his Burrow
+        let (s, _, b) = req(&anna_url, "POST", "/api/users/lookup", &ack, &json!({ "username": "bo" }).to_string()).await;
+        assert_eq!(s, 200);
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["exists"], json!(false));
+        assert_eq!((v["remote"][0]["peer"].as_str(), v["remote"][0]["name"].as_str(), v["remote"][0]["burrow"].as_str()), (Some(peer.id.as_str()), Some("Bo"), Some("Bo’s Burrow")));
+        // someone who isn't there
+        let share = |un: &str, path: &str| json!({ "to_remote": { "peer": peer.id, "username": un }, "name": "Bo", "perm": "edit", "items": [{ "path": path, "perm": "edit" }] }).to_string();
+        let (s, _, _) = req(&anna_url, "POST", "/api/shares", &ack, &share("nobody", "Trips")).await;
+        assert_eq!(s, 404);
+        assert!(anna.shares.lock().unwrap().is_empty(), "nothing left behind");
+        // shared: in Anna's list as Bo on his Burrow, in Bo's sidebar, and in his inbox
+        let (s, _, b) = req(&anna_url, "POST", "/api/shares", &ack, &share("bo", "Trips")).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!((v["kind"].as_str(), v["to"]["username"].as_str(), v["to"]["burrow"].as_str()), (Some("account"), Some("bo"), Some("Bo’s Burrow")));
+        let token = v["token"].as_str().unwrap().to_string();
+        let (_, _, b) = req(&bo_url, "GET", "/api/remote", &bck, "").await;
+        let l: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!((l[0]["kind"].as_str(), l[0]["name"].as_str(), l[0]["from"]["name"].as_str()), (Some("person"), Some("Anna"), Some("Anna")));
+        let id = l[0]["id"].as_str().unwrap().to_string();
+        let (_, _, b) = req(&bo_url, "GET", "/api/inbox", &bck, "").await;
+        let ib: Value = serde_json::from_slice(&b).unwrap();
+        let n = &ib["items"][0];
+        assert_eq!((n["kind"].as_str(), n["title"].as_str(), n["who"].as_str(), n["url"].as_str()), (Some("share"), Some("Trips"), Some("Anna · Anna’s Burrow"), Some(format!("/r/{id}").as_str())));
+        // he opens it: only what she shared
+        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &bck, "").await;
+        assert_eq!(s, 200);
+        let t = String::from_utf8_lossy(&b);
+        assert!(t.contains("Trips") && !t.contains("Diary"), "{t}");
+        // there's no link to open in a browser
+        let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", token.as_str())], "").await;
+        assert_eq!(s, 410);
+        // he removes it: it stays shared on Anna's side, and sharing more puts it back
+        req(&bo_url, "POST", "/api/remote", &bck, &json!({ "op": "remove", "id": id }).to_string()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(anna.find_share(&token).unwrap().claimed.is_some());
+        let (s, _, b) = req(&anna_url, "POST", "/api/shares", &ack, &share("bo", "Diary.md")).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        assert_eq!(anna.shares.lock().unwrap().len(), 1, "one share for Bo");
+        assert_eq!(bo.remote.list.lock().unwrap().len(), 1);
+        // Anna stops sharing: it leaves his sidebar
+        let (s, _, _) = req(&anna_url, "POST", "/api/shares/delete", &ack, &json!({ "token": token }).to_string()).await;
+        assert_eq!(s, 200);
         for _ in 0..100 {
             if bo.remote.list.lock().unwrap().is_empty() { break }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

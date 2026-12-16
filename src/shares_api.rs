@@ -73,6 +73,17 @@ fn own_real(scope: &Scope, client: &str) -> ApiResult<String> {
 
 fn link_json(st: &AppState, scope: &Scope, s: &Share) -> Value {
     let mut v = json!(s.out_with(|p| scope.own_client(p).unwrap_or_default()));
+    // shared with an account on a connected Burrow: shown like an account share, with its Burrow
+    if let (Some(un), Some(pid)) = (&s.to_remote, &s.claimed) {
+        let peer = st.fed.peer(pid);
+        v["kind"] = json!("account");
+        v["to"] = json!({
+            "username": un, "name": s.name, "peer": pid,
+            "burrow": peer.as_ref().map(|p| crate::fed::burrow_label(&p.name)),
+            "connected": peer.is_some(),
+        });
+        return v;
+    }
     // added to a connected Burrow (fed.rs): it works only there now. A Burrow since disconnected
     // has no name, and the link stays unusable.
     if let Some(pid) = &s.claimed {
@@ -142,6 +153,12 @@ pub async fn list_shares(State(st): St, headers: HeaderMap) -> ApiResult<Json<Va
 }
 
 #[derive(Deserialize)]
+pub struct RemoteTo {
+    peer: String,
+    username: String,
+}
+
+#[derive(Deserialize)]
 pub struct ItemIn {
     path: String,
     #[serde(default)]
@@ -159,6 +176,10 @@ pub struct NewShare {
     /// Account share: the recipient's exact username.
     #[serde(default)]
     to_username: Option<String>,
+    /// Share with an account on a connected Burrow: `{peer, username}` (and `name`, the name
+    /// its lookup gave).
+    #[serde(default)]
+    to_remote: Option<RemoteTo>,
     perm: Perm,
     #[serde(default)]
     expires_at: Option<u64>,
@@ -200,6 +221,9 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
     if let Some(un) = b.to_username.clone() {
         return create_grant(st, c, scope, &un, b).await;
     }
+    if b.to_remote.is_some() {
+        return create_remote(st, c, scope, b).await;
+    }
     let name = b.name.as_deref().map(shares::clean_name).transpose()?;
     let path = match (&name, &b.path) {
         (None, Some(p)) => Some(own_real(&scope, p)?),
@@ -218,7 +242,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         let share = match path {
             Some(path) => {
                 let it = new_item(&st2, path, b.perm)?;
-                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new(), by, claimed: None }
+                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new(), by, claimed: None, to_remote: None }
             }
             None => {
                 let mut list = Vec::new();
@@ -226,7 +250,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
                     add_item(&mut list, new_item(&st2, p, perm)?);
                 }
                 // The top-level fields point at nothing for older binaries (see `Share`).
-                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by, claimed: None }
+                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by, claimed: None, to_remote: None }
             }
         };
         let s = share.clone();
@@ -288,6 +312,70 @@ async fn create_grant(st: Arc<AppState>, c: Caller, scope: Scope, username: &str
     Ok(Json(grant_json(&users, &scope, &g)))
 }
 
+/// Share items with an account on a connected Burrow: one person share (no link anyone can open)
+/// claimed for that Burrow, which puts it in their sidebar (`offer`). Sharing more with them adds
+/// to it.
+async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) -> ApiResult<Json<Value>> {
+    throttle_lookup(&st, &c)?;
+    let to = b.to_remote.as_ref().ok_or_else(|| ApiError::bad("to_remote"))?;
+    let username = to.username.trim().to_ascii_lowercase();
+    let peer = st.fed.peer(&to.peer).ok_or_else(|| ApiError::bad("That Burrow isn’t connected anymore."))?;
+    if b.expires_at.is_some() || b.password.as_deref().is_some_and(|p| !p.is_empty()) {
+        return Err(ApiError::bad("sharing with an account has no expiry or password"));
+    }
+    let name = b.name.as_deref().map(crate::fed::person_name).filter(|n| !n.is_empty()).unwrap_or_else(|| username.clone());
+    let items = b.items.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
+    let by = c.by().map(str::to_string);
+    let from = st.users.lock().unwrap().display_name(by.as_deref());
+    let st2 = st.clone();
+    let scope2 = scope.clone();
+    let out = blocking(move || {
+        let mut new_items = Vec::new();
+        for (p, perm) in items {
+            new_items.push(new_item(&st2, p, perm)?);
+        }
+        let labels: Vec<String> = new_items.iter().map(|i| shares::path_label(&i.path).to_string()).collect();
+        let (pid, un) = (peer.id.clone(), username.clone());
+        let mut made = false;
+        let mut out = None;
+        update_shares(&st2, |v| {
+            let s = match v.iter().position(|s| s.by == by && s.to_remote.as_deref() == Some(un.as_str()) && s.claimed.as_deref() == Some(pid.as_str())) {
+                Some(i) => &mut v[i],
+                None => {
+                    made = true;
+                    let created_at = auth::now();
+                    v.push(Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: None, password: None, created_at, name: Some(name.clone()), items: Vec::new(), by: by.clone(), claimed: Some(pid.clone()), to_remote: Some(un.clone()) });
+                    v.last_mut().unwrap()
+                }
+            };
+            for it in new_items {
+                add_item(&mut s.items, it);
+            }
+            out = Some(s.clone());
+            true
+        })?;
+        let s = out.ok_or_else(ApiError::internal)?;
+        // their Burrow puts it in their sidebar, and tells them
+        let offer = json!({ "token": s.token, "username": username, "from": from, "items": labels, "perm": s.perm });
+        if let Err(e) = crate::fed::call(&st2, &peer, "offer", offer) {
+            if made {
+                let t = s.token.clone();
+                update_shares(&st2, |v| {
+                    v.retain(|x| x.token != t);
+                    true
+                })?;
+            }
+            return Err(match e {
+                crate::fed::CallErr::Remote(404, _) => ApiError::not_found(format!("No account with that username on {}.", crate::fed::burrow_label(&peer.name))),
+                e => ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e.message(&peer)),
+            });
+        }
+        Ok(link_json(&st2, &scope2, &s))
+    })
+    .await?;
+    Ok(Json(out))
+}
+
 #[derive(Deserialize)]
 pub struct ItemsBody {
     token: String,
@@ -345,12 +433,20 @@ pub async fn share_items(State(st): St, headers: HeaderMap, J(b): J<ItemsBody>) 
             new_items.push(new_item(&st2, p, perm.unwrap_or(cur.perm))?);
         }
         let mut out = None;
+        let added: Vec<String> = new_items.iter().map(|i| shares::path_label(&i.path).to_string()).collect();
         update_shares(&st2, |v| {
             let Some(s) = v.iter_mut().find(|s| s.token == b.token && s.is_person() && s.by == by) else { return false };
             apply(&mut s.items, new_items);
             out = Some(s.clone());
             true
         })?;
+        // more for someone on a connected Burrow: they hear about it there
+        if let Some(s) = out.as_ref().filter(|s| s.to_remote.is_some() && !added.is_empty())
+            && let Some(p) = s.claimed.as_deref().and_then(|pid| st2.fed.peer(pid))
+        {
+            let from = st2.users.lock().unwrap().display_name(by.as_deref());
+            crate::fed::tell(&st2, p, "offer", json!({ "token": s.token, "username": s.to_remote, "from": from, "items": added, "perm": s.perm }));
+        }
         out.map(|s| link_json(&st2, &sc, &s)).ok_or_else(|| ApiError::not_found("share not found"))
     })
     .await?;
@@ -519,12 +615,36 @@ pub struct LookupBody {
 pub async fn lookup(State(st): St, headers: HeaderMap, J(b): J<LookupBody>) -> ApiResult<Json<Value>> {
     let c = caller(&st, &headers)?;
     throttle_lookup(&st, &c)?;
-    let u = st.users.lock().unwrap();
     let typed = b.username.trim().to_ascii_lowercase();
-    Ok(Json(match u.account(&typed) {
-        Some(to) => json!({ "exists": true, "username": typed, "name": u.display_name((to != shares::TO_OWNER).then_some(to.as_str())) }),
-        None => json!({ "exists": false }),
-    }))
+    let mut v = {
+        let u = st.users.lock().unwrap();
+        match u.account(&typed) {
+            Some(to) => json!({ "exists": true, "username": typed, "name": u.display_name((to != shares::TO_OWNER).then_some(to.as_str())) }),
+            None => json!({ "exists": false }),
+        }
+    };
+    // the same username on connected Burrows (each asked once; one that doesn't answer is left out)
+    if st.fed.peers().is_empty() {
+        return Ok(Json(v));
+    }
+    let st2 = st.clone();
+    let t2 = typed.clone();
+    v["remote"] = blocking(move || {
+        let mut out = Vec::new();
+        if crate::users::clean_username(&t2).is_ok_and(|u| u == t2) {
+            for p in st2.fed.peers() {
+                if let Ok(r) = crate::fed::call(&st2, &p, "lookup", json!({ "username": t2 }))
+                    && r["exists"] == json!(true)
+                {
+                    let name = crate::fed::person_name(r["name"].as_str().unwrap_or(""));
+                    out.push(json!({ "peer": p.id, "burrow": crate::fed::burrow_label(&p.name), "username": t2, "name": if name.is_empty() { t2.clone() } else { name } }));
+                }
+            }
+        }
+        Ok(json!(out))
+    })
+    .await?;
+    Ok(Json(v))
 }
 
 /// `GET /api/people/recent`: the accounts the caller shares with, newest first.

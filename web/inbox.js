@@ -80,14 +80,16 @@ function draw(items) {
     unread > 0 && el('button.ib-link', { type: 'button', text: 'Mark all as read', onclick: async () => { try { const r = await ctx.api('POST', '/api/inbox', { op: 'read-all' }); setUnread(r.unread || 0); items.forEach(i => { i.read = true }); draw(items) } catch (e) { ctx.toastErr(e) } } })].filter(Boolean))
   const list = panel.querySelector('.ib-list')
   queueMicrotask(place)
-  if (!items.length) return list.replaceChildren(el('p.ib-empty', { text: 'Nothing yet. When someone mentions you with @, or a reminder you set is due, it shows up here.' }))
+  if (!items.length) return list.replaceChildren(el('p.ib-empty', { text: 'Nothing yet. When someone mentions you with @, shares something with you from another Burrow, or a reminder you set is due, it shows up here.' }))
   list.replaceChildren(...items.map(n => {
     const who = n.who || 'Someone'
     const line = n.kind === 'reminder'
       ? [el('strong', { text: 'Reminder' }), ' in ', el('strong', { text: n.title })]
+      : n.kind === 'share' ? [el('strong', { text: who }), ' shared ', el('strong', { text: n.title }), ' with you']
       : [el('strong', { text: who }), n.kind === 'comment' ? ' mentioned you in a comment on ' : ' mentioned you in ', el('strong', { text: n.title })]
     const icon = n.kind === 'reminder' ? el('span.ib-ic.ib-alarm', { html: I.alarm }) : el('span.ib-ic.ib-av', { text: initials(who) })
-    const row = el('button.ib-row' + (n.read ? '' : '.ib-unread'), { type: 'button', title: n.page ? 'Open ' + n.title : 'This page is no longer available' },
+    // n.url: on a connected Burrow (opens at /r/<id>…)
+    const row = el('button.ib-row' + (n.read ? '' : '.ib-unread'), { type: 'button', title: n.page || n.url ? 'Open ' + n.title : 'This page is no longer available' },
       icon,
       el('span.ib-body', {},
         el('span.ib-line', {}, ...line),
@@ -96,6 +98,7 @@ function draw(items) {
       !n.read && el('span.ib-dot', { 'aria-label': 'Unread' }))
     row.addEventListener('click', async () => {
       if (!n.read) { n.read = true; ctx.api('POST', '/api/inbox', { op: 'read', id: n.id }).then(r => setUnread(r.unread || 0), () => {}) }
+      if (n.url && /^\/r\/[0-9a-f]+(#|$)/.test(n.url)) { ctx.closePop(); location.href = n.url; return }
       if (!n.page) return draw(items)
       ctx.closePop()
       ctx.openPage(n.page)
