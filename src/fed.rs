@@ -711,6 +711,8 @@ const API: &[(&str, &str)] = &[
     ("GET", "/api/base-rows"),
     ("GET", "/api/history"),
     ("GET", "/api/history/version"),
+    ("GET", "/api/comments"),
+    ("POST", "/api/comments"),
     ("PUT", "/api/note"),
     ("PUT", "/api/text"),
     ("POST", "/api/note"),

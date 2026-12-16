@@ -75,7 +75,8 @@ struct Message {
 /// Commenting needs a name: the owner, a user or a person link.
 fn access(st: &AppState, h: &HeaderMap) -> ApiResult<Scope> {
     let s = st.scope(h)?;
-    if !s.is_owner() && !s.is_virtual() {
+    // a link visitor has no name to comment under; someone on a connected Burrow does
+    if !s.is_owner() && !s.is_virtual() && s.remote.is_none() {
         return Err(ApiError::forbidden("comments not available"));
     }
     Ok(s)

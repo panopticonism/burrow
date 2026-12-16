@@ -400,6 +400,21 @@ mod tests {
         // the same old version again: a conflict, as in a browser
         let (s, _, _) = req(&bo_url, "PUT", &format!("/api/remote/{id}/note"), &ck, &put).await;
         assert_eq!(s, 409);
+        // comments: Bo's comment lands on Anna's side, and is listed back
+        let c = json!({ "path": "Rome.md", "op": "new", "text": "Which day for the Forum?", "quote": "Pasta", "prefix": "", "suffix": "" }).to_string();
+        let (s, _, b) = req(&bo_url, "POST", &format!("/api/remote/{id}/comments"), &ck, &c).await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/comments?path=Rome.md"), &ck, "").await;
+        assert_eq!(s, 200);
+        assert!(String::from_utf8_lossy(&b).contains("Which day for the Forum?"));
+        // on Anna's side it's Bo's, from Bo's Burrow; Bo sees it as his own
+        let anna_owner = format!("{}={}", crate::auth::SESSION_COOKIE, anna.new_session(SessionKind::Owner));
+        let (_, _, b) = req(&anna_url, "GET", "/api/comments?path=Trips/Rome.md", &[("Cookie", anna_owner.as_str())], "").await;
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["threads"][0]["messages"][0]["who"].as_str(), Some("Bo · Bo’s Burrow"), "{v}");
+        let (_, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/comments?path=Rome.md"), &ck, "").await;
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v["threads"][0]["messages"][0]["who"].as_str(), Some("You"), "{v}");
         // Bo's edit, as Anna's history shows it once she writes over it
         let w = crate::history::Writer { by: "share:x".into(), name: Some("Bo".into()), person: true, of: None, via: None, remote: Some("Bo".into()) };
         let users = anna.users.lock().unwrap().clone();
