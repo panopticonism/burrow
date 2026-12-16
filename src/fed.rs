@@ -62,6 +62,9 @@ pub struct Peer {
     /// The pair key, hex.
     key: String,
     pub created: u64,
+    /// A new address it told us it moved to: used once our owner says so (`address`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
 }
 
 // no key in logs or test output
@@ -497,7 +500,7 @@ fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
         return Err("The answer wasn’t from the Burrow that made this invite.".into());
     }
     let (k, pid) = pair_keys(&ik, &na, &nb);
-    let peer = Peer { id: pid, name: clean_name(&r.name), url: them.url(), key: hex(&k), created: now() };
+    let peer = Peer { id: pid, name: clean_name(&r.name), url: them.url(), key: hex(&k), created: now(), moved: None };
     let p = peer.clone();
     st.fed
         .update(move |d| {
@@ -536,7 +539,7 @@ pub async fn pair(State(st): State<Arc<AppState>>, ip: ClientIp, body: Bytes) ->
                 let (k, pid) = pair_keys(&ik, &na, &nb);
                 let url = addr.url();
                 d.peers.retain(|x| x.url != url && x.id != pid);
-                d.peers.push(Peer { id: pid, name: clean_name(&req.name), url, key: hex(&k), created: now() });
+                d.peers.push(Peer { id: pid, name: clean_name(&req.name), url, key: hex(&k), created: now(), moved: None });
                 let m = mac(&ik, &[b"pair-resp", req.invite.as_bytes(), &na, &nb, ours.as_bytes()]);
                 Ok(json!(PairResp { name: ours.clone(), nonce: hex(&nb), mac: hex(&m) }))
             })
@@ -649,11 +652,43 @@ async fn dispatch(st: &Arc<AppState>, peer: &Peer, op: &str, args: Value) -> Ans
     match op {
         "hello" => Ok(json!({ "name": our_name(st), "version": env!("CARGO_PKG_VERSION") })),
         "bye" => Ok(Value::Null),
+        "moved" => moved(st, peer, args["url"].as_str().unwrap_or("")),
         "claim" => claim(st, peer, &token),
         "unlock" => unlock(st, peer, &token, args["password"].as_str().unwrap_or("")).await,
         "api" => api(st, peer, &token, &args).await,
         _ => Err(no(404, "This Burrow doesn’t know that request. It may need an update.")),
     }
+}
+
+/// `moved {url}`: the peer's new address. Kept as a suggestion: only our owner switches to it, so
+/// a peer can't point this Burrow at some other address on our network by itself.
+fn moved(st: &AppState, peer: &Peer, url: &str) -> Answer {
+    let url = normal_url(url).map_err(|e| no(400, &e))?;
+    let pid = peer.id.clone();
+    st.fed
+        .update(|d| d.peers.iter_mut().filter(|p| p.id == pid).for_each(|p| p.moved = (p.url != url).then(|| url.clone())))
+        .map_err(|_| no(500, "Couldn’t save that on the other Burrow."))?;
+    Ok(Value::Null)
+}
+
+/// Switch peer `p` to address `url`, once a sealed hello there proves it's the same Burrow.
+fn readdress(st: &AppState, p: &Peer, url: &str) -> Result<Peer, String> {
+    let url = normal_url(url)?;
+    parse_url(&url)?;
+    if st.fed.peers().iter().any(|x| x.id != p.id && x.url == url) {
+        return Err("Another connected Burrow has that address.".into());
+    }
+    let mut next = p.clone();
+    next.url = url.clone();
+    // only the Burrow holding our pair key can answer this
+    call(st, &next, "hello", Value::Null).map_err(|e| match e {
+        CallErr::Refused => format!("Something answers at {url}, but it isn’t {}’s Burrow.", p.name),
+        e => format!("{} isn’t answering at {url}: {}", p.name, e.message(&next)),
+    })?;
+    next.moved = None;
+    let n2 = next.clone();
+    st.fed.update(|d| d.peers.iter_mut().filter(|x| x.id == n2.id).for_each(|x| *x = n2.clone())).map_err(|e| e.to_string())?;
+    Ok(next)
 }
 
 /// A share link, as long as it's this peer's (or nobody's yet, when claiming it).
@@ -775,7 +810,7 @@ pub async fn list(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiRes
     let d = st.fed.data.lock().unwrap();
     let t = now();
     Ok(Json(json!({
-        "peers": d.peers.iter().map(|p| json!({ "id": p.id, "name": p.name, "url": p.url, "created": p.created })).collect::<Vec<_>>(),
+        "peers": d.peers.iter().map(|p| json!({ "id": p.id, "name": p.name, "url": p.url, "created": p.created, "moved": p.moved })).collect::<Vec<_>>(),
         "invites": d.invites.iter().filter(|i| i.expires > t).map(|i| json!({ "id": i.id, "created": i.created, "expires": i.expires })).collect::<Vec<_>>(),
     })))
 }
@@ -792,7 +827,8 @@ pub struct Change {
 }
 
 /// `POST /api/fed {op}` (the owner): `invite {url}`, `join {invite, url}`, `check {id}`,
-/// `remove {id}`, `cancel {id}` (an invite).
+/// `remove {id}`, `cancel {id}` (an invite), `address {id, url}` (a peer's new address, checked
+/// there first), `ignore-move {id}`, `moved {url}` (tell every peer this Burrow's new address).
 pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J<Change>) -> ApiResult<Json<Value>> {
     st.require_owner(&headers)?;
     let st2 = st.clone();
@@ -829,6 +865,22 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                 let told = call(st, &p, "bye", Value::Null).is_ok();
                 st.fed.update(|d| d.peers.retain(|x| x.id != p.id)).map_err(io)?;
                 Ok(json!({ "ok": true, "told": told }))
+            }
+            "address" => {
+                let p = peer()?;
+                let n = readdress(st, &p, &b.url).map_err(ApiError::bad)?;
+                Ok(json!({ "id": n.id, "name": n.name, "url": n.url }))
+            }
+            "ignore-move" => {
+                let p = peer()?;
+                st.fed.update(|d| d.peers.iter_mut().filter(|x| x.id == p.id).for_each(|x| x.moved = None)).map_err(io)?;
+                Ok(json!({ "ok": true }))
+            }
+            "moved" => {
+                let url = normal_url(&b.url).map_err(ApiError::bad)?;
+                let peers = st.fed.peers();
+                let told: Vec<String> = peers.iter().filter(|p| call(st, p, "moved", json!({ "url": url })).is_ok()).map(|p| p.name.clone()).collect();
+                Ok(json!({ "told": told, "of": peers.len() }))
             }
             "cancel" => {
                 st.fed.update(|d| d.invites.retain(|i| i.id != b.id)).map_err(io)?;
@@ -974,6 +1026,39 @@ mod tests {
         assert!(anna.fed.peers().is_empty());
         let (b2, p2) = (bo.clone(), peer.clone());
         assert!(matches!(run(move || call(&b2, &p2, "hello", Value::Null)).await, Err(CallErr::Refused)));
+    }
+
+    #[tokio::test]
+    async fn a_burrow_moves_to_a_new_address() {
+        let ((anna, anna_url), (bo, bo_url), (_carl, carl_url)) = (server("Anna").await, server("Bo").await, server("Carl").await);
+        let (a2, u2) = (anna.clone(), anna_url.clone());
+        let (invite, _) = run(move || make_invite(&a2, &u2)).await.unwrap();
+        let (b2, bu) = (bo.clone(), bo_url.clone());
+        let peer = run(move || join(&b2, &invite, &bu)).await.unwrap();
+        // Anna's Burrow now also answers on a new port
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new_url = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::router(anna.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // she tells Bo's Burrow: a suggestion there, not a switch
+        let (a2, nu) = (anna.clone(), new_url.clone());
+        let bo_peer = anna.fed.peers()[0].clone();
+        run(move || call(&a2, &bo_peer, "moved", json!({ "url": nu }))).await.unwrap();
+        let p = bo.fed.peer(&peer.id).unwrap();
+        assert_eq!((p.url.as_str(), p.moved.as_deref()), (anna_url.as_str(), Some(new_url.as_str())));
+        // another Burrow at an address: not hers, refused
+        let (b2, p2, cu) = (bo.clone(), p.clone(), carl_url.clone());
+        assert!(run(move || readdress(&b2, &p2, &cu)).await.unwrap_err().contains("isn’t Anna’s Burrow"));
+        // nothing at all there
+        let (b2, p2) = (bo.clone(), p.clone());
+        assert!(run(move || readdress(&b2, &p2, "http://127.0.0.1:9")).await.unwrap_err().contains("isn’t answering"));
+        // the new address: checked, then used
+        let (b2, p2, nu) = (bo.clone(), p.clone(), new_url.clone());
+        run(move || readdress(&b2, &p2, &nu)).await.unwrap();
+        let p = bo.fed.peer(&peer.id).unwrap();
+        assert_eq!((p.url.as_str(), p.moved.as_deref()), (new_url.as_str(), None));
+        let (b2, p2) = (bo.clone(), p.clone());
+        assert_eq!(run(move || call(&b2, &p2, "hello", Value::Null)).await.unwrap()["name"], "Anna");
     }
 
     #[tokio::test]

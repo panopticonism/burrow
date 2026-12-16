@@ -207,6 +207,8 @@ Two people who each run a Burrow can share with each other. The owners connect t
 1. One owner opens **Settings → Connected Burrows → Invite**, checks the address the other Burrow reaches theirs at, and sends the invite (`burrow-pair:http://…`) in a message. It works once, for a day.
 2. The other owner pastes it under **Join with an invite**. Both Burrows now list each other, and **⋯ → Disconnect** on either side ends it for both.
 
+If a Burrow gets a new address, its owner clicks **This Burrow moved to a new address…** to tell the connected ones; their owners see the new address and click **Use the new address**. An owner can also change it themselves with **⋯ → Change its address…**. Either way the other Burrow has to answer at the new address with the key the two agreed on, so the connection can't be moved to some other server.
+
 Then anyone with an account on one can open what the other shares with them: make a link there as usual (**Anyone with the link** or a personal link) and send it. In your Burrow, **New page ▾ → Link from another Burrow…** adds it. It shows in your sidebar under **From other Burrows**, opens in your own Burrow, and can be edited when the link allows it. A password link asks for its password once. From then on the link works only in your Burrow, not in a browser or another Burrow. Whoever shared it sees in their **Sharing** list which Burrow it was added to ("Added to Bo's Burrow"). To share again with someone else, make a new link.
 
 How it's kept safe:

@@ -127,3 +127,10 @@
 .cl-actions .btn span { display: inline-flex; width: 16px; height: 16px; }
 .cl-warn { margin: 0; font-size: 13px; color: var(--muted); text-wrap: pretty; }
 .cl-conn { padding-left: 14px; }
+
+/* Connected Burrows: one that says it moved, and telling them this one did */
+.fed-moved { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--accent-tint); font-size: 13px; }
+.fed-moved code { font-size: 12px; }
+.fed-moved-acts { display: flex; gap: 6px; }
+.set-link { margin-top: 12px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.set-link:hover { color: var(--fg); }

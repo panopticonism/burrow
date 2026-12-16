@@ -548,12 +548,79 @@ function burrows(ctx, panel) {
   function peerRow(p) {
     const name = burrowName(p.name), state = el('span.set-when', { text: 'Connected ' + ago(p.created) })
     const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + name, 'aria-haspopup': 'menu', html: ctx.I.more })
-    more.onclick = () => ctx.menu([['Check the connection', () => check(p, state)], null, ['Disconnect…', () => disconnect(p), 'danger']], more)
+    more.onclick = () => ctx.menu([['Check the connection', () => check(p, state)], ['Change its address…', () => openAddress(p)], null, ['Disconnect…', () => disconnect(p), 'danger']], more)
+    // it told us it moved: our owner decides
+    const moved = p.moved && el('div.fed-moved', {},
+      el('span', {}, `${name} says it moved to `, el('code', { text: p.moved }), '.'),
+      el('span.fed-moved-acts', {},
+        el('button.btn.small.primary', { type: 'button', text: 'Use the new address', onclick: e => readdress(p, p.moved, e.currentTarget) }),
+        el('button.btn.small', { type: 'button', text: 'Ignore', onclick: async () => {
+          try { await api('POST', '/api/fed', { op: 'ignore-move', id: p.id }) } catch (x) { return ctx.toastErr(x) }
+          refresh()
+        } })))
     return el('div.set-user.cl-conn', { role: 'listitem' },
       el('div.set-user-m', {},
         el('div.set-user-n', {}, el('span.person-name', { text: name })),
-        el('div.set-user-meta', {}, el('span.set-chip', {}, el('code', { text: p.url })), state)),
+        el('div.set-user-meta', {}, el('span.set-chip', {}, el('code', { text: p.url })), state),
+        moved),
       more)
+  }
+  // switch to a new address: the other Burrow has to answer there with our pair key first
+  async function readdress(p, url, btn) {
+    btn.disabled = true; btn.textContent = 'Checking…'
+    let r
+    try { r = await api('POST', '/api/fed', { op: 'address', id: p.id, url }) }
+    catch (x) { btn.disabled = false; btn.textContent = 'Use the new address'; return ctx.toast(x.message, 'err') }
+    ctx.toast(`${burrowName(p.name)} is at ${r.url} now`)
+    refresh()
+  }
+  function openAddress(p) {
+    busy()
+    const name = burrowName(p.name)
+    const inp = el('input', { type: 'url', value: p.url, autocomplete: 'off', spellcheck: 'false' })
+    const err = el('p.err.fld-err', { role: 'alert' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Change' })
+    const form = el('form.np.fields.set-new', {
+      onsubmit: async e => {
+        e.preventDefault(); err.textContent = ''
+        ok.disabled = true; ok.textContent = 'Checking…'
+        let r
+        try { r = await api('POST', '/api/fed', { op: 'address', id: p.id, url: inp.value.trim() }) }
+        catch (x) { ok.disabled = false; ok.textContent = 'Change'; err.textContent = x.message; return }
+        done(); ctx.toast(`${name} is at ${r.url} now`); refresh()
+      },
+    },
+    el('div.np-title', {}, el('strong', { text: `${name}’s address` }), el('span.muted', { text: 'Where this Burrow reaches it now. It has to answer there before the address changes, so the connection stays with the same Burrow.' })),
+    ctx.field('Address', inp), err,
+    el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
+    formHost.replaceChildren(form)
+    setTimeout(() => { inp.focus(); inp.select() })
+  }
+  // this Burrow moved: tell the connected ones (each owner then switches)
+  function openMoved() {
+    busy()
+    const { inp, f } = addressField('Its new address, where the connected Burrows can reach it.')
+    const err = el('p.err.fld-err', { role: 'alert' })
+    const ok = el('button.btn.primary', { type: 'submit', text: 'Tell them' })
+    const form = el('form.np.fields.set-new', {
+      onsubmit: async e => {
+        e.preventDefault(); err.textContent = ''
+        if (!inp.value.trim()) { err.textContent = 'Add the new address.'; return inp.focus() }
+        ok.disabled = true
+        let r
+        try { r = await api('POST', '/api/fed', { op: 'moved', url: inp.value.trim() }) }
+        catch (x) { ok.disabled = false; err.textContent = x.message; return }
+        done()
+        const n = r.told.length
+        if (n === r.of) ctx.toast(`Told ${n === 1 ? burrowName(r.told[0]) : n + ' Burrows'}. Their owners switch to the new address in Settings.`)
+        else ctx.toast(`Told ${n} of ${r.of}. The others couldn’t be reached: their owners can change the address themselves.`, 'err')
+      },
+    },
+    el('div.np-title', {}, el('strong', { text: 'This Burrow has a new address' }), el('span.muted', { text: 'The connected Burrows are told, and each owner confirms it on their side.' })),
+    f, err,
+    el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
+    formHost.replaceChildren(form)
+    setTimeout(() => inp.focus())
   }
   function inviteRow(i) {
     const cancel = el('button.btn.small', { type: 'button', text: 'Cancel', onclick: async () => {
@@ -654,7 +721,8 @@ function burrows(ctx, panel) {
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Connected Burrows' }),
       el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other (New page ▾ → Link from another Burrow…). Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Burrows' }), joinBtn, inviteBtn), formHost,
-      el('div.set-users-wrap', { role: 'list' }, list)))
+      el('div.set-users-wrap', { role: 'list' }, list),
+      el('button.set-link', { type: 'button', text: 'This Burrow moved to a new address…', onclick: () => openMoved() })))
   refresh()
 }
 
