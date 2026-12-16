@@ -321,7 +321,7 @@ fn deliver(st: &AppState, to: &str, n: Notice) {
 
 /// How `to` sees the writer's name (their own: "You").
 fn who_for(st: &AppState, w: &Writer, to: &str) -> String {
-    let viewer = if to == TO_OWNER { Writer::owner() } else { Writer { by: format!("user:{to}"), name: None, person: false, of: None, via: None } };
+    let viewer = if to == TO_OWNER { Writer::owner() } else { Writer { by: format!("user:{to}"), name: None, person: false, of: None, via: None, remote: None } };
     let shares = st.shares.lock().unwrap().clone();
     let users = st.users.lock().unwrap().clone();
     history::label(w, &viewer, &shares, &users).1

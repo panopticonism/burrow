@@ -55,25 +55,30 @@ pub struct Writer {
     /// such a write, and labels it "… · via <name>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// Written from a connected Burrow (fed.rs): that Burrow's name; `name` is the person there.
+    /// Shown as "<name> · <their> Burrow".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 impl Writer {
     pub fn owner() -> Self {
-        Self { by: OWNER.into(), name: None, person: false, of: None, via: None }
+        Self { by: OWNER.into(), name: None, person: false, of: None, via: None, remote: None }
     }
 
     pub fn from_scope(scope: &Scope) -> Self {
         if let Some(id) = &scope.user {
-            return Self { by: format!("user:{id}"), name: Some(scope.label.clone()), person: true, of: None, via: None };
+            return Self { by: format!("user:{id}"), name: Some(scope.label.clone()), person: true, of: None, via: None, remote: None };
         }
         match &scope.token {
             None => Self::owner(),
             Some(t) => Self {
                 by: format!("share:{}", t.get(..8).unwrap_or(t)),
-                name: Some(scope.label.clone()),
-                person: scope.is_virtual(),
+                name: Some(scope.remote.as_ref().map_or_else(|| scope.label.clone(), |r| r.0.clone())),
+                person: scope.is_virtual() || scope.remote.is_some(),
                 of: scope.link_by.clone(),
                 via: None,
+                remote: scope.remote.as_ref().map(|r| r.1.clone()),
             },
         }
     }
@@ -349,6 +354,13 @@ pub(crate) fn label(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users
 }
 
 fn label_of(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (String, String) {
+    if let Some(b) = &w.remote {
+        // someone on a connected Burrow: their name there, and which Burrow
+        if viewer.by == w.by && viewer.remote.is_some() {
+            return (w.by.clone(), "You".into());
+        }
+        return (w.by.clone(), format!("{} · {}", w.name.as_deref().unwrap_or("Someone"), crate::fed::burrow_label(b)));
+    }
     if w.by == OWNER {
         let name = users.owner.name.trim();
         let l = if viewer.by == OWNER { "You" } else if name.is_empty() { "Owner" } else { name };
@@ -563,7 +575,7 @@ mod tests {
     fn snapshots_on_save() {
         let (d, _st) = vault("save");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None, via: None };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None, via: None, remote: None };
         let t = 1_700_000_000_000;
         let f = |cur: &str, new: &str, w: &Writer, now| before_write(&d, "A/note.md", cur.as_bytes(), new.as_bytes(), w, now, 365).unwrap();
         assert_eq!(f("v0", "v1", &o, t), Some(t)); // (c)
@@ -727,7 +739,7 @@ mod tests {
         assert_eq!(target(&ed, "note.md").unwrap(), "A/note.md"); // in scope
         assert_eq!(target(&ed, "sub/deep.md").unwrap(), "A/sub/deep.md");
         assert_eq!(target(&ed, "../B/x.md").unwrap_err().status, 400); // out of scope
-        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()), person: false, of: None, via: None });
+        assert_eq!(Writer::from_scope(&ed), Writer { by: "share:editdir0".into(), name: Some("A".into()), person: false, of: None, via: None, remote: None });
         for t in ["readdir0000000000", "editpage000000000", "readpage000000000"] {
             assert_eq!(access(&st, &headers(&st, Some(t))).unwrap_err().status, 403, "{t}");
         }
@@ -740,7 +752,7 @@ mod tests {
         assert_eq!(label(&s, &o, &shares, &Users::default()), ("share:editdir0".into(), "Shared link (Can edit) · A".into()));
         assert_eq!(label(&o, &s, &shares, &Users::default()).1, "Owner");
         assert_eq!(label(&s, &s, &shares, &Users::default()).1, "You"); // a visitor's own edits never show the owner's name for them
-        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false, of: None, via: None };
+        let other = Writer { by: "share:zzzzzzzz".into(), name: Some("Secret".into()), person: false, of: None, via: None, remote: None };
         assert_eq!(label(&other, &s, &shares, &Users::default()), ("share".into(), "Shared link (Can edit)".into()));
         assert_eq!(label(&other, &o, &shares, &Users::default()).1, "Shared link (Can edit) · Secret"); // deleted link
         let _ = fs::remove_dir_all(&d);
@@ -768,7 +780,7 @@ mod tests {
     fn restore_with_conflict() {
         let (d, st) = vault("rs");
         let o = Writer::owner();
-        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None, via: None };
+        let s = Writer { by: "share:abcd1234".into(), name: Some("A".into()), person: false, of: None, via: None, remote: None };
         let v1 = write_versioned(&st, "A/note.md", "v1", None, &o).unwrap();
         let id = ids(&dir(&d, "A/note.md"))[0];
         // Stale version → 409, nothing changes.

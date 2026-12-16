@@ -141,7 +141,33 @@ impl Fed {
     pub fn peers(&self) -> Vec<Peer> {
         self.data.lock().unwrap().peers.clone()
     }
+
+    /// Who is asking, for a request a peer runs through a link it claimed: (the person's name on
+    /// their Burrow, its name). None for anything else.
+    pub fn remote_who(&self, h: &HeaderMap, share: &crate::shares::Share) -> Option<(String, String)> {
+        let pid = share.claimed.as_deref()?;
+        if !self.internal_from(h, pid) {
+            return None;
+        }
+        let peer = self.peer(pid)?;
+        let who = h.get(WHO).and_then(|v| v.to_str().ok()).and_then(crate::push::b64d).and_then(|b| String::from_utf8(b).ok()).map(|s| person_name(&s)).filter(|s| !s.is_empty());
+        Some((who.unwrap_or_else(|| "Someone".into()), peer.name))
+    }
 }
+
+/// "Anna’s Burrow" (a Burrow still called "Burrow": "another Burrow").
+pub fn burrow_label(name: &str) -> String {
+    let n = name.trim();
+    if n.is_empty() || n == "Burrow" { "another Burrow".into() } else { format!("{n}’s Burrow") }
+}
+
+/// A person's name from another Burrow: no control characters, at most 60 characters.
+pub fn person_name(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string()
+}
+
+/// The name of the person a peer's request is for, base64 (set by the peer: we only pass it on).
+const WHO: &str = "x-burrow-fed-who";
 
 // ---------------------------------------------------------------- crypto
 
@@ -724,6 +750,7 @@ async fn api(st: &Arc<AppState>, peer: &Peer, token: &str, args: &Value) -> Answ
         .header(INTERNAL, format!("{}:{}", st.fed.internal, peer.id))
         // checked as for a browser's upload; the peer's own account checked the request already
         .header("x-requested-with", "burrow")
+        .header(WHO, crate::push::b64e(person_name(args["who"].as_str().unwrap_or("")).as_bytes()))
         .header(header::CONTENT_TYPE, args["type"].as_str().unwrap_or("application/json"));
     if let Some(sess) = args["session"].as_str().filter(|x| !x.is_empty()) {
         req = req.header(header::COOKIE, format!("{}={sess}", crate::auth::share_cookie_name(&s.token)));

@@ -230,8 +230,10 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
         query.split('&').find_map(|kv| kv.strip_prefix("path=")).map(percent_decode).unwrap_or_default()
     });
     let download = query.split('&').any(|kv| kv == "download=1");
+    // who it is, for their name next to edits and comments there
+    let who = st.users.lock().unwrap().display_name((me != "owner").then_some(me.as_str()));
     let args = json!({
-        "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query,
+        "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who,
         "type": headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json"),
         "body": (!body.is_empty()).then(|| crate::push::b64e(&body)),
     });
@@ -367,8 +369,8 @@ mod tests {
         let id = r["id"].as_str().unwrap().to_string();
         assert!(anna.find_share(&token).unwrap().claimed.is_some());
         // Anna's Sharing list says where it went
-        let anna_owner = format!("{}={}", crate::auth::SESSION_COOKIE, anna.new_session(SessionKind::Owner));
-        let (s, _, b) = req(&anna_url, "GET", "/api/shares", &[("Cookie", anna_owner.as_str())], "").await;
+        let anna_owner_l = format!("{}={}", crate::auth::SESSION_COOKIE, anna.new_session(SessionKind::Owner));
+        let (s, _, b) = req(&anna_url, "GET", "/api/shares", &[("Cookie", anna_owner_l.as_str())], "").await;
         assert_eq!(s, 200);
         let l: Value = serde_json::from_slice(&b).unwrap();
         let mine = l.as_array().unwrap().iter().find(|x| x["token"] == token.as_str()).unwrap();
@@ -398,6 +400,10 @@ mod tests {
         // the same old version again: a conflict, as in a browser
         let (s, _, _) = req(&bo_url, "PUT", &format!("/api/remote/{id}/note"), &ck, &put).await;
         assert_eq!(s, 409);
+        // Bo's edit, as Anna's history shows it once she writes over it
+        let w = crate::history::Writer { by: "share:x".into(), name: Some("Bo".into()), person: true, of: None, via: None, remote: Some("Bo".into()) };
+        let users = anna.users.lock().unwrap().clone();
+        assert_eq!(crate::history::label(&w, &crate::history::Writer::owner(), &[], &users).1, "Bo · Bo’s Burrow");
         // a file: served the way ours are, sandboxed
         let (s, head, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/file?path=map.svg"), &ck, "").await;
         let head = head.to_ascii_lowercase();

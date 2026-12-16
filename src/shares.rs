@@ -436,6 +436,9 @@ pub struct Scope {
     pub locked: Vec<String>,
     /// Locked folders this browser has open, each with when it locks again (bumped on use).
     pub open: Vec<crate::locks::Open>,
+    /// A request from a connected Burrow through a link it added (fed.rs): (the person's name
+    /// there, that Burrow's name). Set only for requests the channel itself runs.
+    pub remote: Option<(String, String)>,
 }
 
 /// Roots of `sources`' items in order, labels deduplicated after `taken`;
@@ -478,7 +481,7 @@ impl Scope {
             r.incoming = true;
             r
         }));
-        Self { roots, person: None, label: String::new(), token: None, user: None, link_by: None, locked: Vec::new(), open: Vec::new() }
+        Self { roots, person: None, label: String::new(), token: None, user: None, link_by: None, locked: Vec::new(), open: Vec::new(), remote: None }
     }
 
     pub fn for_share(s: &Share) -> Self {
@@ -489,7 +492,7 @@ impl Scope {
         } else {
             vec![root(&s.path, s.is_dir, s.perm, String::new())]
         };
-        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None, link_by: s.by.clone(), locked: Vec::new(), open: Vec::new() }
+        Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None, link_by: s.by.clone(), locked: Vec::new(), open: Vec::new(), remote: None }
     }
 
     /// A signed-in user: "My notes" (their space, edit and manage) first, then
@@ -509,7 +512,7 @@ impl Scope {
         // Nothing of the user's own space comes back as someone else's item.
         let theirs: Vec<Source> = sources.iter().filter(|s| s.by != Some(id)).map(|s| Source { by: s.by, from: s.from, items: s.items }).collect();
         roots.extend(source_roots(&[(space, crate::users::MY_NOTES)], &theirs));
-        Self { roots, person: Some(name.to_string()), label: name.to_string(), token: None, user: Some(id.to_string()), link_by: None, locked: Vec::new(), open: Vec::new() }
+        Self { roots, person: Some(name.to_string()), label: name.to_string(), token: None, user: Some(id.to_string()), link_by: None, locked: Vec::new(), open: Vec::new(), remote: None }
     }
 
     /// The owner: neither a share nor a user.

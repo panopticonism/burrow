@@ -265,7 +265,9 @@ impl AppState {
             if !self.share_unlocked(h, &share) {
                 return Err(ApiError::unauthorized("password"));
             }
-            return Ok(Scope::for_share(&share));
+            let mut s = Scope::for_share(&share);
+            s.remote = self.fed.remote_who(h, &share);
+            return Ok(s);
         }
         match self.session_kind(h) {
             Some(k) => self.account_scope(&k),
