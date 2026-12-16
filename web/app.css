@@ -398,6 +398,7 @@ input::placeholder { color: var(--faint); }
 .link-path { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 550; min-width: 0; overflow-wrap: anywhere; }
 .link-path .ico svg { width: 14px; height: 14px; }
 .link-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.link-meta .added, .person-sub .added { color: var(--accent); }
 .badge { padding: 1px 7px; border-radius: 99px; background: var(--hover); color: var(--fg); font-weight: 550; }
 .badge.edit { background: var(--accent-tint); color: var(--accent); }
 .locked { display: inline-flex; align-items: center; gap: 3px; }

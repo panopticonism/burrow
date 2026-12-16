@@ -55,6 +55,16 @@ function revokeBtn(s, refresh) {
   });
 }
 
+// A link someone added to their own Burrow (fed.rs) opens only there now.
+function addedText(s) {
+  const a = s.added_to;
+  if (!a) return '';
+  if (!a.connected) return 'Added to a Burrow that’s no longer connected';
+  return 'Added to ' + (a.name && a.name !== 'Burrow' ? a.name + '’s Burrow' : 'another Burrow');
+}
+const addedTip = s => (s.added_to ? (s.added_to.connected ? 'It opens only there now, not in a browser or anywhere else.' : 'It no longer opens anywhere. Revoke it and share a new link.') : '');
+const addedEl = (s, sep) => s.added_to && el('span.added', { title: addedTip(s) }, sep ? ' · ' : '', addedText(s));
+
 // An "anyone with the link" link (and today's links, from before people).
 function linkRow(s, refresh, withPath) {
   const { inp, copy } = linkField(s);
@@ -65,7 +75,8 @@ function linkRow(s, refresh, withPath) {
     el('div.link-meta', {},
       el('span.badge' + (s.perm === 'edit' ? '.edit' : ''), { text: permText(s.perm) }),
       el('span', { text: expiryText(s) }),
-      s.has_password && el('span.locked', { title: 'Password protected' }, el('span', { html: I.lock }), 'Password')),
+      s.has_password && el('span.locked', { title: 'Password protected' }, el('span', { html: I.lock }), 'Password'),
+      addedEl(s)),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)));
 }
 
@@ -270,7 +281,7 @@ function shareDialog(path, isDir) {
     const n = sharesItems(s).length;
     const sub = !direct ? 'Through “' + itemName(it.path, true) + '”'
       : acct ? '@' + acctOf(s).username
-      : [n + ' item' + (n === 1 ? '' : 's') + ' on their link', s.has_password && 'Password', s.expires_at && expiryText(s)].filter(Boolean).join(' · ');
+      : [n + ' item' + (n === 1 ? '' : 's') + ' on their link', s.has_password && 'Password', s.expires_at && expiryText(s), addedText(s)].filter(Boolean).join(' · ');
     return el('div.person' + (s.expires_at && s.expires_at * 1000 < Date.now() ? '.expired' : ''), {},
       avatar(name),
       el('div.person-main', {}, el('span.person-name', {}, el('span', { text: name }), !acct && el('span.person-kind', { text: 'Link' })), el('span.person-sub', { text: sub })),
@@ -421,7 +432,8 @@ function personCard(s, refresh, dlg) {
     el('div.pc-head', {}, avatar(s.name),
       el('div.person-main', {}, nameEl,
         el('span.person-sub', {}, el('span', { text: permText(s.perm) + ' by default' }), el('span', { text: ' · ' + expiryText(s) }),
-          s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'))),
+          s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'),
+          addedEl(s, true))),
       menuBtn),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
     shareItems(s, refresh, dlg, s.name));

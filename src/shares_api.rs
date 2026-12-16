@@ -71,8 +71,15 @@ fn own_real(scope: &Scope, client: &str) -> ApiResult<String> {
     if scope.owns(&real) { Ok(real) } else { Err(not_yours()) }
 }
 
-fn link_json(scope: &Scope, s: &Share) -> Value {
-    json!(s.out_with(|p| scope.own_client(p).unwrap_or_default()))
+fn link_json(st: &AppState, scope: &Scope, s: &Share) -> Value {
+    let mut v = json!(s.out_with(|p| scope.own_client(p).unwrap_or_default()));
+    // added to a connected Burrow (fed.rs): it works only there now. A Burrow since disconnected
+    // has no name, and the link stays unusable.
+    if let Some(pid) = &s.claimed {
+        let peer = st.fed.peer(pid);
+        v["added_to"] = json!({ "name": peer.as_ref().map(|p| p.name.clone()), "connected": peer.is_some() });
+    }
+    v
 }
 
 /// The recipient's live display name (the stored one if the account is gone).
@@ -130,7 +137,7 @@ pub async fn list_shares(State(st): St, headers: HeaderMap) -> ApiResult<Json<Va
     let t = auth::now();
     let users = st.users.lock().unwrap().clone();
     let mut out: Vec<Value> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by()).map(|g| grant_json(&users, &scope, g)).collect();
-    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by()).map(|s| link_json(&scope, s)));
+    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by()).map(|s| link_json(&st, &scope, s)));
     Ok(Json(json!(out)))
 }
 
@@ -231,7 +238,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         Ok(share)
     })
     .await?;
-    Ok(Json(link_json(&scope, &share)))
+    Ok(Json(link_json(&st, &scope, &share)))
 }
 
 /// `POST /api/shares {to_username, items, perm}`: share with an account, or
@@ -344,7 +351,7 @@ pub async fn share_items(State(st): St, headers: HeaderMap, J(b): J<ItemsBody>) 
             out = Some(s.clone());
             true
         })?;
-        out.map(|s| link_json(&sc, &s)).ok_or_else(|| ApiError::not_found("share not found"))
+        out.map(|s| link_json(&st2, &sc, &s)).ok_or_else(|| ApiError::not_found("share not found"))
     })
     .await?;
     Ok(Json(out))
@@ -426,7 +433,7 @@ pub async fn update_share(State(st): St, headers: HeaderMap, J(b): J<UpdateShare
             out = Some(s.clone());
             true
         })?;
-        out.map(|s| link_json(&scope, &s)).ok_or_else(|| ApiError::not_found("share not found"))
+        out.map(|s| link_json(&st2, &scope, &s)).ok_or_else(|| ApiError::not_found("share not found"))
     })
     .await?;
     Ok(Json(out))
@@ -446,7 +453,7 @@ pub async fn shares_for(State(st): St, headers: HeaderMap, Q(q): Q<ForQuery>) ->
     let t = auth::now();
     let users = st.users.lock().unwrap().clone();
     let mut out: Vec<Value> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by() && g.covers(&path)).map(|g| grant_json(&users, &scope, g)).collect();
-    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by() && s.covers(&path)).map(|s| link_json(&scope, s)));
+    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by() && s.covers(&path)).map(|s| link_json(&st, &scope, s)));
     Ok(Json(json!(out)))
 }
 

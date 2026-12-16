@@ -366,6 +366,13 @@ mod tests {
         assert_eq!((r["kind"].as_str(), r["name"].as_str(), r["locked"].as_bool(), r["from"]["name"].as_str()), (Some("dir"), Some("Trips"), Some(true), Some("Anna")));
         let id = r["id"].as_str().unwrap().to_string();
         assert!(anna.find_share(&token).unwrap().claimed.is_some());
+        // Anna's Sharing list says where it went
+        let anna_owner = format!("{}={}", crate::auth::SESSION_COOKIE, anna.new_session(SessionKind::Owner));
+        let (s, _, b) = req(&anna_url, "GET", "/api/shares", &[("Cookie", anna_owner.as_str())], "").await;
+        assert_eq!(s, 200);
+        let l: Value = serde_json::from_slice(&b).unwrap();
+        let mine = l.as_array().unwrap().iter().find(|x| x["token"] == token.as_str()).unwrap();
+        assert_eq!((mine["added_to"]["name"].as_str(), mine["added_to"]["connected"].as_bool()), (Some("Bo"), Some(true)));
         // the link doesn't work in a browser anymore
         let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", token.as_str())], "").await;
         assert_eq!(s, 410);
