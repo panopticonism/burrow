@@ -172,7 +172,8 @@ function fmtSize(b) {
 // URL for <img>/<iframe>/<a> (share token in the query: those can't send headers).
 // on a share from another Burrow, the share's API is under /api/remote/<id>/ (the account's own
 // /api/remote list isn't)
-const apiPath = u => (S.remote && u.startsWith('/api/') && !u.startsWith('/api/remote') ? '/api/remote/' + S.remote + u.slice(4) : u);
+const OURS = /^\/api\/(remote|favorites)([/?-]|$)/;
+const apiPath = u => (S.remote && u.startsWith('/api/') && !OURS.test(u) ? '/api/remote/' + S.remote + u.slice(4) : u);
 const fileUrl = p => apiPath('/api/file?path=' + encodeURIComponent(p) + (S.token && !S.remote ? '&s=' + encodeURIComponent(S.token) : ''));
 
 // ---------- page links (pure; tested in isolation) ----------
@@ -942,12 +943,31 @@ function openSet() { return new Set(lsGet('open', [])); }
 function saveOpen(s) { lsSet('open', [...s]); }
 
 // ---------- favorites: pages and folders pinned at the top of the sidebar, kept per account ----------
-async function loadFavs() {
-  if (!account()) return;
-  try { const f = await api('GET', '/api/favorites'); S.favs = Array.isArray(f) ? f : []; offSet('favs', S.favs); renderTree(); }
-  catch (e) { S.favs = e.status === 0 ? offGet('favs', []) : []; renderTree(); }
+// The account's favorites (S.favsAll) hold pages from connected Burrows as "r:<share id>/<path>".
+// S.favs is what this view shows: our own, or (on a share from another Burrow) that share's.
+const favPre = () => (S.remote ? 'r:' + S.remote + '/' : null);
+function viewFavs(all) {
+  const pre = favPre();
+  return pre ? all.filter(p => p.startsWith(pre)).map(p => p.slice(pre.length)) : all.filter(p => !p.startsWith('r:'));
 }
-function saveFavs() { api('PUT', '/api/favorites', { paths: S.favs }).catch(e => toastErr(e)); }
+async function loadFavs() {
+  if (!account() && !S.remote) return;
+  try { const f = await api('GET', '/api/favorites'); S.favsAll = Array.isArray(f) ? f : []; if (!S.remote) offSet('favs', S.favsAll); }
+  catch (e) { S.favsAll = e.status === 0 && !S.remote ? offGet('favs', []) : []; }
+  S.favs = viewFavs(S.favsAll);
+  renderTree();
+}
+function saveFavs() {
+  const pre = favPre(), all = S.favsAll || [];
+  S.favsAll = pre ? [...all.filter(p => !p.startsWith(pre)), ...S.favs.map(p => pre + p)] : [...S.favs, ...all.filter(p => p.startsWith('r:'))];
+  api('PUT', '/api/favorites', { paths: S.favsAll }).catch(e => toastErr(e));
+}
+// at home: favorites from shares that are still in the sidebar
+function remoteFavs() {
+  if (!account()) return [];
+  return (S.favsAll || []).map(p => /^r:([0-9a-f]+)\/(.+)$/.exec(p)).filter(Boolean)
+    .map(([key, id, path]) => ({ key, id, path, r: (S.remotes || []).find(r => r.id === id) })).filter(f => f.r);
+}
 const favKey = p => (isLead(p) ? parentOf(p) : p);
 const isFav = p => !!S.favs?.includes(favKey(p));
 function toggleFav(p) {
@@ -955,7 +975,7 @@ function toggleFav(p) {
   S.favs = isFav(p) ? S.favs.filter(x => x !== k) : [...S.favs, k];
   saveFavs(); renderTree();
 }
-const favItem = p => account() && S.nodes.has(favKey(p)) ? [isFav(p) ? 'Remove from Favorites' : 'Add to Favorites', () => toggleFav(p)] : null;
+const favItem = p => (account() || S.remote) && S.nodes.has(favKey(p)) ? [isFav(p) ? 'Remove from Favorites' : 'Add to Favorites', () => toggleFav(p)] : null;
 function renderTree() {
   // a name being typed in the tree stays put; finishing the rename redraws it
   if (!U.tree || S.renaming) return;
@@ -1013,7 +1033,20 @@ function renderTree() {
     }
   };
   const favs = (S.favs || []).map(p => S.nodes.get(p)).filter(Boolean); // gone or not visible: left out, kept in the list
-  if (favs.length) { out.push(el('h2.side-head', { text: 'Favorites' })); walk(favs, 0, true); if (!S.user) out.push(el('h2.side-head.side-head-2', { text: 'Pages' })); }
+  const rfavs = remoteFavs();
+  if (favs.length || rfavs.length) {
+    out.push(el('h2.side-head', { text: 'Favorites' }));
+    walk(favs, 0, true);
+    for (const f of rfavs) {
+      const name = isNotePath(f.path) ? stem(base(f.path)) : base(f.path), from = fromName(f.r.from);
+      const row = el('div.row.remote.remote-fav', { 'data-remote': f.id, 'data-rpath': f.path, role: 'treeitem', tabindex: '0', title: name + ' · from ' + from },
+        el('span.twisty'), el('span.ico', { html: nodeIcon({ path: f.path, dir: false }) }), el('span.name', {}, name, el('span.row-from', { text: from })),
+        el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more }));
+      row.style.setProperty('--depth', 0);
+      out.push(row);
+    }
+    if (!S.user) out.push(el('h2.side-head.side-head-2', { text: 'Pages' }));
+  }
   // shares from connected Burrows, by Burrow: each opens at /r/<id>
   const remoteSection = () => {
     const rs = account() ? S.remotes || [] : [];
@@ -1106,8 +1139,15 @@ function bindTree() {
     const rm = e.target.closest('.row[data-remote]');
     if (rm) {
       const r = (S.remotes || []).find(x => x.id === rm.dataset.remote); if (!r) return;
-      if (e.target.closest('.more')) return openMenu([['Open', () => { location.href = '/r/' + r.id; }], null, ['Remove…', () => removeRemote(r), 'danger']], e.target.closest('.more'));
-      location.href = '/r/' + r.id;
+      const rp = rm.dataset.rpath, href = '/r/' + r.id + (rp ? '#/' + encPath(rp) : '');
+      const more = e.target.closest('.more');
+      if (more && rp) return openMenu([['Open', () => { location.href = href; }], ['Remove from Favorites', () => {
+        const k = 'r:' + r.id + '/' + rp;
+        S.favsAll = (S.favsAll || []).filter(p => p !== k); S.favs = viewFavs(S.favsAll);
+        api('PUT', '/api/favorites', { paths: S.favsAll }).catch(x => toastErr(x)); renderTree();
+      }]], more);
+      if (more) return openMenu([['Open', () => { location.href = href; }], null, ['Remove…', () => removeRemote(r), 'danger']], more);
+      location.href = href;
       return;
     }
     const row = e.target.closest('.row[data-path]');
@@ -3403,7 +3443,25 @@ const NAV = {
   go: n => (n.dir ? revealFolder(n.path) : openPath(n.path)),
   create: createNamed, openAt,
   search: q => openSearch(q),
+  // at home: the shares from connected Burrows, searched; and their pages, for the switcher
+  remoteSearch: q => (account() && (S.remotes || []).length ? api('GET', '/api/remote-search?q=' + encodeURIComponent(q)).catch(() => []) : Promise.resolve([])),
+  remotePages: () => (account() && (S.remotes || []).length ? remotePages() : Promise.resolve([])),
+  openRemote: (id, path) => { location.href = '/r/' + id + (path ? '#/' + encPath(path) : ''); },
 };
+let rpCache = null;
+function remotePages() {
+  if (rpCache && Date.now() - rpCache.at < 60_000) return rpCache.p;
+  const p = api('GET', '/api/remote-pages').then(l => {
+    const out = [];
+    for (const s of l || []) {
+      const walk = (ns, parent) => { for (const n of ns || []) { out.push({ id: s.id, path: n.path, dir: !!n.dir, parent, from: s.from || 'another Burrow' }); if (n.children) walk(n.children, n.path); } };
+      walk(Array.isArray(s.tree) ? s.tree : s.tree && s.tree.children, '');
+    }
+    return out;
+  }, () => []);
+  rpCache = { at: Date.now(), p };
+  return p;
+}
 function openSwitcher() { switcherMod().then(m => S.started && m.open(NAV), e => toastErr(e, 'Couldn’t open the switcher.')); }
 function openSearch(q) { searchMod().then(m => S.started && m.open(NAV, q), e => toastErr(e, 'Couldn’t open search.')); }
 

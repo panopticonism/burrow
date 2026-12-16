@@ -824,3 +824,6 @@ input::placeholder { color: var(--faint); }
 .ap-choose-q { display: flex; align-items: center; justify-content: space-between; margin: 0 0 2px; font-size: 13px; color: var(--muted); }
 .ap-pick { width: 100%; border: 1px solid var(--border); border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .ap-pick:hover, .ap-pick:focus-visible { background: var(--hover); }
+
+/* a favorite from a connected Burrow: which one */
+.row-from { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--faint); }

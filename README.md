@@ -219,7 +219,12 @@ How it's kept safe:
 - **What a link can do:** it can do no more than in a browser, and only the share's own pages are reachable through it.
 - **Files** are served the way Burrow serves its own: typed by their name, never shown as web pages, SVGs sandboxed.
 
-Burrows connect over plain http for now, so connect ones on your home network or tailnet. Search, favorites and offline copies leave pages from other Burrows out for now, and uploads to them are limited to 5 MB.
+Pages from other Burrows work like your own in most ways:
+- **Search** and the **quick switcher** find them too, under "From Anna's Burrow".
+- You can add them to your **Favorites**.
+- You can **comment** on them. Edits and comments show there as "Bo · Bo's Burrow".
+
+Burrows connect over plain http for now, so connect ones on your home network or tailnet. Offline copies leave pages from other Burrows out for now, and uploads to them are limited to 5 MB.
 
 ## Connect Claude
 

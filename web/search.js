@@ -232,6 +232,25 @@ export function open(ctx, query) {
     if (seq !== x.seq || X !== x) return
     loading(false)
     drawResults(q, r || {})
+    // then what's shared with you from connected Burrows (slower: asked over the network)
+    if (ctx.remoteSearch) ctx.remoteSearch(q).then(gs => { if (seq === x.seq && X === x && Array.isArray(gs) && gs.length) drawRemote(gs) })
+  }
+  function drawRemote(gs) {
+    list.querySelector('.sx-none')?.remove()
+    for (const g of gs) {
+      const res = Array.isArray(g.results) ? g.results : []
+      list.append(el('div.sx-count.sx-remote', { role: 'presentation' }, el('span', { text: 'From ' + (g.from || 'another Burrow') }), g.name && el('span.sx-faint', { text: ' · ' + g.name })))
+      for (const h of res) {
+        const parent = h.path.includes('/') ? h.path.slice(0, h.path.lastIndexOf('/')) : ''
+        const title = h.title || h.path.slice(h.path.lastIndexOf('/') + 1).replace(/\.md$/i, '')
+        const go = () => { remember(input.value); close(false); ctx.openRemote(g.id, h.path) }
+        const grp = el('div.sx-res', { role: 'group', 'aria-label': title })
+        grp.append(item(el('div.sx-item.sx-title', {}, el('span.sx-ico', { html: I.page }), el('span.sx-name', {}, marked(el, title, h.titleRanges)), parent && el('span.sx-path', { text: parent })), go))
+        for (const m of (h.matches || []).slice(0, 2)) grp.append(item(el('div.sx-item.sx-line', {}, el('span.sx-snip', {}, marked(el, m.text || '', m.ranges))), go))
+        list.append(grp)
+      }
+    }
+    if (x.sel < 0 && x.items.length) select(0, false)
   }
   function schedule() { clearTimeout(x.timer); x.dirty = true; drawChips(); x.timer = setTimeout(run, 120) }
 

@@ -286,6 +286,8 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/fed/pair", post(fed::pair))
         .route("/api/fed/call", post(fed::incoming))
         .route("/api/remote", get(remote::list).post(remote::change))
+        .route("/api/remote-search", get(remote::search_all))
+        .route("/api/remote-pages", get(remote::pages_all))
         .route("/api/remote/{id}/{*rest}", get(remote::proxy).put(remote::proxy).post(remote::proxy).layer(DefaultBodyLimit::max(6 << 20)))
         .route("/api/favorites", get(favorites::get_favorites).put(favorites::put_favorites))
         .route("/api/lock", post(locks::set_lock))

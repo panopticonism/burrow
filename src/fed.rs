@@ -798,6 +798,8 @@ const API: &[(&str, &str)] = &[
     ("GET", "/api/history"),
     ("GET", "/api/history/version"),
     ("GET", "/api/comments"),
+    ("GET", "/api/search"),
+    ("GET", "/api/search/facets"),
     ("POST", "/api/comments"),
     ("PUT", "/api/note"),
     ("PUT", "/api/text"),

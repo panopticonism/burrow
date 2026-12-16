@@ -157,6 +157,16 @@ export function open(ctx, query = '') {
   const dlg = el('dialog.sw', { 'aria-label': 'Quick switcher' },
     el('div.sw-head', {}, el('span.sw-ico', { html: I.search }), input), list, foot)
   const x = X = { dlg, input, list, restore, rows: [], sel: 0, items: itemsFrom(ctx), mx: -1, my: -1 }
+  // pages shared with you from connected Burrows, once they're in (asked over the network)
+  if (ctx.remotePages) ctx.remotePages().then(ps => {
+    if (X !== x || !ps.length) return
+    for (const p of ps) {
+      const b = p.path.slice(p.path.lastIndexOf('/') + 1), note = !p.dir && /\.md$/i.test(p.path), title = note ? b.replace(/\.md$/i, '') : b
+      const where = p.parent ? p.from + ' · ' + p.parent : p.from
+      x.items.push({ node: { path: p.path, dir: p.dir }, title, parent: where, kind: p.dir ? 'dir' : note ? 'note' : 'file', path: where + '/' + title, remote: { id: p.id, path: p.path } })
+    }
+    if (input.value.trim()) draw()
+  })
 
   function row(o, i) {
     const r = el('div.sw-item' + (o.cls ? '.' + o.cls : ''), { role: 'option', id: 'sw-o' + i, 'aria-selected': 'false' },
@@ -176,7 +186,7 @@ export function open(ctx, query = '') {
     let title = [t], side = it.parent ? [it.parent] : null
     if (idx && on === 'title') title = marked(ctx, t, idx)
     else if (idx && on === 'path') { title = marked(ctx, t, idx, it.path.length - t.length); side = marked(ctx, it.parent, idx) }
-    return { icon: ctx.nodeIcon(n), title, side, cls: it.kind, node: n }
+    return { icon: ctx.nodeIcon(n), title, side, cls: it.kind, node: n, remote: it.remote }
   }
   function draw() {
     const q = input.value.trim(), opts = []
@@ -217,6 +227,7 @@ export function open(ctx, query = '') {
     if (o.search) { close(false); return ctx.search(q) }
     if (o.create) { close(false); return ctx.create(q) }
     close(false)
+    if (o.remote) return ctx.openRemote(o.remote.id, o.remote.path)
     ctx.go(o.node)
   }
 

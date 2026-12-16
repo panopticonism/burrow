@@ -228,6 +228,84 @@ pub fn offered(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<
     Ok(json!({ "ok": true }))
 }
 
+/// Most shares asked at once by the searches across them.
+const MAX_ASK: usize = 30;
+
+/// One GET of the share API on each of the caller's shares from connected Burrows, at once: the
+/// share and its JSON answer, for those that answered (locked, unreachable or failing ones are
+/// left out: this is for search and the switcher, which do without them).
+fn ask_all(st: &AppState, me: &str, path: &str, query: &str) -> Vec<(RemoteShare, Value)> {
+    let mine: Vec<RemoteShare> = st.remote.list.lock().unwrap().iter().filter(|r| r.account == me && (!r.password || r.session.is_some())).take(MAX_ASK).cloned().collect();
+    let who = st.users.lock().unwrap().display_name((me != "owner").then_some(me));
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = mine
+            .into_iter()
+            .map(|r| {
+                let who = who.clone();
+                sc.spawn(move || {
+                    let peer = st.fed.peer(&r.peer)?;
+                    let args = json!({ "token": r.token, "session": r.session, "method": "GET", "path": path, "query": query, "who": who });
+                    let v = fed::call(st, &peer, "api", args).ok()?;
+                    if v["status"] != json!(200) {
+                        return None;
+                    }
+                    let body: Value = serde_json::from_slice(&v["body"].as_str().and_then(crate::push::b64d)?).ok()?;
+                    Some((r, body))
+                })
+            })
+            .collect();
+        hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    })
+}
+
+fn about(r: &RemoteShare, peers: &[Peer]) -> Value {
+    let from = peers.iter().find(|p| p.id == r.peer).map(|p| fed::burrow_label(&p.name));
+    json!({ "id": r.id, "name": r.name, "kind": r.kind, "from": from })
+}
+
+/// `GET /api/remote-search?q=…`: the caller's shares from connected Burrows, searched.
+pub async fn search_all(State(st): State<Arc<AppState>>, headers: HeaderMap, RawQuery(q): RawQuery) -> ApiResult<Json<Value>> {
+    let me = account(&st, &headers)?;
+    let q = q.unwrap_or_default().split('&').find_map(|kv| kv.strip_prefix("q=")).unwrap_or("").to_string();
+    if q.is_empty() || q.len() > 600 || q.chars().any(|c| c.is_control() || c == ' ' || c == '#') {
+        return Ok(Json(json!([])));
+    }
+    blocking(move || {
+        let peers = st.fed.peers();
+        let out: Vec<Value> = ask_all(&st, &me, "/api/search", &format!("q={q}&limit=8"))
+            .into_iter()
+            .filter(|(_, b)| b["results"].as_array().is_some_and(|a| !a.is_empty()))
+            .map(|(r, b)| {
+                let mut v = about(&r, &peers);
+                v["results"] = b["results"].clone();
+                v["total"] = b["total"].clone();
+                v
+            })
+            .collect();
+        Ok(Json(json!(out)))
+    })
+    .await
+}
+
+/// `GET /api/remote-pages`: the trees of the caller's shares from connected Burrows (for the
+/// quick switcher).
+pub async fn pages_all(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let me = account(&st, &headers)?;
+    blocking(move || {
+        let peers = st.fed.peers();
+        let out: Vec<Value> = ask_all(&st, &me, "/api/tree", "")
+            .into_iter()
+            .map(|(r, b)| {
+                let mut v = about(&r, &peers);
+                v["tree"] = b;
+                v
+            })
+            .collect();
+        Ok(Json(json!(out)))
+    })
+    .await
+}
+
 /// The Burrow `peer` freed or revoked link `token`: it leaves the sidebars here.
 pub fn released(st: &AppState, peer: &str, token: &str) {
     if let Err(e) = st.remote.update(|l| l.retain(|r| !(r.peer == peer && r.token == token))) {
@@ -553,6 +631,17 @@ mod tests {
         assert_eq!(s, 200);
         let t = String::from_utf8_lossy(&b);
         assert!(t.contains("Trips") && !t.contains("Diary"), "{t}");
+        // found by search and the switcher at home: only what she shared
+        let (s, _, b) = req(&bo_url, "GET", "/api/remote-search?q=rome", &bck, "").await;
+        assert_eq!(s, 200);
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!((v[0]["id"].as_str(), v[0]["from"].as_str()), (Some(id.as_str()), Some("Anna’s Burrow")), "{v}");
+        assert!(v[0]["results"][0]["path"].as_str().unwrap().ends_with("Rome.md"), "{v}");
+        let (_, _, b) = req(&bo_url, "GET", "/api/remote-search?q=private", &bck, "").await;
+        assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!([]));
+        let (_, _, b) = req(&bo_url, "GET", "/api/remote-pages", &bck, "").await;
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert!(v[0]["tree"].to_string().contains("Rome.md") && !v[0]["tree"].to_string().contains("Diary"), "{v}");
         // there's no link to open in a browser
         let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", token.as_str())], "").await;
         assert_eq!(s, 410);
