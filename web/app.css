@@ -203,6 +203,7 @@ input::placeholder { color: var(--faint); }
   font-size: 14px; text-align: left; transition: background-color .15s ease-out, color .15s ease-out;
 }
 .side-btn:hover { background: var(--hover); color: var(--fg); }
+a.side-btn, a.btn { text-decoration: none; }
 .side-scroll { flex: 1; overflow: auto; padding: 6px 6px 16px; border-top: 1px solid var(--border); min-height: 0; }
 .side-foot { display: grid; padding: 6px; border-top: 1px solid var(--border); }
 .side-btn.active { background: var(--accent-tint); color: var(--fg); }
@@ -398,9 +399,8 @@ input::placeholder { color: var(--faint); }
 .link-path { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 550; min-width: 0; overflow-wrap: anywhere; }
 .link-path .ico svg { width: 14px; height: 14px; }
 .link-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.link-meta .added, .person-sub .added { color: var(--accent); }
-.added-free { margin-left: 8px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.added-free:hover { color: var(--fg); }
+.link-added { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.link-added .added { color: var(--accent); }
 .badge { padding: 1px 7px; border-radius: 99px; background: var(--hover); color: var(--fg); font-weight: 550; }
 .badge.edit { background: var(--accent-tint); color: var(--accent); }
 .locked { display: inline-flex; align-items: center; gap: 3px; }
@@ -529,6 +529,8 @@ input::placeholder { color: var(--faint); }
 /* a user's sidebar: My notes, then Shared with you (both inside the tree) */
 .tree > .side-head { margin: 6px 6px 4px; }
 .tree > .side-head-2 { margin-top: 18px; }
+/* a shared view whose tree has its own headings (Favorites first): no second heading above them */
+.side-scroll > .side-head:has(+ .tree > .side-head:first-child) { display: none; }
 .tree > .side-head + .tree-empty { padding-block: 4px 6px; }
 .side-sub { margin: 10px 6px 2px; font-size: 11.5px; font-weight: 500; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-head-2 + .side-sub { margin-top: 2px; }

@@ -71,8 +71,10 @@ async function freeLink(s, refresh) {
   toast('The link can be added again');
   refresh && refresh();
 }
-const addedEl = (s, sep, refresh) => s.added_to && el('span.added', { title: addedTip(s) }, sep ? ' · ' : '', addedText(s),
-  refresh && el('button.added-free', { type: 'button', text: 'Let it be added again', onclick: () => freeLink(s, refresh) }));
+// under a link someone added to their Burrow: where it is, and taking it back
+const addedRow = (s, refresh) => s.added_to && el('div.link-added', {},
+  el('span.added', { title: addedTip(s) }, addedText(s)),
+  el('button.btn.small', { type: 'button', text: 'Let it be added again', title: 'Take it back from that Burrow, so it works as before it was added', onclick: () => freeLink(s, refresh) }));
 
 // An account on a connected Burrow (share.to.peer): "@bo · Bo’s Burrow"; keyed apart from ours.
 const atOf = s => { const t = (s && s.to) || {}; return '@' + (t.username || '') + (t.peer ? ' · ' + (t.burrow || 'a Burrow that’s no longer connected') : ''); };
@@ -90,8 +92,9 @@ function linkRow(s, refresh, withPath) {
       el('span.badge' + (s.perm === 'edit' ? '.edit' : ''), { text: permText(s.perm) }),
       el('span', { text: expiryText(s) }),
       s.has_password && el('span.locked', { title: 'Password protected' }, el('span', { html: I.lock }), 'Password'),
-      addedEl(s, false, refresh)),
-    el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)));
+    ),
+    el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
+    addedRow(s, refresh));
 }
 
 async function editItems(s, body) { return api('POST', '/api/shares/items', { token: s.token, ...body }); }
@@ -463,9 +466,10 @@ function personCard(s, refresh, dlg) {
       el('div.person-main', {}, nameEl,
         el('span.person-sub', {}, el('span', { text: permText(s.perm) + ' by default' }), el('span', { text: ' · ' + expiryText(s) }),
           s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'),
-          addedEl(s, true, refresh))),
+          )),
       menuBtn),
     el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
+    addedRow(s, refresh),
     shareItems(s, refresh, dlg, s.name));
 }
 function askPassword(s, update) {

@@ -132,5 +132,4 @@
 .fed-moved { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--accent-tint); font-size: 13px; }
 .fed-moved code { font-size: 12px; }
 .fed-moved-acts { display: flex; gap: 6px; }
-.set-link { margin-top: 12px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-.set-link:hover { color: var(--fg); }
+.set-foot-acts { display: flex; justify-content: flex-end; margin-top: 10px; }

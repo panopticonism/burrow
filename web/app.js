@@ -1045,7 +1045,7 @@ function renderTree() {
       row.style.setProperty('--depth', 0);
       out.push(row);
     }
-    if (!S.user) out.push(el('h2.side-head.side-head-2', { text: 'Pages' }));
+    if (!S.user) out.push(el('h2.side-head.side-head-2', { text: S.person ? 'Shared with you' : 'Pages' }));
   }
   // shares from connected Burrows, by Burrow: each opens at /r/<id>
   const remoteSection = () => {

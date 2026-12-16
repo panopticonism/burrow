@@ -722,7 +722,7 @@ function burrows(ctx, panel) {
       el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other (New page ▾ → Link from another Burrow…). Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Burrows' }), joinBtn, inviteBtn), formHost,
       el('div.set-users-wrap', { role: 'list' }, list),
-      el('button.set-link', { type: 'button', text: 'This Burrow moved to a new address…', onclick: () => openMoved() })))
+      el('div.set-foot-acts', {}, el('button.btn.small', { type: 'button', text: 'This Burrow moved…', title: 'Tell the connected Burrows its new address', onclick: () => openMoved() }))))
   refresh()
 }
 
