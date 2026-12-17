@@ -733,7 +733,8 @@ function about(ctx, panel) {
   panel.append(el('div.set-sec', {}, el('h2.set-h2', { text: 'About Burrow' }), body))
   const draw = s => {
     const env = Array.isArray(s && s.env) ? s.env : []
-    body.replaceChildren(
+    // replaceChildren prints false as text: owner-only parts are filtered out
+    body.replaceChildren(...[
       el('dl.set-dl', {},
         s && s.version && [el('dt', { text: 'Version' }), el('dd', {}, el('code', { text: s.version }))],
         el('dt', { text: 'Signed in as' }), el('dd', { text: ctx.displayName(ctx.me()) + (ctx.isOwner() ? ' (owner)' : '') })),
@@ -741,7 +742,8 @@ function about(ctx, panel) {
       ctx.isOwner() && el('p.muted.set-env-note', {}, 'Read from the environment (your docker-compose.yml or .env). Change them there and restart Burrow.'),
       ctx.isOwner() && (env.length
         ? el('dl.set-dl.set-env', {}, env.flatMap(e => [el('dt', {}, el('code', { text: e.key })), el('dd', { text: envText(e) })]))
-        : el('p.muted', { text: 'All defaults.' })))
+        : el('p.muted', { text: 'All defaults.' })),
+    ].filter(Boolean))
   }
   if (!ctx.isOwner()) return draw(null)
   settings(ctx).then(s => live(panel) && draw(s), e => live(panel) && body.replaceChildren(el('p.err', { text: 'Couldn’t load: ' + e.message })))
