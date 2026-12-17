@@ -228,12 +228,17 @@ impl AppState {
     }
 
     /// The share a request uses: not expired, and a link a connected Burrow claimed only when the
-    /// request comes from it (fed.rs runs those through here with its internal header).
+    /// request comes from it (fed.rs runs those through here with its internal header). A link that
+    /// became an account (sign-up, or the owner linked it) is used up: its account reaches what it
+    /// shares by logging in (`user_scope`), and the link itself opens nothing anymore.
     pub fn find_share_for(&self, token: &str, h: &HeaderMap) -> ApiResult<Share> {
         let s = self.find_share(token).ok_or_else(|| ApiError::not_found("share not found"))?;
         match &s.claimed {
             Some(peer) if !self.fed.internal_from(h, peer) => {
                 Err(ApiError::new(axum::http::StatusCode::GONE, "This link has been added to another Burrow, and works only there."))
+            }
+            _ if self.users.lock().unwrap().linked(&s.token).is_some() => {
+                Err(ApiError::new(axum::http::StatusCode::GONE, "This link belongs to an account now. Log in to open what it shares."))
             }
             _ => Ok(s),
         }

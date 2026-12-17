@@ -276,12 +276,15 @@ async fn signup_rules() {
     assert_eq!(me.v["kind"], "user");
     let items: Vec<_> = me.v["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap(), i["own"].as_bool().unwrap(), i["perm"].as_str().unwrap())).collect();
     assert_eq!(items, [("My notes", true, "edit"), ("Recipes", false, "edit"), ("Recipes (2)", false, "read"), ("Plan.md", false, "read")]);
-    // The link keeps working, now marked as belonging to an account.
-    let info = t.get("/api/share-info", &sh(&tok)).await.v;
-    assert_eq!((info["account"].as_bool(), info["signup"].as_bool(), info["items"].as_array().unwrap().len()), (Some(true), Some(false), 3));
-    assert_eq!(t.note("Recipes/Pancakes.md", &sh(&tok)).await.s, 200);
+    // The link is used up: it opens nothing anymore, for anyone. She reaches it all by logging in.
+    let info = t.get("/api/share-info", &sh(&tok)).await;
+    assert_eq!(info.s, 410, "{}", info.body);
+    assert!(info.body.contains("belongs to an account"), "{}", info.body);
+    assert_eq!(t.get("/api/tree", &sh(&tok)).await.s, 410);
+    assert_eq!(t.put_note("Recipes/Pancakes.md", &sh(&tok), "x").await, 410);
+    assert_eq!(t.note("Recipes/Pancakes.md", &sh(&tok)).await.s, 410);
     // Once per link; usernames are unique, also against the owner's.
-    assert_eq!(su(sh(&tok), json!({ "username": "maja2", "password": "maja-pass-1" })).await.s, 409);
+    assert_eq!(su(sh(&tok), json!({ "username": "maja2", "password": "maja-pass-1" })).await.s, 410); // used up
     let tok2 = maja_share(t).await;
     assert_eq!(su(sh(&tok2), json!({ "username": "maja", "password": "maja-pass-1" })).await.s, 409);
     assert_eq!(t.post("/api/me", &t.own(), json!({ "username": "ann", "current_password": "pw" })).await.s, 200);
@@ -384,8 +387,8 @@ async fn throttled() {
     // Sign-ups count every attempt.
     let shh = sh(&tok);
     let s = |b: Value| t.post("/api/signup", &shh, b);
-    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 409); // already linked
-    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 409); // already linked
+    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 410); // already linked: used up
+    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 410); // already linked: used up
     assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 429);
     // Without BURROW_TRUST_PROXY, forwarded headers are ignored: no dodging by spoofing.
     for h in ["X-Forwarded-For", "X-Real-IP"] {
@@ -504,7 +507,7 @@ async fn owner_manages_users() {
     }
     assert_eq!(t.st.users.lock().unwrap().users.len(), 1);
     assert_eq!(fs::read_dir(t.dir.join(".burrow/spaces")).unwrap().count(), 1);
-    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.v["account"], true);
+    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.s, 410); // linked to an account: used up
     // Reset a password: old sessions end, the new password works.
     let u = t.login("maja", "maja-pass-1").await;
     assert_eq!(t.get("/api/tree", &ck(&u)).await.s, 200);
@@ -732,22 +735,26 @@ async fn user_scope_on_every_endpoint() {
     }
     assert_eq!(t.get("/api/search?q=mine", &oh).await.v["total"], 0);
     assert_eq!(o["shares"], json!([]));
-    // The share link itself works exactly as before (no My notes).
+    // The share link itself opens nothing anymore (it belongs to her account).
     let r = t.get("/api/tree", &sh(&tok)).await;
+    assert_eq!(r.s, 410);
     assert!(!r.body.contains("My notes") && !r.body.contains("Mine.md"));
 }
 
 #[tokio::test]
 async fn history_and_trash_labels() {
     let t = setup("labels").await;
-    let (tok, u) = maja(&t).await;
-    let h = ck(&u);
+    // Maja edits through her link (p2) before she makes an account with it.
+    let tok = maja_share(&t).await;
+    assert_eq!(t.put_note("Recipes/Pancakes.md", &sh(&tok), "p2").await, 200);
+    let r = t.post("/api/signup", &sh(&tok), json!({ "username": "Maja", "name": "Maja", "password": "maja-pass-1" })).await;
+    assert_eq!(r.s, 200, "{}", r.body);
+    let h = ck(&r.cookie.expect("cookie"));
     let sp = space(&t, "maja");
     fs::write(sp.join("Mine.md"), "v0").unwrap();
     // Maja replaces text she didn't write (v0): it is kept.
     assert_eq!(t.put_note("My notes/Mine.md", &h, "v1").await, 200);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &h, "p1").await, 200);
-    assert_eq!(t.put_note("Recipes/Pancakes.md", &sh(&tok), "p2").await, 200);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &t.own(), "p3").await, 200);
     let id = uid(&t, "maja");
     let labels = |v: &Value| v.as_array().unwrap().iter().map(|x| (x["by"].as_str().unwrap().to_string(), x["label"].as_str().unwrap().to_string())).collect::<Vec<_>>();
@@ -764,15 +771,13 @@ async fn history_and_trash_labels() {
     let pan = t.get("/api/history?path=Recipes%2FPancakes.md", &h).await;
     no_leak(&pan.body);
     let l = labels(&pan.v);
-    assert_eq!(l[0].1, "You"); // p2, through the link
-    assert_eq!(l[1].1, "You"); // p1, as the user
-    // The link visitor sees the user's edits as theirs as well; others' only by name.
-    let l = labels(&t.get("/api/history?path=Recipes%2FPancakes.md", &sh(&tok)).await.v);
-    assert_eq!((l[0].1.as_str(), l[1].1.as_str()), ("You", "You"));
+    assert_eq!(l[0].1, "You"); // p1, as the user
+    assert_eq!(l[1].1, "You"); // p2, through the link before she signed up
+    // Others see her edits only by name.
     let other = t.post("/api/shares", &t.own(), json!({ "name": "Kim", "perm": "edit", "items": [{ "path": "Recipes" }] })).await.v["token"].as_str().unwrap().to_string();
     let r = t.get("/api/history?path=Recipes%2FPancakes.md", &sh(&other)).await;
     assert!(!r.body.contains(&id) && !r.body.contains(&tok[..8]), "{}", r.body);
-    assert_eq!(labels(&r.v)[1], ("user".to_string(), "Maja".to_string()));
+    assert_eq!(labels(&r.v)[0], ("user".to_string(), "Maja".to_string()));
     // Deletes by a user in a shared folder go to the owner's trash, labelled with their name…
     assert_eq!(t.post("/api/delete", &h, json!({ "path": "Recipes/Pancakes.md" })).await.s, 200);
     let tr = t.get("/api/trash", &t.own()).await.v;
@@ -838,7 +843,8 @@ async fn owner_cannot_reach_private_notes() {
     clean(&r, "refs");
     assert!(r.v.as_array().unwrap().iter().all(|x| x["kind"] == "missing"), "{}", r.body);
     // Base rows (through a page share) list vault notes only.
-    let r = t.get("/api/base-rows?ref=Books.base&page=Plan.md", &sh(&tok)).await;
+    let page = t.post("/api/shares", &t.own(), json!({ "path": "Work/Plan.md", "perm": "read" })).await.v["token"].as_str().unwrap().to_string();
+    let r = t.get("/api/base-rows?ref=Books.base&page=Plan.md", &sh(&page)).await;
     assert_eq!(r.s, 200, "{}", r.body);
     clean(&r, "base-rows");
     // Every way of naming the space: plain, in folders, URL-encoded (once or twice), backslashes.

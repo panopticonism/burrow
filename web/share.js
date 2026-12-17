@@ -459,7 +459,10 @@ function personCard(s, refresh, dlg) {
           s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'),
           )),
       menuBtn),
-    el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
+    // used to make an account: the link opens nothing now, so no address to copy
+    s.used_by
+      ? el('div.link-used', {}, el('span', { text: `${s.used_by.name || s.name} made an account with this link (@${s.used_by.username}), so it doesn’t open anymore. They log in to see what you share here.` }), revokeBtn(s, refresh))
+      : el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
     addedRow(s),
     shareItems(s, refresh, dlg, s.name));
 }

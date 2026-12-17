@@ -197,7 +197,7 @@ A user logs in with their username and password and gets:
 - **Shared with you**: what others shared with their account, and everything on their person link, grouped by who shared it.
 - **Sharing**, the same as yours, for what they share from My notes.
 
-Anyone with a personal link can turn it into an account from **Create your own space** in the sidebar, as the switches allow. Their link keeps working. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
+Anyone with a personal link can turn it into an account from **Create your own space** in the sidebar, as the switches allow. That uses the link up: from then on it opens nothing, for them or anyone else they may have passed it to, and they log in instead. Your **Sharing** list shows it as used, with their username. The same goes for a link you give an account yourself. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
 
 When a user shares with you, the owner, it shows up in your sidebar under **Shared with you**, below your notes. These pages live in that user's space, not in your notes folder.
 

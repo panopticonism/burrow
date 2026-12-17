@@ -379,6 +379,8 @@ async function boot() {
       try { S.info = await shareInfo(); }
       catch (e) {
         if (S.remote) return remoteGone(e);
+        if (e.status === 410 && /account/i.test(e.message)) return card('This link has been used', 'Someone made an account with it, so it opens only for them now, after they log in. If that’s you, log in. If not, ask the person who shared it for a new link.',
+          el('a.btn.primary.wide', { href: '/', text: 'Log in' }));
         if (e.status === 410) return card('Link added to another Burrow', 'Someone added this link to their own Burrow, so it opens only there now. Ask the person who shared it for a new link.');
         if (e.status === 404 || e.status === 400 || e.status === 403) return showInvalid();
         throw e;

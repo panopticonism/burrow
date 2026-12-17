@@ -90,6 +90,10 @@ fn link_json(st: &AppState, scope: &Scope, s: &Share) -> Value {
         let peer = st.fed.peer(pid);
         v["added_to"] = json!({ "name": peer.as_ref().map(|p| p.name.clone()), "connected": peer.is_some() });
     }
+    // made into an account here: the link is used up (auth.rs), the account logs in instead
+    if let Some(u) = st.users.lock().unwrap().linked(&s.token) {
+        v["used_by"] = json!({ "username": u.username, "name": u.name });
+    }
     v
 }
 
@@ -148,7 +152,9 @@ pub async fn list_shares(State(st): St, headers: HeaderMap) -> ApiResult<Json<Va
     let t = auth::now();
     let users = st.users.lock().unwrap().clone();
     let mut out: Vec<Value> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by()).map(|g| grant_json(&users, &scope, g)).collect();
-    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by()).map(|s| link_json(&st, &scope, s)));
+    // a copy first: link_json takes the users lock, never under the shares lock
+    let mine: Vec<Share> = st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by()).cloned().collect();
+    out.extend(mine.iter().map(|s| link_json(&st, &scope, s)));
     Ok(Json(json!(out)))
 }
 
@@ -559,7 +565,8 @@ pub async fn shares_for(State(st): St, headers: HeaderMap, Q(q): Q<ForQuery>) ->
     let t = auth::now();
     let users = st.users.lock().unwrap().clone();
     let mut out: Vec<Value> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by() && g.covers(&path)).map(|g| grant_json(&users, &scope, g)).collect();
-    out.extend(st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by() && s.covers(&path)).map(|s| link_json(&st, &scope, s)));
+    let mine: Vec<Share> = st.shares.lock().unwrap().iter().filter(|s| !s.expired(t) && s.by.as_deref() == c.by() && s.covers(&path)).cloned().collect();
+    out.extend(mine.iter().map(|s| link_json(&st, &scope, s)));
     Ok(Json(json!(out)))
 }
 
