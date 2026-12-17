@@ -66,21 +66,14 @@ pub struct PasswordBody {
 
 // ---------- share visitors ----------
 
-/// A personal link that became an account opens nothing (auth.rs), but who's asking matters for
-/// what the page says: that account is sent to its notes (`yours`), and whoever made the link
-/// (the owner, or the user who shared it) is told who used it. Everyone else gets the plain 410.
+/// A personal link that became an account opens nothing (auth.rs). Opened while signed in as that
+/// account, the page sends it to its notes (`yours`); everyone else gets the plain 410.
 fn used_link(st: &AppState, h: &HeaderMap) -> Option<Value> {
     let token = h.get(crate::auth::SHARE_HEADER)?.to_str().ok()?.trim().to_string();
     let s = st.find_share(&token)?;
-    let (uid, username, name) = {
-        let u = st.users.lock().unwrap();
-        let l = u.linked(&s.token)?;
-        (l.id.clone(), l.username.clone(), l.name.clone())
-    };
+    let uid = st.users.lock().unwrap().linked(&s.token)?.id.clone();
     match st.session_kind(h)? {
         crate::auth::SessionKind::User(id) if id == uid => Some(json!({ "used": true, "yours": true })),
-        crate::auth::SessionKind::Owner if s.by.is_none() => Some(json!({ "used": true, "by": { "username": username, "name": name } })),
-        crate::auth::SessionKind::User(id) if s.by.as_deref() == Some(id.as_str()) => Some(json!({ "used": true, "by": { "username": username, "name": name } })),
         _ => None,
     }
 }
