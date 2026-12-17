@@ -66,11 +66,33 @@ pub struct PasswordBody {
 
 // ---------- share visitors ----------
 
+/// A personal link that became an account opens nothing (auth.rs), but who's asking matters for
+/// what the page says: that account is sent to its notes (`yours`), and whoever made the link
+/// (the owner, or the user who shared it) is told who used it. Everyone else gets the plain 410.
+fn used_link(st: &AppState, h: &HeaderMap) -> Option<Value> {
+    let token = h.get(crate::auth::SHARE_HEADER)?.to_str().ok()?.trim().to_string();
+    let s = st.find_share(&token)?;
+    let (uid, username, name) = {
+        let u = st.users.lock().unwrap();
+        let l = u.linked(&s.token)?;
+        (l.id.clone(), l.username.clone(), l.name.clone())
+    };
+    match st.session_kind(h)? {
+        crate::auth::SessionKind::User(id) if id == uid => Some(json!({ "used": true, "yours": true })),
+        crate::auth::SessionKind::Owner if s.by.is_none() => Some(json!({ "used": true, "by": { "username": username, "name": name } })),
+        crate::auth::SessionKind::User(id) if s.by.as_deref() == Some(id.as_str()) => Some(json!({ "used": true, "by": { "username": username, "name": name } })),
+        _ => None,
+    }
+}
+
 fn require_header_share(st: &AppState, h: &HeaderMap) -> ApiResult<Share> {
     st.header_share(h).unwrap_or_else(|| Err(ApiError::not_found("share not found")))
 }
 
 pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    if let Some(v) = used_link(&st, &headers) {
+        return Ok(Json(v));
+    }
     let s = require_header_share(&st, &headers)?;
     let locked = !st.share_unlocked(&headers, &s);
     if s.is_person() {

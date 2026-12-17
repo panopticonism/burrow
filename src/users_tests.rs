@@ -282,6 +282,13 @@ async fn signup_rules() {
     assert!(info.body.contains("belongs to an account"), "{}", info.body);
     assert_eq!(t.get("/api/tree", &sh(&tok)).await.s, 410);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &sh(&tok), "x").await, 410);
+    // Opened while signed in: her own account is sent to its notes; the owner who made the link
+    // is told who used it. Neither gets in through the link.
+    let both = |c: H| -> H { c.into_iter().chain(sh(&tok)).collect() };
+    assert_eq!(t.get("/api/share-info", &both(ck(&sess))).await.v, json!({ "used": true, "yours": true }));
+    let o = t.get("/api/share-info", &both(t.own())).await.v;
+    assert_eq!((o["used"].as_bool(), o["by"]["username"].as_str(), o.get("items")), (Some(true), Some("maja"), None));
+    assert_eq!(t.get("/api/tree", &both(ck(&sess))).await.s, 410);
     assert_eq!(t.note("Recipes/Pancakes.md", &sh(&tok)).await.s, 410);
     // Once per link; usernames are unique, also against the owner's.
     assert_eq!(su(sh(&tok), json!({ "username": "maja2", "password": "maja-pass-1" })).await.s, 410); // used up

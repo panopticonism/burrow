@@ -376,7 +376,17 @@ async function boot() {
   try {
     if (S.token) {
       if (S.remote) S.from = await remoteFrom();
-      try { S.info = await shareInfo(); }
+      try {
+        S.info = await shareInfo();
+        // a used personal link (it became an account): its account goes to its notes; whoever
+        // shared it sees who used it
+        if (S.info.used) {
+          if (S.info.yours) return location.replace('/');
+          const b = S.info.by || {};
+          return card('This link has been used', `${b.name || 'Someone'} (@${b.username}) made an account with it, so it doesn’t open anymore. They log in to see what you share with them.`,
+            el('a.btn.primary.wide', { href: '/', text: 'Back to my notes' }));
+        }
+      }
       catch (e) {
         if (S.remote) return remoteGone(e);
         if (e.status === 410 && /account/i.test(e.message)) return card('This link has been used', 'Someone made an account with it, so it opens only for them now, after they log in. If that’s you, log in. If not, ask the person who shared it for a new link.',
