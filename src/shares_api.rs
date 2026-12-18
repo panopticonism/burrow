@@ -702,6 +702,8 @@ pub(crate) fn claim_for(st: &AppState, s: &Share, uid: &str) -> ApiResult<()> {
         });
         return Err(e);
     }
+    let who = st.users.lock().unwrap().display_name(Some(uid));
+    crate::notify::claimed(st, s, &who);
     Ok(())
 }
 

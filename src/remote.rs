@@ -681,6 +681,11 @@ mod tests {
         let inv = post(anna_url.clone(), "/api/shares", ah.clone(), json!({ "name": "Bo", "perm": "read", "items": [{ "path": "Diary.md" }] })).await["token"].as_str().unwrap().to_string();
         let r2 = post(bo_url.clone(), "/api/remote", bh.clone(), json!({ "op": "add", "url": format!("{anna_url}/s/{inv}") })).await;
         assert_eq!(r2["id"], r["id"]);
+        // Anna hears about both, as from Bo on his Burrow
+        let (_, _, b) = req(&anna_url, "GET", "/api/inbox", &ack, "").await;
+        let ib: Value = serde_json::from_slice(&b).unwrap();
+        let seen: Vec<_> = ib["items"].as_array().unwrap().iter().map(|n| (n["kind"].as_str().unwrap().to_string(), n["title"].as_str().unwrap().to_string(), n["who"].as_str().unwrap().to_string())).collect();
+        assert_eq!(seen, [("accepted".into(), "Diary".into(), "Bo · Bo’s Burrow".into()), ("claimed".into(), "Trips".into(), "Bo · Bo’s Burrow".into())], "{ib}");
         assert_eq!(bo.remote.list.lock().unwrap().len(), 1);
         assert!(anna.find_share(&inv).unwrap().taken.is_some());
         let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", inv.as_str())], "").await;

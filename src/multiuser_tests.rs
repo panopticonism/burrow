@@ -530,6 +530,10 @@ async fn invites() {
     let items: Vec<_> = me["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap(), i["perm"].as_str().unwrap())).collect();
     assert_eq!(items, [("My notes", "edit"), ("Recipes", "edit"), ("Secret.md", "read")]);
     assert_eq!(t.get("/api/share-info", &sh(&tok)).await.s, 410);
+    // the owner hears about it, opening the page on it
+    let ib = t.get("/api/inbox", &t.o()).await.v;
+    let n = &ib["items"][0];
+    assert_eq!((n["kind"].as_str(), n["who"].as_str(), n["title"].as_str(), n["page"].as_str()), (Some("accepted"), Some("Maja"), Some("Recipes and Secret"), Some("Secret.md")), "{ib}");
     assert_eq!(t.post("/api/links/claim", &t.s(), json!({ "token": tok })).await.s, 410);
     // Making an account with an invite: the account gets what's on it, the invite is used up.
     let lee = t.post("/api/shares", &t.o(), body("Lee")).await.v["token"].as_str().unwrap().to_string();

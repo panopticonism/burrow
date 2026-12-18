@@ -80,12 +80,14 @@ function draw(items) {
     unread > 0 && el('button.ib-link', { type: 'button', text: 'Mark all as read', onclick: async () => { try { const r = await ctx.api('POST', '/api/inbox', { op: 'read-all' }); setUnread(r.unread || 0); items.forEach(i => { i.read = true }); draw(items) } catch (e) { ctx.toastErr(e) } } })].filter(Boolean))
   const list = panel.querySelector('.ib-list')
   queueMicrotask(place)
-  if (!items.length) return list.replaceChildren(el('p.ib-empty', { text: 'Nothing yet. When someone mentions you with @, shares something with you from another Burrow, or a reminder you set is due, it shows up here.' }))
+  if (!items.length) return list.replaceChildren(el('p.ib-empty', { text: 'Nothing yet. When someone mentions you with @, shares something with you from another Burrow, accepts your invite, or a reminder you set is due, it shows up here.' }))
   list.replaceChildren(...items.map(n => {
     const who = n.who || 'Someone'
     const line = n.kind === 'reminder'
       ? [el('strong', { text: 'Reminder' }), ' in ', el('strong', { text: n.title })]
       : n.kind === 'share' ? [el('strong', { text: who }), ' shared ', el('strong', { text: n.title }), ' with you']
+      : n.kind === 'claimed' ? [el('strong', { text: who }), ' added ', el('strong', { text: n.title }), ' to their space']
+      : n.kind === 'accepted' ? [el('strong', { text: who }), ' accepted your invite to ', el('strong', { text: n.title })]
       : [el('strong', { text: who }), n.kind === 'comment' ? ' mentioned you in a comment on ' : ' mentioned you in ', el('strong', { text: n.title })]
     const icon = n.kind === 'reminder' ? el('span.ib-ic.ib-alarm', { html: I.alarm }) : el('span.ib-ic.ib-av', { text: initials(who.split(' · ')[0]) })
     // n.url: on a connected Burrow (opens at /r/<id>…)

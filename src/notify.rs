@@ -277,6 +277,26 @@ pub fn deliver_remote(st: &AppState, to: &str, kind: &str, title: &str, text: &s
     });
 }
 
+/// Link or invite `s` was claimed by `who` ("Kim", or "Bo · Bo’s Burrow"): its maker hears about
+/// it, with what was on it, opening its first page.
+pub fn claimed(st: &AppState, s: &crate::shares::Share, who: &str) {
+    let to = s.by.clone().unwrap_or_else(|| TO_OWNER.to_string());
+    let items: Vec<(String, bool)> = if s.is_person() { s.items.iter().map(|i| (i.path.clone(), i.is_dir)).collect() } else { vec![(s.path.clone(), s.is_dir)] };
+    let names: Vec<String> = items.iter().map(|(p, _)| title_of(p)).filter(|n| !n.is_empty()).collect();
+    let title = match names.as_slice() {
+        [] => "some of your notes".to_string(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, rest @ ..] => format!("{a} and {} more", rest.len()),
+    };
+    let page = items.iter().find(|(p, d)| !d && p.ends_with(".md")).map(|(p, _)| p.clone()).unwrap_or_default();
+    let kind = if s.is_person() { "accepted" } else { "claimed" };
+    deliver(st, &to, Notice {
+        id: new_id(), kind: kind.into(), path: page, by: None, at: now_ms(), text: String::new(), when: None, read: false,
+        url: None, title: Some(title.chars().take(200).collect()), who: Some(who.chars().take(120).collect()),
+    });
+}
+
 fn lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
@@ -330,13 +350,16 @@ fn deliver(st: &AppState, to: &str, n: Notice) {
         None => {
             let Some(scope) = scope_of(st, to) else { return };
             let page = scope.to_client(&n.path).unwrap_or_default();
-            (format!("/#/{}", url_path(&page)), title_of(&n.path), n.by.as_ref().map(|w| who_for(st, w, to)).unwrap_or_default())
+            let who = n.who.clone().or_else(|| n.by.as_ref().map(|w| who_for(st, w, to))).unwrap_or_default();
+            (format!("/#/{}", url_path(&page)), n.title.clone().unwrap_or_else(|| title_of(&n.path)), who)
         }
     };
     let title = match n.kind.as_str() {
         "reminder" => format!("Reminder · {page_title}"),
         "comment" => format!("{who} mentioned you in a comment on {page_title}"),
         "share" => format!("{who} shared {page_title} with you"),
+        "claimed" => format!("{who} added {page_title} to their space"),
+        "accepted" => format!("{who} accepted your invite to {page_title}"),
         _ => format!("{who} mentioned you in {page_title}"),
     };
     crate::push::send(st, to, json!({ "title": title, "body": n.text, "url": url, "tag": n.id }));
@@ -649,10 +672,10 @@ pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
                 if let Some(u) = &n.url {
                     return json!({ "id": n.id, "kind": n.kind, "page": null, "url": u, "title": n.title, "at": n.at, "text": n.text, "read": n.read, "who": n.who });
                 }
-                let page = scope.to_client(&n.path);
+                let page = (!n.path.is_empty()).then(|| scope.to_client(&n.path)).flatten();
                 json!({
-                    "id": n.id, "kind": n.kind, "page": page, "title": title_of(&n.path), "at": n.at, "text": n.text, "when": n.when, "read": n.read,
-                    "who": n.by.as_ref().map(|w| who_for(&st, w, &acct)),
+                    "id": n.id, "kind": n.kind, "page": page, "title": n.title.clone().unwrap_or_else(|| title_of(&n.path)), "at": n.at, "text": n.text, "when": n.when, "read": n.read,
+                    "who": n.who.clone().or_else(|| n.by.as_ref().map(|w| who_for(&st, w, &acct))),
                 })
             })
             .collect();

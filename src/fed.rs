@@ -769,6 +769,7 @@ fn to_person(st: &AppState, peer: &Peer, s: &crate::shares::Share, username: &st
         kept.is_some()
     })
     .map_err(saving)?;
+    crate::notify::claimed(st, s, &format!("{name} · {}", burrow_label(&peer.name)));
     let from = st.users.lock().unwrap().display_name(s.by.as_deref());
     Ok(json!({ "kind": "person", "name": from, "perm": s.perm, "locked": false, "token": kept }))
 }
