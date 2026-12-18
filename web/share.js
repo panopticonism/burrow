@@ -306,10 +306,10 @@ function shareDialog(path, isDir) {
     const n = sharesItems(s).length;
     const sub = !direct ? 'Through “' + itemName(it.path, true) + '”'
       : acct ? atOf(s)
-      : [n + ' item' + (n === 1 ? '' : 's') + ' on their link', s.has_password && 'Password', s.expires_at && expiryText(s), addedText(s)].filter(Boolean).join(' · ');
+      : [s.invite ? 'Not accepted yet' : n + ' item' + (n === 1 ? '' : 's') + ' on their link', s.has_password && 'Password', s.expires_at && expiryText(s), addedText(s)].filter(Boolean).join(' · ');
     return el('div.person' + (s.expires_at && s.expires_at * 1000 < Date.now() ? '.expired' : ''), {},
       avatar(name),
-      el('div.person-main', {}, el('span.person-name', {}, el('span', { text: name }), !acct && el('span.person-kind', { text: 'Link' })), el('span.person-sub', { text: sub })),
+      el('div.person-main', {}, el('span.person-name', {}, el('span', { text: name }), !acct && el('span.person-kind', { text: s.invite ? 'Invited' : 'Link' })), el('span.person-sub', { text: sub })),
       copy,
       direct ? itemPerm(s, it, refresh) : el('span.person-perm', { text: permText(it.perm), title: 'Change it on “' + itemName(it.path, true) + '”' }),
       direct ? iconBtn('close', 'Stop sharing with ' + name, () => removeItem(s, it, refresh), '.person-x') : el('span.person-x'));
@@ -369,10 +369,9 @@ function shareDialog(path, isDir) {
 }
 
 // The Sharing page: everything you share, nothing anyone else does. People with an account first,
-// then personal links, then one-off links.
+// then invites not accepted yet (and older personal links), then one-off links.
 function sharedLinks() {
   const accts = el('div.pcards', {}, el('p.muted', { text: 'Loading…' }));
-  const people = el('div.pcards');
   const list = el('div.links');
   const newHost = el('div.add-host');
   const refresh = async () => {
@@ -382,8 +381,8 @@ function sharedLinks() {
       const as = all.filter(isAccount).sort((a, b) => acctOf(a).name.localeCompare(acctOf(b).name));
       const ps = all.filter(isPerson).sort((a, b) => a.name.localeCompare(b.name));
       const ls = all.filter(s => shareKind(s) === 'link').sort((a, b) => b.created_at - a.created_at);
-      fill(accts, as.length ? as.map(s => accountCard(s, refresh, d)) : el('p.muted', { text: 'Share a page or folder with someone who has an account here: open Share and type their username.' }));
-      fill(people, ps.length ? ps.map(s => personCard(s, refresh, d)) : el('p.muted', { text: 'For someone without an account here: an invite works once. They make an account or log in, and from then on you share with their account.' }));
+      fill(accts, as.length || ps.length ? [...as.map(s => accountCard(s, refresh, d)), ...ps.map(s => personCard(s, refresh, d))]
+        : el('p.muted', { text: 'Share a page or folder from Share: type someone’s username, or invite someone without an account.' }));
       fill(list, ls.length ? ls.map(s => linkRow(s, refresh, true)) : el('p.muted', { text: 'No links. Use Share on a page or folder to create one anyone can open.' }));
     } catch (e) { fill(accts, el('p.err', { text: e.message })); }
   };
@@ -391,9 +390,9 @@ function sharedLinks() {
     type: 'button',
     onclick: () => { newBtn.hidden = true; fill(newHost, newPersonForm({ onCancel: () => { fill(newHost); newBtn.hidden = false; }, onDone: () => { fill(newHost); newBtn.hidden = false; refresh(); } })); },
   }, el('span', { html: I.plus }), 'New invite');
+  if (S.me && S.me.invites === false) newBtn.hidden = true;
   const d = modal('Sharing',
-    el('h3.first', { text: 'People' }), accts,
-    el('h3', {}, el('span', { text: 'Invites' }), newBtn), newHost, people,
+    el('h3.first', {}, el('span', { text: 'People' }), newBtn), newHost, accts,
     el('h3', { text: 'Links' }), list);
   d.classList.add('dlg-share', 'dlg-wide');
   refresh();
@@ -456,7 +455,7 @@ function personCard(s, refresh, dlg) {
   return el('section.pcard' + (expired ? '.expired' : ''), { 'aria-label': s.name },
     el('div.pc-head', {}, avatar(s.name),
       el('div.person-main', {}, nameEl,
-        el('span.person-sub', {}, el('span', { text: permText(s.perm) + ' by default' }), el('span', { text: ' · ' + expiryText(s) }),
+        el('span.person-sub', {}, s.invite && el('span.pc-invited', { text: 'Invited · not accepted yet · ' }), el('span', { text: permText(s.perm) + (s.invite ? '' : ' by default') }), el('span', { text: ' · ' + expiryText(s) }),
           s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'),
           )),
       menuBtn),

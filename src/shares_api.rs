@@ -84,6 +84,9 @@ fn share_real(scope: &Scope, c: &Caller, client: &str) -> ApiResult<String> {
 
 fn link_json(st: &AppState, scope: &Scope, s: &Share) -> Value {
     let mut v = json!(s.out_with(|p| scope.own_client(p).unwrap_or_default()));
+    if s.invite {
+        v["invite"] = json!(true);
+    }
     // shared with an account on a connected Burrow: shown like an account share, with its Burrow
     if let (Some(un), Some(pid)) = (&s.to_remote, &s.claimed) {
         let peer = st.fed.peer(pid);

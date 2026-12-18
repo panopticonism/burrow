@@ -179,7 +179,7 @@ The same rules hold for every kind:
 - Version history shows each person's display name, and "You" for your own edits. A link visitor shows as "Shared link".
 - What users share with each other stays between them. The owner sees only what's shared with the owner.
 
-**Sharing** in the sidebar lists everything you share, and nothing anyone else does: the people with an account (their items, access, and **Remove**), then invites that haven't been accepted yet (a card each: the link, items and access; **⋯** to rename it or change the default access, expiry or password; **Revoke** to end it), then one-off links. Shares follow the items when you rename or move them, and lose them when you delete them. In your sidebar, items you share carry a small marker (its tooltip says who), and **Share** reads **Shared** on any page someone can see.
+**Sharing** in the sidebar lists everything you share, and nothing anyone else does: two sections. **People:** those with an account (their items, access, and **Remove**), then invites not accepted yet ("Invited · not accepted yet": the link, items and access; **⋯** to rename it or change the default access, expiry or password; **Revoke** to end it), and **New invite**. **Links:** one-off links. Shares follow the items when you rename or move them, and lose them when you delete them. In your sidebar, items you share carry a small marker (its tooltip says who), and **Share** reads **Shared** on any page someone can see.
 
 ## Accounts and Settings
 
