@@ -1,6 +1,6 @@
 import { Editor } from './editor.js';
 import { parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
-import { splitFrontmatter, fmSet, fmAdd, renameFm, retypeFm, removeFm, orderFm } from './fm.js';
+import { splitFrontmatter, fmSet, fmAdd, fmParse, fmRemove, renameFm, retypeFm, removeFm, orderFm } from './fm.js';
 import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
@@ -117,7 +117,9 @@ const join = (d, n) => (d ? d + '/' + n : n);
 const stem = n => n.replace(/\.md$/i, '');
 // a page's title as shown: its name, or a readable date for a page named for a day (2026-12-13 -> 13 Dec 2026)
 const shown = name => dayTitle(name) || name;
-const label = (path, dir) => (path === '' ? (S.info ? shareTitle() : 'All notes') : dir ? base(path) : shown(stem(base(path))));
+// A page's name: its file's, or for "Kickoff 7f3a.md" (a name taken in its folder, kept in its aliases) "Kickoff"
+const pageName = p => (S.nodes && S.nodes.get(p)?.title) || stem(base(p));
+const label = (path, dir) => (path === '' ? (S.info ? shareTitle() : 'All notes') : dir ? base(path) : shown(isNotePath(path) ? pageName(path) : stem(base(path))));
 const inside = (p, root) => p === root || p.startsWith(root + '/');
 const remap = (p, from, to) => (p === from ? to : p.startsWith(from + '/') ? to + p.slice(from.length) : p);
 const cleanName = v => v.trim().replace(/[/\\]/g, '-').replace(/^\.+/, '').replace(/\.md$/i, '').slice(0, 200).trim();
@@ -1524,7 +1526,9 @@ function renameInline(n, after) {
     let at = n.path;
     if (ok && v && v !== old) {
       const lead = leadOf(n), to = join(parentOf(n.path), n.dir || isFile(n) ? v : v + '.md');
-      if (!(await move(n.path, to))) renderTree();
+      // a page: its name may be taken in the folder (renamePage gives it an id then)
+      if (!n.dir && !isFile(n)) { const p = await renamePage(n.path, v); if (p) at = p; else renderTree(); }
+      else if (!(await move(n.path, to))) renderTree();
       else { at = to; if (lead) await move(join(to, base(lead.path)), join(to, v + leadExt(lead.path))); }
     } else renderTree();
     after?.(at);
@@ -2061,7 +2065,7 @@ function linkSearch(q) {
   const from = cur ? cur.path : '', out = [];
   for (const n of S.nodes.values()) {
     if (n.dir || n.path === from || !/\.md$/i.test(n.path)) continue;
-    const title = stem(base(n.path)), sc = linkScore(title, n.path, q);
+    const title = pageName(n.path), sc = linkScore(title, n.path, q);
     if (sc >= 0) out.push({ sc, title, path: n.path });
   }
   out.sort((a, b) => a.sc - b.sc || a.title.localeCompare(b.title));
@@ -2179,7 +2183,7 @@ async function openNote(path, opt = {}) {
 function updateHeader() {
   if (!cur) return;
   // a database (a base in its own folder) is called by its name, like its sidebar row
-  const t = cur.file && !isLead(cur.path) ? base(cur.path) : shown(base(cur.path).replace(/\.(md|base)$/i, ''));
+  const t = cur.file && !isLead(cur.path) ? base(cur.path) : shown(isNotePath(cur.path) ? pageName(cur.path) : base(cur.path).replace(/\.(md|base)$/i, ''));
   // the title field belongs to one page: a new page replaces its text even while it has the cursor
   if (!cur.file && (document.activeElement !== U.title || U.title.dataset.path !== cur.path)) { U.title.value = t; U.title.dataset.path = cur.path; }
   paintDaybar();
@@ -2211,7 +2215,7 @@ function updateHeader() {
 // level deeper, and "Show in sidebar" reveals the folder in the tree.
 function crumbItems(dir, depth = 0) {
   const kids = dir === '' ? S.tree : S.nodes.get(dir)?.children || [];
-  const name = n => n.dir || !isNotePath(n.path) ? base(n.path) : shown(stem(base(n.path)));
+  const name = n => n.dir || !isNotePath(n.path) ? base(n.path) : shown(pageName(n.path));
   const items = kids.map(n => n.dir
     ? depth < 1 && n.children?.length ? { label: name(n), sub: crumbItems(n.path, depth + 1) } : [name(n), () => revealFolder(n.path)]
     : [name(n), () => setHash(n.path), cur && n.path === cur.path ? 'is-current' : null]);
@@ -2927,6 +2931,9 @@ function baseData(path) {
     duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,
     newTemplate: manageIn(parentOf(path)) ? () => newTemplate(parentOf(path)) : null,
     rename: S.person ? null : S.canManage ? async (from, to) => { if (!(await move(from, to))) throw new Error('Couldn’t rename that note.'); } : null,
+    // a row renamed: its name may be taken in the folder (renamePage gives it an id then)
+    renamePage: S.person ? null : S.canManage ? async (path, name) => { if (!(await renamePage(path, name))) throw new Error('Couldn’t rename that note.'); } : null,
+    title: p => S.nodes.get(p)?.title || null,
     saveBase: editAt(path) ? async text => {
       try { const r = await api('PUT', '/api/text', { path, content: text, version: textVer.get(path) ?? null }); textVer.set(path, r.version); }
       catch (e) { if (e.status === 409) e.message = 'This base changed somewhere else. Reopen it and try again.'; throw e; }
@@ -3081,11 +3088,56 @@ let titleP = null;
 function bindTitle() {
   U.title.addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); commitTitle().then(() => editor && editor.focusStart()); }
-    else if (e.key === 'Escape') { U.title.value = cur ? shown(stem(base(cur.path))) : ''; U.title.blur(); }
+    else if (e.key === 'Escape') { U.title.value = cur ? shown(pageName(cur.path)) : ''; U.title.blur(); }
     else if (e.key === 'ArrowDown' && editor) { e.preventDefault(); editor.focusStart(); }
   });
   U.title.addEventListener('blur', () => commitTitle());
 }
+// ---------- pages with the same name ----------
+// Two pages (two rows of a database) can have the same name. A name taken in the folder: the page is
+// saved as "<name> <id>.md" with <name> in its aliases, which Obsidian reads too ([[Kickoff]] still finds
+// it); Burrow shows it as <name>. Renamed to a free name, it gets a plain file name again.
+const takenIn = (dir, file) => { const l = join(dir, file).toLowerCase(); for (const k of S.nodes.keys()) if (k.toLowerCase() === l) return true; return false; };
+const ownId = file => (/ ([0-9a-f]{4})\.md$/.exec(file) || [])[1];
+async function renamePage(path, name) {
+  const dir = parentOf(path), had = S.nodes.get(path)?.title || null, plain = join(dir, name + '.md');
+  let to = plain;
+  if (plain.toLowerCase() !== path.toLowerCase() && takenIn(dir, name + '.md')) {
+    // keeps its own id when it has one and that's free
+    let id = ownId(base(path));
+    while (!id || takenIn(dir, `${name} ${id}.md`)) id = auth4();
+    to = join(dir, `${name} ${id}.md`);
+  }
+  if (to !== path && !(await move(path, to))) return null;
+  const drop = had && had !== name ? had : null, add = to !== plain ? name : null;
+  if (drop || add) {
+    try { await editAliases(to, add, drop); } catch (e) { toastErr(e); }
+    try { await loadTree(); } catch {}
+    if (cur && cur.path === to) updateHeader();
+  }
+  return to;
+}
+const auth4 = () => Array.from(crypto.getRandomValues(new Uint8Array(2)), b => b.toString(16).padStart(2, '0')).join('');
+// add one alias and drop another, leaving the rest of the front matter as it is
+async function editAliases(path, add, drop) {
+  if (cur && !cur.file && cur.path === path) await flush();
+  for (let i = 0; ; i++) {
+    const r = await api('GET', '/api/note?path=' + encodeURIComponent(path));
+    const fm = splitFrontmatter(r.content) || '', P = fm ? fmParse(fm) : { ok: true, props: [] };
+    if (!P.ok) return;
+    const a = P.props.find(p => p.key === 'aliases');
+    let list = a ? [a.value].flat().filter(x => x !== '' && x != null).map(String) : [];
+    list = list.filter(x => x !== drop);
+    if (add && !list.includes(add)) list.push(add);
+    const next = list.length ? (fm ? fmSet(fm, 'aliases', list) : fmAdd('', 'aliases', list)) : fm ? fmRemove(fm, 'aliases') : fm;
+    if (next === fm) return;
+    try { await api('PUT', '/api/note', { path, content: next + r.content.slice(fm.length), version: r.version }); break; }
+    catch (e) { if (e.status === 409 && e.message !== 'deleted' && i < 2) continue; throw e; }
+  }
+  if (cur && !cur.file && cur.path === path && !cur.dirty) await reloadNote();
+  propsChanged();
+}
+
 // rename a page or database that is its folder's own (Idea/Idea.md, Trips/Trips.base) with its folder
 async function renameLead(p, v) {
   const dir = parentOf(p), to = join(parentOf(dir), v);
@@ -3097,11 +3149,11 @@ function commitTitle() {
     // only ever the page the field was filled for: a blur after going to another page (Back, a link)
     // must not rename that one
     if (!cur || cur.file || U.title.readOnly || U.title.dataset.path !== cur.path) return;
-    const old = stem(base(cur.path)), was = shown(old), v = cleanName(U.title.value);
+    const old = pageName(cur.path), was = shown(old), v = cleanName(U.title.value);
     // a day's readable title left as it is keeps the file's name (2026-12-13)
     if (!v || v === old || v === was) { U.title.value = was; return; }
     // a page with subpages: its folder and the page are renamed together
-    const ok = isLead(cur.path) ? await renameLead(cur.path, v) : await move(cur.path, join(parentOf(cur.path), v + '.md'));
+    const ok = isLead(cur.path) ? await renameLead(cur.path, v) : !!(await renamePage(cur.path, v));
     U.title.value = ok ? shown(v) : was;
     if (ok && cur) U.title.dataset.path = cur.path;
   })().finally(() => { titleP = null; });

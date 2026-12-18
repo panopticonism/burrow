@@ -47,6 +47,15 @@ pub(crate) use yaml::*;
 
 /// A YAML scalar for a front matter value (`yq` in bases.js): plain when that reads back as the
 /// same string, else JSON-quoted.
+/// The `aliases` of a note's front matter (`fm` without its `---` lines): a list or one string.
+pub fn fm_aliases(fm: &str) -> Vec<String> {
+    match yaml::yaml(fm).v.get("aliases") {
+        Some(yaml::Y::List(l)) => l.iter().map(yaml::y_string).collect(),
+        Some(v @ yaml::Y::Str(_)) => vec![yaml::y_string(v)],
+        _ => Vec::new(),
+    }
+}
+
 pub fn yaml_str(s: &str) -> String {
     let mut c = s.chars();
     let plain = c.next().is_some_and(|f| f.is_alphabetic() || f == '_')

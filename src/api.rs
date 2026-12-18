@@ -226,7 +226,7 @@ fn tree_nodes(st: &AppState, scope: &Scope, all: bool) -> ApiResult<Vec<notes::N
             }
         }
         let name = shares::SHARED_ROOT.to_string();
-        nodes.push(notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(children) });
+        nodes.push(notes::Node { name: name.clone(), path: name, dir: true, kind: None, size: None, mime: None, children: Some(children), title: None });
     }
     Ok(nodes)
 }
@@ -267,22 +267,22 @@ fn root_node(st: &AppState, scope: &Scope, i: usize, all: bool) -> ApiResult<Opt
     if !r.file {
         if !abs.is_dir() {
             // A user's own space shows empty until their first write creates it.
-            return Ok(r.own.then(|| notes::Node { name: name.clone(), path, dir: true, kind: None, size: None, mime: None, children: Some(Vec::new()) }));
+            return Ok(r.own.then(|| notes::Node { name: name.clone(), path, dir: true, kind: None, size: None, mime: None, children: Some(Vec::new()), title: None }));
         }
         let mut children = notes::tree(&abs, &path, all)?;
         let nested = scope.nested_in(i);
         if !nested.is_empty() {
             prune(&mut children, &r.real, &nested);
         }
-        return Ok(Some(notes::Node { name, path, dir: true, kind: None, size: None, mime: None, children: Some(children) }));
+        return Ok(Some(notes::Node { name, path, dir: true, kind: None, size: None, mime: None, children: Some(children), title: None }));
     }
     let Some(meta) = fs::metadata(&abs).ok().filter(|m| m.is_file()) else { return Ok(None) };
     if notes::is_md(&r.real) {
-        return Ok(Some(notes::Node::note(name, path, all)));
+        return Ok(Some(notes::Node::note(name, path, all).titled(&abs)));
     }
     // A shared plain file; always described like `all=1`.
     let mime = crate::files::mime_for(&r.real);
-    Ok(Some(notes::Node { name, path, dir: false, kind: Some("file"), size: Some(meta.len()), mime: Some(mime), children: None }))
+    Ok(Some(notes::Node { name, path, dir: false, kind: Some("file"), size: Some(meta.len()), mime: Some(mime), children: None, title: None }))
 }
 
 /// Drop the nodes whose real path (`real_dir` + name) is one of `nested`.

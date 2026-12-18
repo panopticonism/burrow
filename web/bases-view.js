@@ -66,7 +66,9 @@ const widthOf = (v, w) => w === 'extra' || (w === 'fit' && v.type === 'table') ?
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 const stemOf = p => String(p || '').split('/').pop().replace(/\.[^.]+$/, '')
 // a row's title as shown: a page named for a day reads as a date (2026-12-13 -> 13 Dec 2026)
-const rowTitle = (text, path) => { const s = stemOf(path), t = text || s; return (t === s || t === s + '.md') && dayTitle(s) || t }
+// a row's title: its name cell, a day's readable date, or the name kept in the aliases of "Kickoff 7f3a.md"
+let rowName = () => null
+const rowTitle = (text, path) => { const s = stemOf(path), t = text || s; return (t === s || t === s + '.md') && (rowName(path) || dayTitle(s)) || t }
 // a front matter key for a property id; null for file.*, formula.* and this.*
 export function propKey(id) {
   const s = String(id || '')
@@ -114,6 +116,7 @@ const newVid = () => 'v' + (++vidSeq)
 
 export function renderBase(host, o) {
   const data = o.data, key = [o.path, o.thisPath, o.viewName].join('\n')
+  if (data.title) rowName = data.title
   const st = memo.get(key) || { view: o.viewName || null, vid: null, ids: null, sort: null, filter: null, size: {}, width: {} }
   memo.set(key, st)
   // an embed's ![[x.base#View]] picks the first view of that name, until another is chosen
@@ -1490,7 +1493,7 @@ export function renderBase(host, o) {
 
   function renameInline(a) {
     if (!data.rename) return
-    const path = a.closest('[data-path]').dataset.path, old = stemOf(path), inp = h('input', 'bv-input bv-rename')
+    const path = a.closest('[data-path]').dataset.path, old = rowName(path) || stemOf(path), inp = h('input', 'bv-input bv-rename')
     inp.value = old; inp.setAttribute('aria-label', 'Note name')
     let fin = false
     const finish = async keep => {
@@ -1499,7 +1502,9 @@ export function renderBase(host, o) {
       // the name goes back in place (no redraw: a click elsewhere in the table that ended this must land);
       // a rename redraws once the tree and the rows have it
       if (inp.isConnected) inp.replaceWith(a)
-      if (keep && t && t !== old) { try { await data.rename(path, (parentOf(path) ? parentOf(path) + '/' : '') + t + '.md') } catch (e) { toast(e) } }
+      if (keep && t && t !== old) {
+        try { data.renamePage ? await data.renamePage(path, t) : await data.rename(path, (parentOf(path) ? parentOf(path) + '/' : '') + t + '.md') } catch (e) { toast(e) }
+      }
       settle()
     }
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true) } else if (e.key === 'Escape') { e.preventDefault(); finish(false) } }

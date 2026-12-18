@@ -116,13 +116,37 @@ pub struct Node {
     pub mime: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<Node>>,
+    /// A page whose file name carries an id because its name was taken in its folder
+    /// (`Kickoff 7f3a.md` with `aliases: [Kickoff]`): the name to show, `Kickoff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 impl Node {
     /// Leaf node for a note (`all` adds `kind:"note"`).
     pub fn note(name: String, path: String, all: bool) -> Self {
-        Self { name, path, dir: false, kind: all.then_some("note"), size: None, mime: None, children: None }
+        Self { name, path, dir: false, kind: all.then_some("note"), size: None, mime: None, children: None, title: None }
     }
+    /// With the name to show, for a page named `<name> <id>.md` (see `id_title`).
+    pub fn titled(mut self, abs: &Path) -> Self {
+        self.title = id_title(&self.name, abs);
+        self
+    }
+}
+
+/// Rows can share a name: when one is taken in a folder, the page is saved as `<name> <id>.md`
+/// (four lowercase hex digits) with `<name>` in its `aliases`, which Obsidian understands too.
+/// For such a file, the name to show. Both must hold, so an ordinary "Plan beef.md" stays as it is.
+pub fn id_title(file_name: &str, abs: &Path) -> Option<String> {
+    let base = id_base(file_name)?;
+    let fm = crate::props::read_fm(fs::File::open(abs).ok()?).ok()??;
+    crate::bases::fm_aliases(&fm).iter().any(|a| a == base).then(|| base.to_string())
+}
+
+/// `Kickoff 7f3a.md` → `Kickoff`: the name part of a file name ending in an id.
+pub fn id_base(file_name: &str) -> Option<&str> {
+    let (base, id) = file_name.strip_suffix(".md")?.rsplit_once(' ')?;
+    (!base.trim().is_empty() && id.len() == 4 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(base)
 }
 
 pub fn is_md(name: &str) -> bool {
@@ -162,12 +186,12 @@ pub fn tree(dir: &Path, prefix: &str, all: bool) -> io::Result<Vec<Node>> {
         let p = join(prefix, &name);
         let node = if is_dir {
             let children = Some(tree(&path, &p, all).unwrap_or_default());
-            Node { name, path: p, dir: true, kind: None, size: None, mime: None, children }
+            Node { name, path: p, dir: true, kind: None, size: None, mime: None, children, title: None }
         } else if is_md(&name) {
-            Node::note(name, p, all)
+            Node::note(name, p, all).titled(&path)
         } else {
             let mime = crate::files::mime_for(&name);
-            Node { name, path: p, dir: false, kind: Some("file"), size: Some(size), mime: Some(mime), children: None }
+            Node { name, path: p, dir: false, kind: Some("file"), size: Some(size), mime: Some(mime), children: None, title: None }
         };
         nodes.push(node);
     }
@@ -311,5 +335,35 @@ mod tests {
         let plain = serde_json::to_string(&tree(&root, "", false).unwrap()).unwrap();
         assert!(!plain.contains("kind") && !plain.contains("size") && !plain.contains("mime"));
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod same_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_with_an_id_shows_the_name_in_its_aliases() {
+        assert_eq!(id_base("Kickoff 7f3a.md"), Some("Kickoff"));
+        assert_eq!(id_base("Q3 plan 00ff.md"), Some("Q3 plan"));
+        for no in ["Kickoff.md", "Kickoff 7F3A.md", "Kickoff 7f3.md", "Kickoff 7f3ab.md", " 7f3a.md", "Kickoff 7f3g.md", "Kickoff 7f3a.base"] {
+            assert_eq!(id_base(no), None, "{no}");
+        }
+        let d = std::env::temp_dir().join(format!("burrow-idtitle-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let w = |n: &str, t: &str| { fs::write(d.join(n), t).unwrap(); d.join(n) };
+        let a = w("Kickoff 7f3a.md", "---\naliases:\n  - Kick\n  - Kickoff\n---\nbody");
+        assert_eq!(id_title("Kickoff 7f3a.md", &a).as_deref(), Some("Kickoff"));
+        let b = w("Kickoff beef.md", "---\naliases: Kickoff\n---\n");
+        assert_eq!(id_title("Kickoff beef.md", &b).as_deref(), Some("Kickoff"));
+        // an id-looking name without the alias is just its file name
+        let c = w("Plan beef.md", "---\naliases: [Other]\n---\n");
+        assert_eq!(id_title("Plan beef.md", &c), None);
+        let e = w("Plan cafe.md", "no front matter");
+        assert_eq!(id_title("Plan cafe.md", &e), None);
+        let tree = tree(&d, "", false).unwrap();
+        let t: Vec<_> = tree.iter().map(|n| (n.name.as_str(), n.title.as_deref())).collect();
+        assert_eq!(t, [("Kickoff 7f3a.md", Some("Kickoff")), ("Kickoff beef.md", Some("Kickoff")), ("Plan beef.md", None), ("Plan cafe.md", None)]);
+        let _ = fs::remove_dir_all(&d);
     }
 }
