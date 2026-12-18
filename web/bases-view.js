@@ -534,7 +534,7 @@ export function renderBase(host, o) {
         const pickDb = () => { el.replaceChildren(); dbList(el, P, c.field.database, d => relink(c, d, v)); P.place(); focusFirst(el) }
         for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], t === 'relation' ? (c.field.type === 'relation' ? () => P.close(false, true) : pickDb) : set(t), c.field.configured && c.field.type === t))
         // a formula takes the column's place in this view; the pages keep their values
-        el.append(mi(TYPE_LABEL.formula, TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, replace: c.id, name: c.label || c.id }) }))
+        if (data.removeRows) el.append(mi(TYPE_LABEL.formula, TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, replace: c.id, name: c.label || c.id }) }))
         if (c.field.type === 'relation') {
           // which database it points at, and a way to change it
           el.append(h('hr'), h('div', 'bv-pop-label', 'Related database'))
@@ -860,7 +860,8 @@ export function renderBase(host, o) {
   // formula. The spreadsheet text is saved beside the formula it becomes, for editing it again.
   function formulaMenu(anchor, v, e) {
     const F = parsed.config?.formulas || {}, name0 = e.id ? e.id.slice(8) : null
-    const cols = allCols(v).filter(c => c.id !== e.id).map(c => ({ id: c.id, label: c.label || c.id }))
+    // a formula replacing a property can't use it: the property is deleted
+    const cols = allCols(v).filter(c => c.id !== e.id && c.id !== e.replace).map(c => ({ id: c.id, label: c.label || c.id }))
     openPop(anchor, e.sel, (el, P) => {
       const form = h('form', 'bv-pop-form bv-rollup bv-formula')
       el.append(h('div', 'bv-pop-label', e.id ? 'Formula' : 'New formula'))
@@ -882,7 +883,8 @@ export function renderBase(host, o) {
         const t = src.value.trim()
         if (!t) return { error: 'Type a formula, like =Price * Qty.' }
         if (!t.startsWith('=')) return { expr: t, sheet: null }
-        const r = sheetToExpr(t, cols)
+        const r = sheetToExpr(t, cols), m = /no column called “(.*)”/.exec(r.error || '')
+        if (m && e.replace && [e.name, propKey(e.replace)].some(x => String(x).toLowerCase() === m[1].toLowerCase())) return { error: `The formula replaces “${e.name}”, so it can’t use it.` }
         return r.error ? r : { expr: r.expr, sheet: t }
       }
       const show = () => {
@@ -897,9 +899,9 @@ export function renderBase(host, o) {
       src.oninput = show
       const ok = h('button', 'bv-btn bv-primary', e.id ? 'Save' : 'Add formula'); ok.type = 'submit'
       const had = e.replace ? (v.groups || []).flatMap(g => g.rows).filter(r => { const x = r.cells[e.replace]; return x != null && x !== '' && !(Array.isArray(x) && !x.length) }).length : 0
-      const note = had ? h('p', 'bv-fx-note', `${had} page${had === 1 ? ' has' : 's have'} a value in “${e.name}”. They keep it; this view shows the formula in its place.`) : null
+      const note = e.replace ? h('p', 'bv-fx-note', `Replaces “${e.name}”: the property is deleted from ${had ? had === 1 ? 'the page that has it' : `the ${had} pages that have it` : 'this database'}, and the formula takes its place.`) : null
       form.append(...(e.id ? [] : [field('Name', name)]), field('Formula', src), out, ...(note ? [note] : []), help, ok)
-      form.onsubmit = ev => {
+      form.onsubmit = async ev => {
         ev.preventDefault()
         const r = read()
         if (r.error) { out.classList.add('bv-fx-err'); out.textContent = r.error; return src.focus() }
@@ -908,13 +910,22 @@ export function renderBase(host, o) {
         if (!e.id) for (let k = 2, b0 = nm; taken.has(nm.toLowerCase()); k++) nm = b0 + ' ' + k
         const id = 'formula.' + nm
         P.close(false, true)
+        // replacing a property: delete it from every page (after asking, as Delete property does)
+        let run, key = e.replace ? propKey(e.replace) : null
+        if (key) { try { run = await data.removeRows(v.rowPaths || [], key, propUses(o.text, key)) } catch (er) { return toast(er) } if (!run) return }
         change(t => {
-          let x = editBase(t, { type: 'formula', name: nm, value: r.expr })
+          let x = t
+          if (key) {
+            // the formula takes the property's place in every view that shows it
+            const same = c => c === e.replace || propKey(c) === key, views = Array.isArray(parsed.config?.views) ? parsed.config.views : []
+            x = views.reduce((txt, vw, n) => { const ord = Array.isArray(vw?.order) ? vw.order.map(String) : null; return ord && ord.some(same) ? editBase(txt, { type: 'order', view: n, order: ord.map(c => same(c) ? id : c) }) : txt }, x)
+            x = removePropFromBase(x, key)
+          }
+          x = editBase(x, { type: 'formula', name: nm, value: r.expr })
           x = editBase(x, { type: 'property', id, key: 'sheet', value: r.sheet })
-          if (e.replace) x = editBase(x, { type: 'order', view: v.name, order: colIds(v).map(c => c === e.replace ? id : c) })
-          else if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
+          if (!key && !e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
           return x
-        })
+        }, run)
       }
       form.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); P.close(false, true) } })
       el.append(form); show()
