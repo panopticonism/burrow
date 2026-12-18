@@ -1,7 +1,7 @@
 // Bases: renders a .base file's views (table, cards, list) from the notes' front matter.
 // renderBase(host, {text, path, thisPath, viewName, readOnly, embed, data}); `data` is the shell's
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows, sheetToExpr, sheetOf, SHEET_FUNCTIONS, SUMMARIES, summarize, evaluate } from './bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows, sheetToExpr, sheetOf, computedCols, SHEET_FUNCTIONS, SUMMARIES, summarize, evaluate } from './bases.js'
 import { fmParse, fmKeyOk } from './fm.js'
 import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'
@@ -92,6 +92,8 @@ function initials(t) {
 
 // one resolver per tree listing (data.paths() returns the same array until the tree changes)
 let rPaths = null, rFn = null
+// saved formulas are brought up to date when a base is shown (TODAY() moves on), at most once a minute
+const fxAt = new Map()
 const resolverFor = data => { const ps = data.paths(); if (ps !== rPaths) { rPaths = ps; rFn = makeResolver(ps) } return rFn }
 
 // per base + context: the picked view, a local sort and filter survive re-renders (editor re-renders embeds)
@@ -124,6 +126,12 @@ export function renderBase(host, o) {
   const unshare = share(o.path, sync)
   broadcast(o.path, o.text, sync)
   const canSave = () => !o.readOnly && !!data.saveBase
+  const refreshFx = () => {
+    if (!data.computeRows || o.readOnly || !computedCols(parsed.config).length || Date.now() - (fxAt.get(o.path) || 0) < 60e3) return
+    fxAt.set(o.path, Date.now()); data.computeRows().catch(() => {})
+  }
+  // a property column turned into a formula: its {key, expr, sheet}, worked out and written into the pages
+  const savedFx = id => { const k = String(id).replace(/^note\./, ''); return /^(file|formula)\./.test(String(id)) ? null : computedCols(parsed.config).find(c => c.key === k) || null }
   host.classList.add('bv')
   host.classList.toggle('bv-embed', !!o.embed)
   host.classList.toggle('bv-shared', !!data.viewRows)
@@ -160,7 +168,7 @@ export function renderBase(host, o) {
     }
     // the same rows as shown (a change elsewhere, or nothing new): nothing to draw
     const had = rows, hadErr = err
-    try { const r = await data.props(); if (!alive) return; if (r !== rows) { rows = r; notes = toNotes(r, resolverFor(data)); fmCache.clear() } err = null }
+    try { const r = await data.props(); if (!alive) return; if (r !== rows) { rows = r; notes = toNotes(r, resolverFor(data)); fmCache.clear() } err = null; refreshFx() }
     catch (e) { if (!alive) return; err = e }
     if (rows === had && !err && !hadErr && host.childElementCount) return
     if (busy()) { stale = true; return }
@@ -526,15 +534,16 @@ export function renderBase(host, o) {
         const set = ty => () => {
           P.close(false, true)
           const paths = v.rowPaths || [], k = propKey(c.id)
-          change(t => editBase(t, { type: 'property', id: c.id, key: 'type', value: ty }), () => data.retypeRows?.(paths, k, ty))
+          // a saved formula stops being one: the pages keep their last values
+          change(t => { let x = editBase(t, { type: 'property', id: c.id, key: 'type', value: ty }); if (savedFx(c.id)) { x = editBase(x, { type: 'property', id: c.id, key: 'computed', value: null }); x = editBase(x, { type: 'property', id: c.id, key: 'sheet', value: null }) } return x }, () => data.retypeRows?.(paths, k, ty))
         }
         const auto = h('span'); auto.append('Automatic', h('span', 'bv-mi-note', TYPE_LABEL[c.field.inferred] || 'Text'))
-        el.append(mi(auto, TYPE_IC[c.field.inferred] || TYPE_IC.text, set(null), !c.field.configured))
+        el.append(mi(auto, TYPE_IC[c.field.inferred] || TYPE_IC.text, set(null), !c.field.configured && !savedFx(c.id)))
         // the database list takes this menu's place (no closing and reopening)
         const pickDb = () => { el.replaceChildren(); dbList(el, P, c.field.database, d => relink(c, d, v)); P.place(); focusFirst(el) }
-        for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], t === 'relation' ? (c.field.type === 'relation' ? () => P.close(false, true) : pickDb) : set(t), c.field.configured && c.field.type === t))
+        for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], t === 'relation' ? (c.field.type === 'relation' ? () => P.close(false, true) : pickDb) : set(t), c.field.configured && c.field.type === t && !savedFx(c.id)))
         // a formula takes the column's place in this view; the pages keep their values
-        if (data.removeRows) el.append(mi(TYPE_LABEL.formula, TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, replace: c.id, name: c.label || c.id }) }))
+        if (data.computeRows) el.append(mi(TYPE_LABEL.formula, TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, replace: c.id, name: c.label || c.id }) }, !!savedFx(c.id)))
         if (c.field.type === 'relation') {
           // which database it points at, and a way to change it
           el.append(h('hr'), h('div', 'bv-pop-label', 'Related database'))
@@ -545,6 +554,7 @@ export function renderBase(host, o) {
       }
       const ru = /^formula\./.test(c.id) && canSave() ? rollupOf(parsed.config, c.id) : null
       if (ru) el.append(h('hr'), mi('Edit rollup', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, id: c.id, ru }) }))
+      else if (savedFx(c.id) && canSave() && data.computeRows) el.append(h('hr'), mi('Edit formula', TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, replace: c.id, name: c.label || c.id }) }))
       else if (/^formula\./.test(c.id) && canSave() && parsed.config?.formulas?.[c.id.slice(8)] != null) el.append(h('hr'), mi('Edit formula', TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, id: c.id }) }))
       // Delete: a property column deletes the property, from the base and every row (after asking),
       // as deleting it inside a page does; a file or formula column leaves every view of this table.
@@ -860,11 +870,11 @@ export function renderBase(host, o) {
   // formula. The spreadsheet text is saved beside the formula it becomes, for editing it again.
   function formulaMenu(anchor, v, e) {
     const F = parsed.config?.formulas || {}, name0 = e.id ? e.id.slice(8) : null
-    // a formula replacing a property can't use it: the property is deleted
+    // a property turned into a formula can't use itself
     const cols = allCols(v).filter(c => c.id !== e.id && c.id !== e.replace).map(c => ({ id: c.id, label: c.label || c.id }))
     openPop(anchor, e.sel, (el, P) => {
       const form = h('form', 'bv-pop-form bv-rollup bv-formula')
-      el.append(h('div', 'bv-pop-label', e.id ? 'Formula' : 'New formula'))
+      el.append(h('div', 'bv-pop-label', e.id || e.replace ? 'Formula' + (e.replace ? ' for “' + e.name + '”' : '') : 'New formula'))
       const field = (lab, ctl) => { const l = h('label', 'bv-rf'); l.append(h('span', 'bv-rf-l', lab), ctl); return l }
       const name = h('input', 'bv-input'); name.value = e.name || ''; name.placeholder = 'Formula'; name.autocomplete = 'off'
       const src = h('input', 'bv-input bv-fx-src'); src.autocomplete = 'off'; src.spellcheck = false; src.placeholder = '=Price * Qty'
@@ -872,6 +882,8 @@ export function renderBase(host, o) {
         const sh = sheetOf(parsed.config, e.id), r = sh && sheetToExpr(sh, cols)
         src.value = r && r.expr === String(F[name0]) ? sh : String(F[name0] ?? '')
       }
+      const saved = e.replace ? savedFx(e.replace) : null
+      if (saved) { const r = saved.sheet && sheetToExpr(saved.sheet, cols); src.value = r && r.expr === saved.expr ? saved.sheet : saved.expr }
       const out = h('div', 'bv-fx-out'), help = h('details', 'bv-fx-help'), sum = h('summary', null, 'Functions and columns')
       help.append(sum,
         h('p', null, 'Start with = and name columns as they’re shown, in [brackets] when they have spaces: =[Due date] - TODAY(), =DAYS(End, Start), =IF(Done, "✓", "").'),
@@ -897,39 +909,37 @@ export function renderBase(host, o) {
         out.textContent = (rowName(first.path) || stemOf(first.path)) + ': ' + (formatValue(res.value).text || '(empty)')
       }
       src.oninput = show
-      const ok = h('button', 'bv-btn bv-primary', e.id ? 'Save' : 'Add formula'); ok.type = 'submit'
-      const had = e.replace ? (v.groups || []).flatMap(g => g.rows).filter(r => { const x = r.cells[e.replace]; return x != null && x !== '' && !(Array.isArray(x) && !x.length) }).length : 0
-      const note = e.replace ? h('p', 'bv-fx-note', `Replaces “${e.name}”: the property is deleted from ${had ? had === 1 ? 'the page that has it' : `the ${had} pages that have it` : 'this database'}, and the formula takes its place.`) : null
-      form.append(...(e.id ? [] : [field('Name', name)]), field('Formula', src), out, ...(note ? [note] : []), help, ok)
-      form.onsubmit = async ev => {
+      const ok = h('button', 'bv-btn bv-primary', e.id || saved ? 'Save' : e.replace ? 'Use formula' : 'Add formula'); ok.type = 'submit'
+      const had = e.replace && !saved ? (v.groups || []).flatMap(g => g.rows).filter(r => { const x = r.cells[e.replace]; return x != null && x !== '' && !(Array.isArray(x) && !x.length) }).length : 0
+      const note = e.replace ? h('p', 'bv-fx-note', `Each page’s “${e.name}” is worked out by this formula and saved in the page, kept up to date as the page changes.` + (had ? ` The values ${had === 1 ? 'one page has' : had + ' pages have'} now are replaced.` : '')) : null
+      form.append(...(e.id || e.replace ? [] : [field('Name', name)]), field('Formula', src), out, ...(note ? [note] : []), help, ok)
+      form.onsubmit = ev => {
         ev.preventDefault()
         const r = read()
         if (r.error) { out.classList.add('bv-fx-err'); out.textContent = r.error; return src.focus() }
+        // a property turned into a formula: the base says how to work it out, then every page gets its value
+        if (e.replace) {
+          P.close(false, true)
+          return change(t => {
+            const x = editBase(t, { type: 'property', id: e.replace, key: 'computed', value: r.expr })
+            return editBase(x, { type: 'property', id: e.replace, key: 'sheet', value: r.sheet })
+          }, () => data.computeRows(null, e.name))
+        }
         const taken = new Set(Object.keys(F).map(x => x.toLowerCase()))
         let nm = name0 ?? (name.value.trim().replace(/[.:#[\]]/g, ' ').trim() || 'Formula')
         if (!e.id) for (let k = 2, b0 = nm; taken.has(nm.toLowerCase()); k++) nm = b0 + ' ' + k
         const id = 'formula.' + nm
         P.close(false, true)
-        // replacing a property: delete it from every page (after asking, as Delete property does)
-        let run, key = e.replace ? propKey(e.replace) : null
-        if (key) { try { run = await data.removeRows(v.rowPaths || [], key, propUses(o.text, key)) } catch (er) { return toast(er) } if (!run) return }
         change(t => {
-          let x = t
-          if (key) {
-            // the formula takes the property's place in every view that shows it
-            const same = c => c === e.replace || propKey(c) === key, views = Array.isArray(parsed.config?.views) ? parsed.config.views : []
-            x = views.reduce((txt, vw, n) => { const ord = Array.isArray(vw?.order) ? vw.order.map(String) : null; return ord && ord.some(same) ? editBase(txt, { type: 'order', view: n, order: ord.map(c => same(c) ? id : c) }) : txt }, x)
-            x = removePropFromBase(x, key)
-          }
-          x = editBase(x, { type: 'formula', name: nm, value: r.expr })
+          let x = editBase(t, { type: 'formula', name: nm, value: r.expr })
           x = editBase(x, { type: 'property', id, key: 'sheet', value: r.sheet })
-          if (!key && !e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
+          if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
           return x
-        }, run)
+        })
       }
       form.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); P.close(false, true) } })
       el.append(form); show()
-      P.focus = e.id ? src : name
+      P.focus = e.id || e.replace ? src : name
     }, { cls: 'bv-menu bv-addmenu bv-fxpop' })
     if (!coarse()) pop.focus?.focus()
   }
@@ -1718,7 +1728,7 @@ export function renderBase(host, o) {
       const th = h('th'), b = h('button', 'bv-th'), s = st.sort && st.sort.view === v.name && st.sort.id === c.id ? st.sort.dir : null
       th.dataset.colHead = c.id
       b.type = 'button'; b.setAttribute('aria-haspopup', 'menu')
-      const ty = isTitle(c.id) ? null : c.kind === 'formula' ? (rollupOf(parsed.config, c.id) ? 'rollup' : 'formula') : c.kind === 'file' ? 'file' : c.field?.type
+      const ty = isTitle(c.id) ? null : savedFx(c.id) ? 'formula' : c.kind === 'formula' ? (rollupOf(parsed.config, c.id) ? 'rollup' : 'formula') : c.kind === 'file' ? 'file' : c.field?.type
       if (ty && TYPE_IC[ty]) b.append(Object.assign(h('span', 'bv-th-ic'), { innerHTML: TYPE_IC[ty] }))
       b.append(h('span', 'bv-th-t', c.label || c.id))
       b.title = (c.label || c.id) + (ty && TYPE_LABEL[ty] ? ' · ' + TYPE_LABEL[ty] : '')
@@ -1749,7 +1759,7 @@ export function renderBase(host, o) {
           const td = h('td'), k = keyOf(v, c.id)
           td.dataset.col = c.id
           if (colWidth(v, c.id)) sizeCell(td, colWidth(v, c.id))
-          if (!isTitle(c.id) && k && !o.readOnly) {
+          if (!isTitle(c.id) && k && !o.readOnly && !savedFx(c.id)) {
             td.classList.add('bv-edit'); if (isPick(c.field)) td.classList.add('bv-pickcell'); td.tabIndex = 0
             td.onclick = e => { if (e.target.closest('a, input, textarea, button')) return; edit(td, v, c.id, row, e) }
             td.onkeydown = e => { if (e.target === td && (e.key === 'Enter' || e.key === 'F2')) { e.preventDefault(); edit(td, v, c.id, row) } }

@@ -367,7 +367,7 @@ export class Editor {
     this.blocks = [mk('p')]
     this.doc = { frontmatter: null }
     this.propsOpen = true
-    this.propFields = new Map() // from the shell: key -> {type: select|multiselect, options} of the database this page is a row of
+    this.propFields = new Map() // from the shell: key -> {type: select|multiselect, options} or {type: computed, computed: formula} of the database this page is a row of
     this.propDb = null // that database: {name, setType(key, type), rename(key, to), remove(key) -> deleted?, reorder(keys)} (null ones when it can't be changed here)
     this.typeHint = new Map()
     this.keptOpts = new Map()

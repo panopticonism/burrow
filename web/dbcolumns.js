@@ -2,10 +2,10 @@
 // front matter (and the base's own file), with one toast for the lot. app.js passes its helpers, and
 // `page()`: the page open now.
 
-export function columns({ page, api, askConfirm, base, baseText, editBaseFile, flush, orderFm, propsChanged, propsRows, reloadNote, removeFm, renameFm, retypeFm, splitFrontmatter, templatesIn, toast, toastErr }) {
+export function columns({ page, allPaths, fmAdd, fmSet, api, askConfirm, base, baseText, editBaseFile, flush, orderFm, propsChanged, propsRows, reloadNote, removeFm, renameFm, retypeFm, splitFrontmatter, templatesIn, toast, toastErr }) {
   // A change to many pages' front matter at once (a database's rows): f(frontmatter) -> new front
   // matter, each page from its latest text, a few at a time. Every page gets its own history entry.
-  async function bulkFm(paths, f) {
+  async function bulkFm(paths, f, create = false) {
     paths = [...new Set(paths)];
     const c = page(), open = c && !c.file && paths.includes(c.path) ? c.path : null;
     if (open) await flush();
@@ -14,9 +14,9 @@ export function columns({ page, api, askConfirm, base, baseText, editBaseFile, f
       for (let i = 0; i < 3; i++) {
         let r;
         try { r = await api('GET', '/api/note?path=' + encodeURIComponent(path)); } catch { failed++; return; }
-        const fm = splitFrontmatter(r.content);
-        const next = fm && f(fm);
-        if (!fm || next === fm) return;
+        const fm = splitFrontmatter(r.content) ?? (create ? '' : null);
+        const next = fm != null && f(fm, path);
+        if (fm == null || !next || next === fm) return;
         try { await api('PUT', '/api/note', { path, content: next + r.content.slice(fm.length), version: r.version }); changed++; return; }
         catch (e) { if (e.status !== 409 || e.message === 'deleted') { failed++; return; } }
       }
@@ -50,6 +50,22 @@ export function columns({ page, api, askConfirm, base, baseText, editBaseFile, f
     if (!type || type === 'text' || type === 'relation') return;
     const r = await bulkFm(paths, fm => retypeFm(fm, key, type));
     bulkToast(r, `Converted “${key}”`);
+  }
+  // Saved formulas (a base's `computed` columns): each row's value worked out and written where the
+  // page has another. only: some paths; say: the column, to tell how many rows it filled.
+  async function computeRows(bp, dir, only = null, say = null) {
+    const B = await import('./bases.js');
+    const [text, rows] = await Promise.all([baseText(bp), propsRows()]);
+    const config = B.parseBase(text || '').config || {};
+    if (!B.computedCols(config).length) return;
+    const res = B.makeResolver(allPaths()), all = B.toNotes(rows, res);
+    const mine = all.filter(n => n.path.startsWith(dir + '/') && B.dbRow(bp, n.path));
+    const ups = B.computeUpdates(config, mine, { notes: all, resolve: res, thisPath: bp, basePath: bp, now: new Date() }, only);
+    if (!ups.length) { if (say) toast(`“${say}” is up to date in every row.`); return; }
+    const by = new Map(ups.map(u => [u.path, u.set]));
+    const r = await bulkFm([...by.keys()], (fm, path) => Object.entries(by.get(path) || {}).reduce((x, [k, v]) => x ? fmSet(x, k, v) : fmAdd(x, k, v), fm), true);
+    if (say) bulkToast(r, `Filled “${say}”`);
+    else if (r.failed) bulkToast(r, 'Updated formulas');
   }
   async function removeRows(paths, key) {
     const r = await bulkFm(paths, fm => removeFm(fm, key));
@@ -113,5 +129,5 @@ export function columns({ page, api, askConfirm, base, baseText, editBaseFile, f
     propsChanged();
   }
 
-  return { renameRows, retypeRows, removeRows, confirmRemove, countWith, removeColumn, renameColumn, reorderColumns, setColumnType }
+  return { computeRows, renameRows, retypeRows, removeRows, confirmRemove, countWith, removeColumn, renameColumn, reorderColumns, setColumnType }
 }

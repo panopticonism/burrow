@@ -402,6 +402,13 @@ class PropsPanel {
 
   propValue(v, p) {
     const ro = this.ro, key = p.key, set = (val, focus) => this.propStep(fmSet(this.doc.frontmatter, key, val), focus && [key, focus])
+    // a database's saved formula: worked out and written by Burrow, shown read-only
+    const fx = this.propFields.get(key)?.computed
+    if (fx != null) {
+      const t = h('span', 'bw-prop-computed', p.type === 'list' ? p.value.join(', ') : p.type === 'empty' ? '' : String(p.value))
+      const b = h('span', 'bw-prop-fx', 'ƒ'); b.title = 'Worked out by the database’s formula: ' + fx
+      v.append(t, b); return
+    }
     const chip = (val, onX, label) => {
       const c = h('span', 'bw-chip'), t = wikiTarget(val)
       if (t != null) {

@@ -833,3 +833,7 @@ mark.md-hl:not([class*="md-hl-"]) { background: none; }
 .bw-tm-name:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
 .bw-tm-hint { padding: 0 10px 6px; color: var(--muted); font-size: 12px; max-width: 240px; }
 .bw-tm-hint.bw-err { color: var(--danger, #c0392b); }
+
+/* a database's saved formula: worked out by Burrow, read-only on the page */
+.bw-prop-computed { padding: 3px 6px; color: var(--fg); font-variant-numeric: tabular-nums; }
+.bw-prop-fx { margin-left: 4px; padding: 0 5px; border-radius: 4px; font-size: 11px; font-style: italic; color: var(--muted); background: var(--hover); cursor: help; }

@@ -841,6 +841,46 @@ export function sheetOf(config, id) {
   return typeof sh === 'string' && config?.formulas?.[name] != null ? sh : null
 }
 
+// ------------------------------------------------------------ saved formulas
+// A property column turned into a formula keeps being a property: Burrow works its value out and
+// writes it into each page (days: 14), so Obsidian and anything else reading the files see it.
+// The base says how: properties: { days: { computed: '<formula>', sheet: '=DAYS(End, Start)' } }.
+/** the saved-formula columns of a base: [{key, expr, sheet}] */
+export function computedCols(config) {
+  const P = isObj(config?.properties) ? config.properties : {}
+  return Object.entries(P).filter(([id, pc]) => isObj(pc) && typeof pc.computed === 'string' && pc.computed.trim() && !/^(file|formula)\./.test(id))
+    .map(([id, pc]) => ({ key: id.replace(/^note\./, ''), expr: pc.computed, sheet: typeof pc.sheet === 'string' ? pc.sheet : null }))
+}
+/** a saved formula's value as it goes in front matter (fmSet): number, boolean, text, list or null */
+export function fmValueOf(v) {
+  if (isEmpty(v)) return null
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 1e6) / 1e6 : null
+  if (typeof v === 'boolean') return v
+  if (Array.isArray(v)) { const a = v.map(fmValueOf).filter(x => x != null).map(String); return a.length ? a : null }
+  if (v instanceof Link) return '[[' + v.target + ']]'
+  return formatValue(v).text
+}
+/**
+ * What saved formulas need written: [{path, set: {key: fmValue}}] for the rows (`only`: some paths)
+ * whose value differs from what the page has. notes: the database's rows; opts as evaluate's.
+ */
+export function computeUpdates(config, notes, opts = {}, only = null) {
+  const C = computedCols(config)
+  if (!C.length) return []
+  const want = only ? new Set(only) : null, out = []
+  for (const n of notes) {
+    if (want && !want.has(n.path)) continue
+    const set = {}
+    for (const c of C) {
+      const now = fmValueOf(n.props?.[c.key]), r = evaluate(c.expr, n, { ...opts, formulas: config?.formulas, notes: opts.notes ?? notes })
+      const next = r.errors.length ? null : fmValueOf(r.value)
+      if (JSON.stringify(next) !== JSON.stringify(now)) set[c.key] = next
+    }
+    if (Object.keys(set).length) out.push({ path: n.path, set })
+  }
+  return out
+}
+
 // ------------------------------------------------------------ totals (a view's `summaries`)
 // Under a table, each column can show one total, saved in the view as Obsidian does:
 // summaries: { price: Sum, due: Earliest }.

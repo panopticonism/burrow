@@ -1,6 +1,6 @@
 import { Editor } from './editor.js';
 import { parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
-import { splitFrontmatter, fmSet, fmAdd, fmParse, fmRemove, renameFm, retypeFm, removeFm, orderFm } from './fm.js';
+import { splitFrontmatter, fmSet, fmAdd, fmParse, fmInner, fmRemove, renameFm, retypeFm, removeFm, orderFm } from './fm.js';
 import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
@@ -2258,6 +2258,7 @@ async function doSave() {
     offNote(c.path, content, r.version); offDone(c.path);
     if (c === cur) dbLinesGone(c.path, before, content);
     fmChanged ? propsChanged() : (PROPS.at = 0);
+    if (fmChanged && c === cur) computedForOpen(c).catch(() => {});
     if (c === cur) { refsAfterSave(c); histCall('saved'); }
     headingsAfterSave(c.path, before, content);
     if (c.seq === seq) { c.dirty = false; if (c === cur) setStatus('Saved'); }
@@ -2811,6 +2812,9 @@ async function updateProp(path, key, value) {
   }
   if (cur && !cur.file && cur.path === path && !cur.dirty) await reloadNote();
   propsChanged();
+  // a cell edited in a table: that row's saved formulas follow
+  const d = dbOf(path);
+  if (d && editAt(d.bp)) COL.computeRows(d.bp, d.dir, [path]).catch(() => {});
 }
 // Row templates: the pages in a database's Templates folder (Trips/Templates/Packing.md). A new row
 // from one gets its text and properties, the view's own properties added where the template has none,
@@ -2864,7 +2868,25 @@ async function dbFields(path) {
     const f = B.propertyField(config, notes, 'note.' + k);
     if (f.type === 'select' || f.type === 'multiselect') out.set(k, { type: f.type, options: f.options.map(o => ({ value: o.value, color: o.color })) });
   }
+  for (const c of B.computedCols(config)) out.set(c.key, { type: 'computed', computed: c.sheet || c.expr });
   return out;
+}
+// A page in a database with saved formulas: after its properties change, the formulas' values in
+// it are worked out again and put in the editor (and saved with it). Not while a property is being typed.
+async function computedForOpen(c) {
+  const d = dbOf(c.path);
+  if (!d || !editAt(c.path)) return;
+  const [B, text, rows] = await Promise.all([import('./bases.js'), baseText(d.bp), propsRows()]);
+  const config = B.parseBase(text || '').config || {};
+  if (!B.computedCols(config).length || c !== cur || !editor || editor.propEditing || editor.propDraft) return;
+  const fm = editor.doc.frontmatter || '', res = B.makeResolver(allPaths());
+  const all = B.toNotes(rows.filter(r => r.path !== c.path).concat({ ...(rows.find(r => r.path === c.path) || {}), path: c.path, fm: fmInner(fm) }), res);
+  const me = all.filter(n => n.path === c.path);
+  const ups = B.computeUpdates(config, me, { notes: all, resolve: res, thisPath: d.bp, basePath: d.bp, now: new Date() });
+  if (!ups.length || c !== cur || editor.doc.frontmatter !== (fm || null) && editor.doc.frontmatter !== fm) return;
+  let next = fm;
+  for (const [k, v] of Object.entries(ups[0].set)) next = fm ? fmSet(next, k, v) : fmAdd(next, k, v);
+  editor.propStep(next);
 }
 // the database a page is a row of: its .base path and folder, or null
 function dbOf(path) {
@@ -2884,7 +2906,7 @@ async function editBaseFile(bp, make) {
     catch (e) { if (e.status !== 409 || i >= 2) throw e; }
   }
 }
-const COL = columns({ page: () => cur, api, askConfirm, base, baseText, editBaseFile, flush, orderFm, propsChanged, propsRows, reloadNote, removeFm, renameFm, retypeFm, splitFrontmatter, templatesIn, toast, toastErr });
+const COL = columns({ page: () => cur, allPaths, fmAdd, fmSet, api, askConfirm, base, baseText, editBaseFile, flush, orderFm, propsChanged, propsRows, reloadNote, removeFm, renameFm, retypeFm, splitFrontmatter, templatesIn, toast, toastErr });
 
 async function refreshFields() {
   const seq = ++fieldsSeq, path = cur && !cur.file ? cur.path : null;
@@ -2926,6 +2948,8 @@ function baseData(path) {
       if (!await COL.confirmRemove(key, base(path).replace(/\.base$/i, ''), Math.max(await COL.countWith(all, key), 1), used)) return false;
       return () => COL.removeRows(all, key);
     } : null,
+    // saved formulas: worked out and written into the rows that differ (`only`: some paths)
+    computeRows: editAt(path) ? (only, say) => COL.computeRows(path, parentOf(path), only, say) : null,
     newDay: manageIn(parentOf(path)) ? tpl => newDay(parentOf(path), tpl) : null,
     deleteRow: S.canManage ? p => deleteRow(p) : null,
     duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,

@@ -1,7 +1,7 @@
 // spreadsheet-style formula columns and table totals
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sheetToExpr, sheetOf, summarize, evaluate, toNotes, parseBase, runView } from '../web/bases.js'
+import { sheetToExpr, sheetOf, summarize, evaluate, toNotes, parseBase, runView, computedCols, computeUpdates, fmValueOf } from '../web/bases.js'
 
 const cols = [{ id: 'file.name', label: 'Name' }, { id: 'price', label: 'Price' }, { id: 'qty', label: 'Qty' },
   { id: 'start', label: 'start' }, { id: 'due', label: 'Due date' }, { id: 'done', label: 'done' }, { id: 'formula.total', label: 'total' }]
@@ -83,4 +83,26 @@ test('a view passes its summaries through', () => {
   const b = parseBase('views:\n  - type: table\n    name: T\n    order: [file.name, price]\n    summaries:\n      price: Sum\n')
   const r = runView(b.config, notes, { viewName: 'T' })
   assert.deepEqual(r.view.summaries, { price: 'Sum' })
+})
+
+test('saved formulas: what each page needs written', () => {
+  const cfg = parseBase('properties:\n  days:\n    computed: (date(note["end"]) - date(note["start"])).days\n    sheet: =DAYS(End, Start)\n  note.label:\n    computed: note["who"].toString() + "!"\n  formula.x:\n    computed: 1\n').config
+  assert.deepEqual(computedCols(cfg).map(c => c.key), ['days', 'label'])
+  const ns = toNotes([
+    { path: 'D/a.md', fm: 'start: 2026-12-01\nend: 2026-12-15\nwho: Jo\n' },
+    { path: 'D/b.md', fm: 'start: 2026-12-01\nend: 2026-12-03\ndays: 2\nlabel: Sam!\nwho: Sam\n' },
+    { path: 'D/c.md', fm: 'who: Kim\ndays: 5\n' },
+  ])
+  const ups = computeUpdates(cfg, ns)
+  assert.deepEqual(ups, [
+    { path: 'D/a.md', set: { days: 14, label: 'Jo!' } },
+    // no dates: the old value goes
+    { path: 'D/c.md', set: { days: null, label: 'Kim!' } },
+  ])
+  assert.deepEqual(computeUpdates(cfg, ns, {}, ['D/b.md']), [])
+  const d = new Date(2026, 11, 1); d.dateOnly = true
+  assert.equal(fmValueOf(d), '2026-12-01')
+  assert.equal(fmValueOf(2.5), 2.5)
+  assert.equal(fmValueOf(''), null)
+  assert.deepEqual(fmValueOf(['a', null, 'b']), ['a', 'b'])
 })
