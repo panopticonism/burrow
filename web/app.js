@@ -3361,11 +3361,11 @@ const SET_CTX = {
 // ---------- claiming a link ----------
 // The page a signed-in account sees on someone else's link. Add: it becomes a share with that
 // account (in its sidebar, under Shared with you) and the link opens nothing for anyone else.
-// Just look: the link opens as it would for anyone. Resolves true once it has moved on.
+// View only: the link opens as it would for anyone. Resolves true once it has moved on.
 function askClaim(name) {
   return new Promise(done => {
     const add = el('button.btn.primary.wide', { type: 'button', text: 'Add to my space' });
-    const look = el('button.btn.wide', { type: 'button', text: 'Just look', onclick: () => done(false) });
+    const look = el('button.btn.wide', { type: 'button', text: 'View only', onclick: () => done(false) });
     const err = el('p.err', { role: 'alert' });
     add.onclick = async () => {
       add.disabled = true; look.disabled = true; err.textContent = '';
@@ -3373,7 +3373,7 @@ function askClaim(name) {
       catch (e) { add.disabled = false; look.disabled = false; err.textContent = e.message; return; }
       done(true); location.replace('/');
     };
-    card(`Add “${name}” to your space?`, 'It shows up in your sidebar, under Shared with you. After that, this link doesn’t open for anyone else.', err, el('div.stack', {}, add, look));
+    card(`Add “${name}” to your space?`, 'It shows up in your sidebar, under Shared with you. After that, this link doesn’t open for anyone else.', el('div.stack', {}, add, look, err));
   });
 }
 
