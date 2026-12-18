@@ -421,13 +421,13 @@ async fn escapes_on_every_endpoint() {
     let reshare: [(H, Value); 9] = [
         (t.s(), json!({ "to_username": "owner", "perm": "edit", "items": [{ "path": "Garden" }] })),
         (t.s(), json!({ "to_username": "owner", "perm": "edit", "items": [{ "path": "Garden/Spring.md" }] })),
-        (t.s(), json!({ "name": "x", "perm": "edit", "items": [{ "path": "Garden" }] })),
+        (t.s(), json!({ "legacy": true, "name": "x", "perm": "edit", "items": [{ "path": "Garden" }] })),
         (t.s(), json!({ "path": "Page.md", "perm": "read" })),
         (t.m(), json!({ "to_username": "sam", "perm": "edit", "items": [{ "path": "Recipes" }] })),
         (t.m(), json!({ "path": "Recipes (2)", "perm": "read" })),
         (t.o(), json!({ "to_username": "sam", "perm": "edit", "items": [{ "path": ".shared/Garden" }] })),
         (t.o(), json!({ "path": ".shared/Page.md", "perm": "read" })),
-        (t.o(), json!({ "name": "x", "perm": "read", "items": [{ "path": ".shared/Garden/Spring.md" }] })),
+        (t.o(), json!({ "legacy": true, "name": "x", "perm": "read", "items": [{ "path": ".shared/Garden/Spring.md" }] })),
     ];
     for (h, body) in &reshare {
         let r = t.post("/api/shares", h, body.clone()).await;
@@ -461,7 +461,7 @@ async fn escapes_on_every_endpoint() {
     assert_eq!(t.post("/api/users/lookup", &both, json!({ "username": "sam" })).await.s, 403);
     assert_eq!(t.get("/api/people/recent", &anon()).await.s, 401);
     // The owner can't link a user's link to an account.
-    let person = t.post("/api/shares", &t.m(), json!({ "name": "Kim", "perm": "read", "items": [{ "path": "My notes/Garden" }] })).await.v["token"].as_str().unwrap().to_string();
+    let person = t.post("/api/shares", &t.m(), json!({ "legacy": true, "name": "Kim", "perm": "read", "items": [{ "path": "My notes/Garden" }] })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(t.post("/api/users", &t.o(), json!({ "username": "kim", "password": "kim-pass-12", "share": person })).await.s, 400);
 }
 
@@ -509,13 +509,55 @@ async fn claiming_a_link() {
 }
 
 #[tokio::test]
+async fn invites() {
+    let t = setup("invites").await;
+    let body = |name: &str| json!({ "name": name, "perm": "edit", "items": [{ "path": "Recipes" }, { "path": "Secret.md", "perm": "read" }] });
+    let with = |c: H, tok: &str| -> H { c.into_iter().chain(sh(tok)).collect() };
+    let tok = t.post("/api/shares", &t.o(), body("Kim")).await.v["token"].as_str().unwrap().to_string();
+    // A visitor sees who it's from and what's on it, never its name, and can't open anything.
+    let i = t.get("/api/share-info", &sh(&tok)).await.v;
+    assert_eq!((i["kind"].as_str(), i["from"].as_str(), i["signup"].as_bool(), i["claim"].as_bool(), i["mine"].as_bool()), (Some("invite"), Some("Owner"), Some(true), Some(false), Some(false)));
+    assert_eq!(i["items"], json!([{ "label": "Recipes", "is_dir": true }, { "label": "Secret.md", "is_dir": false }]));
+    assert!(!i.to_string().contains("Kim"));
+    assert_eq!(t.get("/api/tree", &sh(&tok)).await.s, 403);
+    assert_eq!(t.note("Recipes/Pancakes.md", &sh(&tok)).await.s, 403);
+    // Its maker is told it's theirs; a signed-in user may accept it.
+    assert_eq!(t.get("/api/share-info", &with(t.o(), &tok)).await.v["mine"], true);
+    assert_eq!(t.get("/api/share-info", &with(t.m(), &tok)).await.v["claim"], true);
+    // Maja accepts: the owner's Recipes (edit) and Secret.md (read) are hers; the invite is used up.
+    assert_eq!(t.post("/api/links/claim", &t.m(), json!({ "token": tok })).await.s, 200);
+    let me = t.get("/api/me", &t.m()).await.v;
+    let items: Vec<_> = me["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap(), i["perm"].as_str().unwrap())).collect();
+    assert_eq!(items, [("My notes", "edit"), ("Recipes", "edit"), ("Secret.md", "read")]);
+    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.s, 410);
+    assert_eq!(t.post("/api/links/claim", &t.s(), json!({ "token": tok })).await.s, 410);
+    // Making an account with an invite: the account gets what's on it, the invite is used up.
+    let lee = t.post("/api/shares", &t.o(), body("Lee")).await.v["token"].as_str().unwrap().to_string();
+    let r = t.post("/api/signup", &sh(&lee), json!({ "username": "lee", "password": "lee-pass-12" })).await;
+    assert_eq!(r.s, 200, "{}", r.body);
+    let lee_h: H = vec![("Cookie".into(), format!("{SESSION_COOKIE}={}", r.cookie.unwrap()))];
+    let items = t.get("/api/me", &lee_h).await.v["items"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(items, ["My notes", "Recipes", "Secret.md"]);
+    assert_eq!(t.get("/api/share-info", &sh(&lee)).await.s, 410);
+    assert_eq!(t.post("/api/signup", &sh(&lee), json!({ "username": "lee2", "password": "lee-pass-12" })).await.s, 410);
+    // In the owner's Sharing they're people now; no invites are left.
+    let list = t.get("/api/shares", &t.o()).await.v;
+    let kinds: Vec<_> = list.as_array().unwrap().iter().map(|s| (s["kind"].as_str().unwrap(), s["to"]["username"].as_str())).collect();
+    assert_eq!(kinds, [("account", Some("maja")), ("account", Some("lee"))]);
+    // A user's invite: another user accepts it; the owner isn't asked.
+    let m = t.post("/api/shares", &t.m(), json!({ "name": "Sam", "perm": "read", "items": [{ "path": "My notes/Garden" }] })).await.v["token"].as_str().unwrap().to_string();
+    assert_eq!(t.get("/api/share-info", &with(t.o(), &m)).await.v["claim"], false);
+    assert_eq!(t.post("/api/links/claim", &t.s(), json!({ "token": m })).await.s, 200);
+}
+
+#[tokio::test]
 async fn nobody_shares_all_their_notes() {
     let t = setup("all").await;
     // The owner's whole vault and a user's whole My notes: not as a link, a personal link, an
     // account share or an added item. Their folders and pages still can be.
     for (who, all) in [(t.o(), ""), (t.m(), "My notes")] {
         assert_eq!(t.post("/api/shares", &who, json!({ "path": all, "perm": "read" })).await.s, 400);
-        assert_eq!(t.post("/api/shares", &who, json!({ "name": "Kim", "perm": "read", "items": [{ "path": all }] })).await.s, 400);
+        assert_eq!(t.post("/api/shares", &who, json!({ "legacy": true, "name": "Kim", "perm": "read", "items": [{ "path": all }] })).await.s, 400);
         assert_eq!(t.post("/api/shares", &who, json!({ "to_username": "sam", "perm": "read", "items": [{ "path": all }] })).await.s, 400);
     }
     assert_eq!(t.post("/api/shares", &t.m(), json!({ "path": "My notes/Diary.md", "perm": "read" })).await.s, 200);
@@ -559,7 +601,7 @@ async fn owner_never_sees_user_to_user_shares() {
     assert_eq!(tokens(t.m()).await, [b["token"].as_str().unwrap(), c["token"].as_str().unwrap()]);
     assert_eq!(tokens(t.s()).await, [d["token"].as_str().unwrap()]);
     // Users' links too, with their own names, stay out of the owner's lists.
-    let grandma = t.post("/api/shares", &t.m(), json!({ "name": "Grandma", "perm": "edit", "items": [{ "path": "My notes/Garden" }] })).await;
+    let grandma = t.post("/api/shares", &t.m(), json!({ "legacy": true, "name": "Grandma", "perm": "edit", "items": [{ "path": "My notes/Garden" }] })).await;
     assert_eq!(grandma.s, 200, "{}", grandma.body);
     assert_eq!((grandma.v["kind"].as_str(), grandma.v["items"][0]["path"].as_str()), (Some("person"), Some("My notes/Garden")));
     let gtok = grandma.v["token"].as_str().unwrap().to_string();
@@ -653,7 +695,7 @@ async fn sharer_moves_and_deletes_and_account_deletion() {
     assert_eq!(t.put_note(".shared/Yard/Spring.md", &t.o(), "x").await, 403);
     assert_eq!(t.post("/api/shares/update", &t.m(), json!({ "token": c["token"], "expires_at": 9999999999u64 })).await.s, 400);
     // Deleting Maja: every share by her and to her goes, and her links.
-    let link = t.post("/api/shares", &t.m(), json!({ "name": "Kim", "perm": "read", "items": [{ "path": "My notes/Yard" }] })).await.v["token"].as_str().unwrap().to_string();
+    let link = t.post("/api/shares", &t.m(), json!({ "legacy": true, "name": "Kim", "perm": "read", "items": [{ "path": "My notes/Yard" }] })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(t.get("/api/tree", &sh(&link)).await.s, 200);
     let id = t.uid("maja");
     assert_eq!(t.post("/api/users/delete", &t.o(), json!({ "id": id })).await.s, 200);
@@ -675,8 +717,8 @@ async fn the_two_signup_switches() {
     let t = &t0;
     let s = t.get("/api/settings", &t.o()).await.v;
     assert_eq!((s["signup"].as_bool(), s["signup_user_links"].as_bool()), (Some(true), Some(false)));
-    let users_link = t.post("/api/shares", &t.m(), json!({ "name": "Kim", "perm": "read", "items": [{ "path": "My notes/Garden" }] })).await.v["token"].as_str().unwrap().to_string();
-    let owners_link = t.post("/api/shares", &t.o(), json!({ "name": "Lee", "perm": "read", "items": [{ "path": "Recipes" }] })).await.v["token"].as_str().unwrap().to_string();
+    let users_link = t.post("/api/shares", &t.m(), json!({ "legacy": true, "name": "Kim", "perm": "read", "items": [{ "path": "My notes/Garden" }] })).await.v["token"].as_str().unwrap().to_string();
+    let owners_link = t.post("/api/shares", &t.o(), json!({ "legacy": true, "name": "Lee", "perm": "read", "items": [{ "path": "Recipes" }] })).await.v["token"].as_str().unwrap().to_string();
     let su = |tok: String, un: &'static str| async move { t.post("/api/signup", &sh(&tok), json!({ "username": un, "password": "new-pass-12" })).await };
     // Off by default for users' links; the owner's as before.
     assert_eq!(t.get("/api/share-info", &sh(&users_link)).await.v["signup"], false);
@@ -702,7 +744,7 @@ async fn the_two_signup_switches() {
     // And back: the owner's switch on, users' links off.
     t.post("/api/settings", &t.o(), json!({ "signup": true, "signup_user_links": false })).await;
     assert_eq!(su(owners_link, "lee").await.s, 200);
-    let other = t.post("/api/shares", &t.m(), json!({ "name": "Zoe", "perm": "read", "items": [] })).await.v["token"].as_str().unwrap().to_string();
+    let other = t.post("/api/shares", &t.m(), json!({ "legacy": true, "name": "Zoe", "perm": "read", "items": [] })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(su(other, "zoe").await.s, 403);
 }
 

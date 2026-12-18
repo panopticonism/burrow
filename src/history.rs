@@ -536,7 +536,7 @@ mod tests {
     }
 
     fn share(token: &str, path: &str, is_dir: bool, perm: Perm) -> Share {
-        Share { token: token.into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, taken: None }
+        Share { token: token.into(), path: path.into(), is_dir, perm, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, taken: None, invite: false }
     }
 
     fn snaps(root: &Path, real: &str) -> Vec<(u64, String, String)> {

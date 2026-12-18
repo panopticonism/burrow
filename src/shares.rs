@@ -70,6 +70,11 @@ pub struct Share {
     /// it's been claimed rather than that it never existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<String>,
+    /// A person share made as an invite (people-and-links): it opens nothing by itself. Whoever
+    /// gets it signs in or makes an account, and accepting it turns it into an account share
+    /// for them (`taken`). Older person links (false) work as before until migrated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invite: bool,
 }
 
 /// Client namespace of the items shared WITH the owner (they live in users'

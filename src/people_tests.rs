@@ -132,7 +132,7 @@ async fn maja(t: &T) -> String {
         .post(
             "/api/shares",
             None,
-            json!({ "name": "  Maja ", "perm": "edit", "items": [
+            json!({ "legacy": true, "name": "  Maja ", "perm": "edit", "items": [
                 { "path": "Recipes" },
                 { "path": "Work/Recipes", "perm": "read" },
                 { "path": "Work/Plan.md", "perm": "read" },
@@ -455,7 +455,7 @@ async fn owner_moves_and_deletes() {
 async fn management_api() {
     let t = setup("mgmt").await;
     // A person with one item still gets the virtual root.
-    let (s, v) = t.post("/api/shares", None, json!({ "name": "Ola", "perm": "read", "items": [{ "path": "Recipes" }] })).await;
+    let (s, v) = t.post("/api/shares", None, json!({ "legacy": true, "name": "Ola", "perm": "read", "items": [{ "path": "Recipes" }] })).await;
     assert_eq!(s, 200);
     let ola = v["token"].as_str().unwrap().to_string();
     assert_eq!(v["items"], json!([{ "path": "Recipes", "is_dir": true, "perm": "read", "label": "Recipes" }]));
@@ -517,8 +517,8 @@ async fn management_api() {
         assert_eq!(s, 401, "{m} {p}");
     }
     assert_eq!(t.post("/api/shares", None, json!({ "perm": "read" })).await.0, 400);
-    assert_eq!(t.post("/api/shares", None, json!({ "name": "", "perm": "read" })).await.0, 400);
-    let (s, v) = t.post("/api/shares", None, json!({ "name": "Empty", "perm": "read" })).await;
+    assert_eq!(t.post("/api/shares", None, json!({ "legacy": true, "name": "", "perm": "read" })).await.0, 400);
+    let (s, v) = t.post("/api/shares", None, json!({ "legacy": true, "name": "Empty", "perm": "read" })).await;
     assert_eq!((s, v["items"].clone()), (200, json!([])));
 }
 
@@ -558,6 +558,7 @@ fn shares_file_round_trip() {
         by: None,
         claimed: None, to_remote: None,
         taken: None,
+        invite: false,
     };
     crate::shares::save(&f, std::slice::from_ref(&p)).unwrap();
     let raw: Value = serde_json::from_slice(&fs::read(&f).unwrap()).unwrap();

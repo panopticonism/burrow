@@ -40,6 +40,7 @@ fn share(path: &str, is_dir: bool, perm: Perm) -> Share {
         by: None,
         claimed: None, to_remote: None,
         taken: None,
+        invite: false,
     }
 }
 
@@ -208,6 +209,7 @@ fn person(items: &[(&str, bool, Perm)]) -> Share {
         by: None,
         claimed: None, to_remote: None,
         taken: None,
+        invite: false,
     }
 }
 

@@ -241,12 +241,12 @@ function users(ctx, panel) {
     })
     return { row, set }
   }
-  const own = switchRow('signup', 'Let people create an account from their link',
-    'Anyone you gave a personal link can turn it into an account, with private notes only they can see. Links for anyone don’t offer this.',
-    'People can create an account from their link', 'Sign-up from links is off')
-  const theirs = switchRow('signup_user_links', 'Let people create an account from users’ links',
-    'People can share their own notes with a personal link too. With this on, whoever gets one of those links can also turn it into an account here.',
-    'People can create an account from users’ links', 'Sign-up from users’ links is off')
+  const own = switchRow('signup', 'Let people create an account from your invites',
+    'Whoever gets an invite from you can make an account with it, with private notes only they can see. Without this, only people who already have an account can accept.',
+    'People can create an account from your invites', 'Sign-up from your invites is off')
+  const theirs = switchRow('signup_user_links', 'Let people create an account from users’ invites',
+    'Accounts can invite people to their own notes too. With this on, whoever gets one of those invites can make an account here with it.',
+    'People can create an account from users’ invites', 'Sign-up from users’ invites is off')
   const setSw = on => own.set(on)
   const signup = el('div.set-card.set-rows', {}, own.row, theirs.row)
   // the second switch lives in GET /api/settings (off unless it says so)

@@ -155,6 +155,7 @@ input::placeholder { color: var(--faint); }
 .card h1 { font-size: 22px; font-weight: 650; letter-spacing: -.015em; margin: 0 0 6px; text-wrap: balance; }
 .sub { color: var(--muted); margin: 0 0 24px; text-wrap: pretty; }
 .stack { display: grid; gap: 10px; text-align: left; }
+.invite-or { margin: 18px 0 10px; }
 .stack input { height: 38px; }
 .login-hint { margin: -4px 0 2px; font-size: 13px; color: var(--muted); }
 

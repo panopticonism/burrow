@@ -162,11 +162,12 @@ node scripts/icons.mjs      # CHROME=/path/to/chrome if it isn't in the usual pl
 
 Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner and every user can share what they own: the owner their notes, a user the pages and folders in their **My notes**. There are three ways to share.
 
-**With someone who has an account.** Under **People with access**, type their exact username and press Enter (or **Add**). Burrow shows the name that goes with it so you can check it's the right person, then you pick **Can view** or **Can edit** and **Share**. There's no list of accounts to browse: people you've shared with before, and anyone who made an account from your personal link, are suggested as you type, and an unknown username says "No account with that username". What you share shows up in their sidebar under **Shared with you**, grouped by who shared it ("From Maja"). Sharing more with the same person adds to what they already have.
+**With someone who has an account.** Under **People with access**, type their exact username and press Enter (or **Add**). Burrow shows the name that goes with it so you can check it's the right person, then you pick **Can view** or **Can edit** and **Share**. There's no list of accounts to browse: people you've shared with before, and anyone who made an account from your invite, are suggested as you type, and an unknown username says "No account with that username". What you share shows up in their sidebar under **Shared with you**, grouped by who shared it ("From Maja"). Sharing more with the same person adds to what they already have.
 
-**With a personal link.** For someone without an account: each person gets one link of their own, and you add pages, folders and files to it over time.
-- Pick someone from **Add to someone's link**, or **New person link** to create one with a name, default access, optional password and expiry.
-- The link never changes, so they open it once and see everything you share with them later. They see only the items' own names, never where they sit in your notes, and never the name you gave them.
+**With an invite.** For someone without an account here: **Invite them** (or **New invite** in **Sharing**) makes a link with a name, default access, optional password and expiry, and you can add more pages to it from **Add to an invite** until it's accepted.
+- The invite opens nothing by itself. It says "Anna invited you" and what's on it (the items' own names, never where they sit in your notes or the name you gave them), with **Create account** and **Log in and accept**. Someone already signed in gets **Accept** or **Not now**.
+- Accepting uses it up: what was on it becomes a share with their account, in your **Sharing** under People, and the link says "This link has already been claimed" from then on. From then on you share with them by username.
+- Personal links made by an older Burrow keep working as before.
 
 **Anyone with the link.** A one-off link to a single page or folder: **Can view** or **Can edit**, an expiry (never, 1 day, 7 days or 30 days) and an optional password. A folder link shows just that folder; a page link opens the page on its own. Someone signed in with an account here who opens your link is asked **Add "Rome" to your space?** **Add to my space** claims it: it becomes a share with their account (same access, in their sidebar under **Shared with you**, and in your **Sharing** under People), and the link opens nothing for anyone else from then on ("This link has already been claimed"). **View only** opens it like anyone else would, and the link stays open. You aren't asked about your own links, and the owner isn't asked about users' links.
 
@@ -178,15 +179,15 @@ The same rules hold for every kind:
 - Version history shows each person's display name, and "You" for your own edits. A link visitor shows as "Shared link".
 - What users share with each other stays between them. The owner sees only what's shared with the owner.
 
-**Sharing** in the sidebar lists everything you share, and nothing anyone else does: the people with an account (their items, access, and **Remove**), then personal links (a card per person: their link, items and access; **⋯** to rename them or change the default access, expiry or password; **Revoke** to end it all at once), then one-off links. Shares follow the items when you rename or move them, and lose them when you delete them. In your sidebar, items you share carry a small marker (its tooltip says who), and **Share** reads **Shared** on any page someone can see.
+**Sharing** in the sidebar lists everything you share, and nothing anyone else does: the people with an account (their items, access, and **Remove**), then invites that haven't been accepted yet (a card each: the link, items and access; **⋯** to rename it or change the default access, expiry or password; **Revoke** to end it), then one-off links. Shares follow the items when you rename or move them, and lose them when you delete them. In your sidebar, items you share carry a small marker (its tooltip says who), and **Share** reads **Shared** on any page someone can see.
 
 ## Accounts and Settings
 
 Click your name at the bottom of the sidebar to open **Settings**:
 - **Profile:** your display name (shown to others next to your edits and above what you share with them; empty shows "Owner"), username and password, and **Log out**. Leaving the username empty at login also logs you in as the owner.
 - **Users** (the owner): who has an account, **New user** (name, username, password, and optionally their person link), and two switches:
-  - **Let people create an account from their link** (on): personal links you make offer **Create your own space**.
-  - **Let people create an account from users' links** (off): personal links users make offer it too.
+  - **Let people create an account from your invites** (on): your invites offer **Create account**. Off, only people with an account can accept them.
+  - **Let people create an account from users' invites** (off): invites users make offer it too.
 
   Each user's **⋯** resets their password or deletes the account. Deleting keeps their private notes on disk, where no one can open them, and ends everything they shared and everything shared with them.
 - **Claude:** connections that let Claude read and write your notes (see [Connect Claude](#connect-claude)).
@@ -198,7 +199,7 @@ A user logs in with their username and password and gets:
 - **Shared with you**: what others shared with their account, and everything on their person link, grouped by who shared it.
 - **Sharing**, the same as yours, for what they share from My notes.
 
-Anyone with a personal link can turn it into an account from **Create your own space** in the sidebar, as the switches allow. That uses the link up: from then on it opens nothing, for them or anyone else they may have passed it to, and they log in instead. Your **Sharing** list shows it as used, with their username. The same goes for a link you give an account yourself. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
+Anyone with an invite can make an account with it, as the switches allow; the account gets what's on the invite. Anyone with an older personal link can turn it into an account from **Create your own space** in the sidebar. Either way the link is used up: from then on it opens nothing, for them or anyone else they may have passed it to, and they log in instead. Your **Sharing** list shows it as used, with their username. The same goes for a link you give an account yourself. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
 
 When a user shares with you, the owner, it shows up in your sidebar under **Shared with you**, below your notes. These pages live in that user's space, not in your notes folder.
 
@@ -317,7 +318,7 @@ notes/
     ├── trash/                 # deleted items, each with a .json record of where it came from
     ├── spaces/<user id>/      # each user's private My notes
     ├── spaces-trash/<user id>/# what a user deleted from their own notes
-    ├── shares.json            # account shares, person links and links (passwords as salted hashes)
+    ├── shares.json            # account shares, invites and links (passwords as salted hashes)
     ├── users.json             # accounts, your profile and the sign-up switch
     ├── mcp.json               # Claude connections (tokens as SHA-256 hashes)
     ├── peers.json             # connected Burrows and open invites

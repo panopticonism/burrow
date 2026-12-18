@@ -749,6 +749,7 @@ mod tests {
             by: None,
             claimed: None, to_remote: None,
             taken: None,
+            invite: false,
         })
     }
 

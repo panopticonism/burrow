@@ -387,7 +387,16 @@ pub async fn signup(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<Sig
     };
     let st2 = st.clone();
     let token = share.token.clone();
-    let user = blocking(move || create_user(&st2, username, name, &b.password, Some(token), true)).await?;
+    let user = blocking(move || {
+        if !share.invite {
+            return create_user(&st2, username, name, &b.password, Some(token), true);
+        }
+        // an invite: the new account gets what's on it, and the invite is used up
+        let user = create_user(&st2, username, name, &b.password, None, true)?;
+        crate::shares_api::claim_for(&st2, &share, &user.id)?;
+        Ok(user)
+    })
+    .await?;
     let cookie = session_cookie(&st, SessionKind::User(user.id.clone()));
     Ok(([(SET_COOKIE, cookie)], Json(user_json(&st, &user))).into_response())
 }

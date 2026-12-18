@@ -117,7 +117,7 @@ function newPersonForm({ path = null, isDir = false, onCancel, onDone }) {
   const exp = dropdown(EXPIRY, { label: 'Expiry' });
   const pw = el('input', { type: 'password', placeholder: 'Password (optional)', autocomplete: 'new-password', 'aria-label': 'Link password (optional)' });
   const err = el('p.err.np-err', { role: 'alert' });
-  const ok = el('button.btn.primary', { type: 'submit', text: 'Create link' });
+  const ok = el('button.btn.primary', { type: 'submit', text: 'Create invite' });
   const f = el('form.np', {
     onsubmit: async e => {
       e.preventDefault();
@@ -130,7 +130,7 @@ function newPersonForm({ path = null, isDir = false, onCancel, onDone }) {
       } catch (x) { err.textContent = x.message; ok.disabled = false; }
     },
   },
-  el('div.np-title', {}, el('strong', { text: 'New person' }), el('span.muted', { text: 'They get their own link. Anything you share with them later shows up there.' })),
+  el('div.np-title', {}, el('strong', { text: 'New invite' }), el('span.muted', { text: 'For someone without an account here. It works once: they make an account or log in, and what’s on it is theirs.' })),
   name, el('div.np-row', {}, perm, exp), pw, err,
   el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => onCancel && onCancel() }), ok));
   setTimeout(() => name.focus());
@@ -139,7 +139,7 @@ function newPersonForm({ path = null, isDir = false, onCancel, onDone }) {
 function personCreated(s, onDone) {
   const { inp, copy } = linkField(s);
   const box = el('div.np.np-done', {},
-    el('div.np-title', {}, el('strong', { text: s.name + '’s link' }), el('span.muted', { text: `Send this to ${s.name}. It stays the same as you share more with them.` })),
+    el('div.np-title', {}, el('strong', { text: 'Invite for ' + s.name }), el('span.muted', { text: `Send this to ${s.name}. Once they accept it, you share with their account and this link stops working.` })),
     el('div.link-actions', {}, inp, copy),
     el('div.np-actions', {}, el('button.btn.primary', { type: 'button', text: 'Done', onclick: () => onDone && onDone(s) })));
   setTimeout(() => copyLink(inp, copy));
@@ -322,8 +322,8 @@ function shareDialog(path, isDir) {
     const has = new Set(rows.filter(s => isPerson(s) && grantFor(s, path).path === path).map(s => s.token));
     const others = all.filter(s => isPerson(s) && !has.has(s.token)).sort((a, b) => a.name.localeCompare(b.name));
     const n = s => sharesItems(s).length;
-    const add = dropdown([...others.map(s => [s.token, s.name, n(s) ? n(s) + ' item' + (n(s) === 1 ? '' : 's') : 'Nothing yet']), ...(others.length ? [null] : []), ['new', 'New person link']],
-      { placeholder: others.length ? 'Add to someone’s link' : 'Share with a personal link', label: 'Add to a person’s link', cls: 'dd-add' });
+    const add = dropdown([...others.map(s => [s.token, s.name, n(s) ? n(s) + ' item' + (n(s) === 1 ? '' : 's') : 'Nothing yet']), ...(others.length ? [null] : []), ['new', 'New invite']],
+      { placeholder: others.length ? 'Add to an invite' : 'Invite someone', label: 'Add to an invite', cls: 'dd-add' });
     add.addEventListener('change', async () => {
       const v = add.value; add.value = null;
       if (v === 'new') return openNew();
@@ -334,7 +334,7 @@ function shareDialog(path, isDir) {
         toast(`Shared with ${s.name}`, null, { label: 'Copy link', run: async () => toast(await copyText(shareUrl(s)) ? `Copied ${s.name}’s link` : 'Couldn’t copy the link') });
       } catch (e) { toastErr(e); }
     });
-    fill(addHost, el('div.pl-add', {}, el('span.pl-or', { text: 'No account? Send a personal link' }), add));
+    fill(addHost, el('div.pl-add', {}, el('span.pl-or', { text: 'No account? Invite them' }), add));
   }
   function openNew() {
     fill(addHost, newPersonForm({ path, isDir, onCancel: () => { fill(addHost); refresh(); }, onDone: () => { fill(addHost); refresh(); } }));
@@ -382,17 +382,17 @@ function sharedLinks() {
       const ps = all.filter(isPerson).sort((a, b) => a.name.localeCompare(b.name));
       const ls = all.filter(s => shareKind(s) === 'link').sort((a, b) => b.created_at - a.created_at);
       fill(accts, as.length ? as.map(s => accountCard(s, refresh, d)) : el('p.muted', { text: 'Share a page or folder with someone who has an account here: open Share and type their username.' }));
-      fill(people, ps.length ? ps.map(s => personCard(s, refresh, d)) : el('p.muted', { text: 'For someone without an account: give them their own link, then add pages and folders to it from Share.' }));
+      fill(people, ps.length ? ps.map(s => personCard(s, refresh, d)) : el('p.muted', { text: 'For someone without an account here: an invite works once. They make an account or log in, and from then on you share with their account.' }));
       fill(list, ls.length ? ls.map(s => linkRow(s, refresh, true)) : el('p.muted', { text: 'No links. Use Share on a page or folder to create one anyone can open.' }));
     } catch (e) { fill(accts, el('p.err', { text: e.message })); }
   };
   const newBtn = el('button.btn.small.new-link', {
     type: 'button',
     onclick: () => { newBtn.hidden = true; fill(newHost, newPersonForm({ onCancel: () => { fill(newHost); newBtn.hidden = false; }, onDone: () => { fill(newHost); newBtn.hidden = false; refresh(); } })); },
-  }, el('span', { html: I.plus }), 'New person');
+  }, el('span', { html: I.plus }), 'New invite');
   const d = modal('Sharing',
     el('h3.first', { text: 'People' }), accts,
-    el('h3', {}, el('span', { text: 'Personal links' }), newBtn), newHost, people,
+    el('h3', {}, el('span', { text: 'Invites' }), newBtn), newHost, people,
     el('h3', { text: 'Links' }), list);
   d.classList.add('dlg-share', 'dlg-wide');
   refresh();

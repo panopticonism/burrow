@@ -268,6 +268,9 @@ impl AppState {
     fn scope_unlocked(&self, h: &HeaderMap) -> ApiResult<Scope> {
         if let Some(share) = self.header_share(h) {
             let share = share?;
+            if share.invite && share.claimed.is_none() {
+                return Err(ApiError::forbidden("This is an invite: accept it to open what’s on it."));
+            }
             if !self.share_unlocked(h, &share) {
                 return Err(ApiError::unauthorized("password"));
             }
@@ -309,6 +312,9 @@ impl AppState {
             return self.scope(h);
         };
         let share = self.find_share_for(token, h)?;
+        if share.invite && share.claimed.is_none() {
+            return Err(ApiError::forbidden("This is an invite: accept it to open what’s on it."));
+        }
         if !self.share_unlocked(h, &share) {
             return Err(ApiError::unauthorized("password"));
         }

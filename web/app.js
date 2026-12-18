@@ -350,6 +350,7 @@ function showUnlock(msg) {
   card(shareTitle(), msg || 'This shared link is protected. Enter its password to continue.', pwForm('Unlock', async pw => {
     await api('POST', '/api/share-unlock', { password: pw });
     S.info = await shareInfo();
+    if (S.info.kind === 'invite') return showInvite();
     start();
   }));
 }
@@ -382,7 +383,7 @@ async function boot() {
         // a used personal link, opened by the account it became: on to its notes
         if (S.info.used) return location.replace('/');
         // signed in, on someone's link: add it to your space (it's yours then), or just look
-        if (S.info.claim && await askClaim(S.info.name)) return;
+        if (S.info.kind !== 'invite' && S.info.claim && await askClaim(S.info.name)) return;
       }
       catch (e) {
         if (S.remote) return remoteGone(e);
@@ -392,6 +393,7 @@ async function boot() {
         throw e;
       }
       if (S.info.locked) return showUnlock();
+      if (S.info.kind === 'invite') return showInvite();
       start();
     } else {
       let me;
@@ -701,7 +703,7 @@ function updateShareBtn() {
   b.replaceChildren(...(all.length ? [el('span.sh-btn-ico', { html: all.some(x => x.e.people.length) ? I.people : I.link }), 'Shared'] : ['Share']));
   b.title = all.map(x => sharedText(x.e) + (x.path === cur.path ? '' : ' (through “' + label(x.path, true) + '”)')).join('\n');
 }
-const shareTitle = () => (S.info && S.info.kind === 'person' ? 'Shared with you' : S.info.name);
+const shareTitle = () => (S.info && S.info.kind === 'person' ? 'Shared with you' : S.info && S.info.kind === 'invite' ? 'An invite' : S.info.name);
 const NOT_YOURS = 'Only the owner can share this';
 
 
@@ -3377,6 +3379,36 @@ function askClaim(name) {
   });
 }
 
+// ---------- invites ----------
+// "Anna invited you": accept it signed in (it becomes a share with your account, the invite is
+// used up), or make an account with it, or log in first. It opens nothing by itself.
+function showInvite() {
+  const i = S.info, names = (i.items || []).map(x => x.is_dir ? x.label : x.label.replace(/\.md$/i, ''));
+  const what = names.length ? (names.length < 3 ? names.join(' and ') : names.slice(0, 2).join(', ') + ` and ${names.length - 2} more`) : 'some of their notes';
+  const title = `${i.from} invited you`;
+  if (i.mine) return card(title, 'This is your own invite. Send it to the person you made it for; it works once.', el('a.btn.wide', { href: '/', text: 'Back to my notes' }));
+  if (i.claim) {
+    const ok = el('button.btn.primary.wide', { type: 'button', text: 'Accept' });
+    const err = el('p.err', { role: 'alert' });
+    ok.onclick = async () => {
+      ok.disabled = true; err.textContent = '';
+      try { await api('POST', '/api/links/claim', { token: S.token }, { noShare: true }); }
+      catch (e) { ok.disabled = false; err.textContent = e.message; return; }
+      location.replace('/');
+    };
+    return card(title, `To ${what}. Accept it and it shows up in your sidebar, under Shared with you.`, el('div.stack', {}, ok, el('a.btn.wide', { href: '/', text: 'Not now' }), err));
+  }
+  if (i.signed_in) return card(title, 'This invite is for someone else.', el('a.btn.wide', { href: '/', text: 'Back to my notes' }));
+  const login = pwForm('Log in and accept', async (pw, username) => {
+    await api('POST', '/api/login', username ? { username, password: pw } : { password: pw }, { noShare: true });
+    await boot();
+  }, { user: true });
+  card(title, `To ${what}. ${i.signup ? 'Make an account to accept it, or log in if you have one.' : 'Log in to accept it.'}`,
+    i.signup && el('div.stack', {}, el('button.btn.primary.wide', { type: 'button', text: 'Create account', onclick: signupDialog })),
+    i.signup && el('p.sub.invite-or', { text: 'Already have an account?' }),
+    login);
+}
+
 // ---------- sign-up from a person link ----------
 // A visitor on a person link (when the owner allows it) can turn the link into an account with a space of their own.
 function joinFoot() {
@@ -3415,7 +3447,7 @@ function signupDialog() {
       } catch (x) {
         ok.disabled = false;
         if (x.status === 409 && /taken|exists|in use/i.test(x.message)) return bad('That username is taken. Pick another one.', un);
-        if (x.status === 409) return bad('This link already belongs to an account. Log in instead.', un);
+        if (x.status === 409 || x.status === 410) return bad('This link has already been claimed. Log in instead.', un);
         if (x.status === 403) return bad('Accounts can’t be created from this link right now.', un);
         if (x.status === 429) return bad('Too many tries. Wait a minute, then try again.', un);
         return bad(x.message, un);
@@ -3432,7 +3464,7 @@ function signupDialog() {
   err,
   el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), ok));
   const d = modal('Create your own space',
-    el('p.confirm-text.dlg-lead', { text: 'You get My notes for pages of your own. Only you can see them. Everything shared with you stays in the sidebar, and this link keeps working.' }), f);
+    el('p.confirm-text.dlg-lead', { text: 'You get My notes for pages of your own. Only you can see them. What was shared with you shows up in the sidebar.' }), f);
   d.classList.add('dlg-form');
   setTimeout(() => name.focus());
 }

@@ -85,7 +85,9 @@ fn used_link(st: &AppState, h: &HeaderMap) -> Option<Value> {
 /// made by someone else. The owner never claims: their own links are theirs already, and they
 /// don't take over users' links.
 pub(crate) fn can_claim(st: &AppState, h: &HeaderMap, s: &Share) -> bool {
-    if s.is_person() || s.to_remote.is_some() || s.claimed.is_some() || s.taken.is_some() || s.path.is_empty() {
+    // an invite, or a plain link to a page, folder or file
+    let kind_ok = if s.is_person() { s.invite } else { !s.path.is_empty() };
+    if !kind_ok || s.to_remote.is_some() || s.claimed.is_some() || s.taken.is_some() {
         return false;
     }
     match st.session_kind(h) {
@@ -105,6 +107,27 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
     }
     let s = require_header_share(&st, &headers)?;
     let locked = !st.share_unlocked(&headers, &s);
+    if s.invite {
+        // who it's from and what's on it (names only, once unlocked); never the name it was given
+        let (from, signup) = {
+            let u = st.users.lock().unwrap();
+            let on = if s.by.is_none() { u.signup } else { u.signup_user_links };
+            (u.display_name(s.by.as_deref()), on && !locked)
+        };
+        let items: Vec<Value> = if locked { Vec::new() } else { Scope::for_share(&s).roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file })).collect() };
+        let me = st.session_kind(&headers);
+        let signed_in = matches!(me, Some(SessionKind::Owner | SessionKind::User(_)));
+        let mine = match &me {
+            Some(SessionKind::Owner) => s.by.is_none(),
+            Some(SessionKind::User(id)) => s.by.as_deref() == Some(id.as_str()),
+            _ => false,
+        };
+        return Ok(Json(json!({
+            "name": null, "kind": "invite", "from": from, "items": items, "locked": locked,
+            "signup": signup && !signed_in, "signed_in": signed_in, "mine": mine,
+            "claim": !locked && can_claim(&st, &headers, &s),
+        })));
+    }
     if s.is_person() {
         // Item names only once unlocked; real paths never.
         let items: Vec<Value> = if locked {

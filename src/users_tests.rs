@@ -161,7 +161,7 @@ async fn setup(tag: &str) -> T {
 /// A person share for Maja: an edit folder, a clashing read folder, a read page.
 async fn maja_share(t: &T) -> String {
     let r = t
-        .post("/api/shares", &t.own(), json!({ "name": "Maja", "perm": "edit", "items": [
+        .post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Maja", "perm": "edit", "items": [
             { "path": "Recipes" }, { "path": "Work/Recipes", "perm": "read" }, { "path": "Work/Plan.md", "perm": "read" }
         ]}))
         .await;
@@ -241,12 +241,12 @@ async fn signup_rules() {
     let leg = t.post("/api/shares", &t.own(), json!({ "path": "Recipes", "perm": "edit" })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(su(sh(&leg), good.clone()).await.s, 403);
     assert!(t.get("/api/share-info", &sh(&leg)).await.v.get("account").is_none()); // legacy share-info unchanged
-    let locked = t.post("/api/shares", &t.own(), json!({ "name": "Lock", "perm": "read", "password": "pw", "items": [] })).await.v["token"].as_str().unwrap().to_string();
+    let locked = t.post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Lock", "perm": "read", "password": "pw", "items": [] })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(su(sh(&locked), good.clone()).await.s, 403);
     assert_eq!(t.get("/api/share-info", &sh(&locked)).await.v["signup"], false);
     assert_eq!(su(sh("nope"), good.clone()).await.s, 404);
     assert_eq!(su(anon(), good.clone()).await.s, 404);
-    let exp = t.post("/api/shares", &t.own(), json!({ "name": "Exp", "perm": "read", "items": [], "expires_at": auth::now() + 1 })).await.v["token"].as_str().unwrap().to_string();
+    let exp = t.post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Exp", "perm": "read", "items": [], "expires_at": auth::now() + 1 })).await.v["token"].as_str().unwrap().to_string();
     // Switched off.
     assert_eq!(t.post("/api/settings", &t.own(), json!({ "signup": false })).await.v["signup"], false);
     assert_eq!(su(sh(&tok), good.clone()).await.s, 403);
@@ -448,7 +448,7 @@ async fn owner_only_endpoints() {
     // "My notes" are refused (403), and link visitors still get 401.
     let share_cases: [(&str, &str, Value, u16); 6] = [
         ("GET", "/api/shares", Value::Null, 200),
-        ("POST", "/api/shares", json!({ "name": "x", "perm": "edit", "items": [{ "path": "Private" }] }), 403),
+        ("POST", "/api/shares", json!({ "legacy": true, "name": "x", "perm": "edit", "items": [{ "path": "Private" }] }), 403),
         ("POST", "/api/shares/items", json!({ "token": tok, "add": [{ "path": "My notes/Garden" }] }), 404),
         ("POST", "/api/shares/update", json!({ "token": tok, "name": "x" }), 404),
         ("POST", "/api/shares/delete", json!({ "token": tok }), 404),
@@ -491,7 +491,7 @@ async fn owner_only_endpoints() {
     // Users can't create shares or users even with a share header naming their own link.
     let mut both = ck(&u);
     both.extend(sh(&tok));
-    assert_eq!(t.post("/api/shares", &both, json!({ "name": "x", "perm": "edit", "items": [] })).await.s, 403);
+    assert_eq!(t.post("/api/shares", &both, json!({ "legacy": true, "name": "x", "perm": "edit", "items": [] })).await.s, 403);
 }
 
 #[tokio::test]
@@ -784,7 +784,7 @@ async fn history_and_trash_labels() {
     assert_eq!(l[0].1, "You"); // p1, as the user
     assert_eq!(l[1].1, "You"); // p2, through the link before she signed up
     // Others see her edits only by name.
-    let other = t.post("/api/shares", &t.own(), json!({ "name": "Kim", "perm": "edit", "items": [{ "path": "Recipes" }] })).await.v["token"].as_str().unwrap().to_string();
+    let other = t.post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Kim", "perm": "edit", "items": [{ "path": "Recipes" }] })).await.v["token"].as_str().unwrap().to_string();
     let r = t.get("/api/history?path=Recipes%2FPancakes.md", &sh(&other)).await;
     assert!(!r.body.contains(&id) && !r.body.contains(&tok[..8]), "{}", r.body);
     assert_eq!(labels(&r.v)[0], ("user".to_string(), "Maja".to_string()));
@@ -910,7 +910,7 @@ async fn owner_cannot_reach_private_notes() {
             ("/api/move", json!({ "from": "Links.md", "to": format!("{n}/Links.md") })),
             ("/api/delete", json!({ "path": n })),
             ("/api/shares", json!({ "path": n, "perm": "read" })),
-            ("/api/shares", json!({ "name": "Spy", "perm": "read", "items": [{ "path": n }] })),
+            ("/api/shares", json!({ "legacy": true, "name": "Spy", "perm": "read", "items": [{ "path": n }] })),
             ("/api/shares/items", json!({ "token": tok, "add": [{ "path": n }] })),
             ("/api/history/restore", json!({ "path": n, "id": "1", "version": "x" })),
             ("/api/trash/restore", json!({ "id": n })),
