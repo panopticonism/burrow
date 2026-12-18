@@ -232,7 +232,7 @@ export function renderBase(host, o) {
     if (!shown) host.append(flt ? stateCard('No notes match this filter.', `Nothing here has ${flt.label} set to ${flt.values.join(' or ')}.`, ['Clear filter', () => { st.filter = null; draw() }]) : empty())
     else host.append(v.type === 'cards' ? cards(v) : v.type === 'list' ? list(v) : table(v))
     if (shared && byView.get(viewKey())?.truncated) host.append(h('p', 'bv-trunc', `Showing the first ${notes.length.toLocaleString()} rows`))
-    if (newPath) { const t = host.querySelector(`[data-path="${CSS.escape(newPath)}"] .bv-title`); newPath = null; if (t) renameInline(t) }
+    if (newPath) { const t = host.querySelector(`[data-path="${CSS.escape(newPath)}"] .bv-title`); newPath = null; const fx = () => data.computeRows?.()?.catch(() => {}); if (t && data.rename) renameInline(t, fx); else fx() }
     if (fk && (!document.activeElement || document.activeElement === document.body)) host.querySelector(fk)?.focus({ preventScroll: true })
     // an open dropdown follows its anchor across redraws
     if (pop) {
@@ -434,13 +434,13 @@ export function renderBase(host, o) {
     if (parsed.config?.journal === true && data.newDay) return data.newDay(tpl || null)
     try {
       const props = newNoteProps(parsed.config || {}, v.name, o.thisPath || o.path) || {}
-      // in a folder's database, every column shown is in the new page too
+      // in a folder's database, every column shown is in the new page too (a saved formula is worked
+      // out once the page has its name: a write before that would redraw the name field away)
       if (data.addRows) for (const c of v.columns) {
         const k = propKey(c.id)
-        if (k && fmKeyOk(k) && !(k in props) && !savedFx(c.id)) props[k] = c.field?.type === 'checkbox' ? 'false' : ''
+        if (k && fmKeyOk(k) && !(k in props)) props[k] = c.field?.type === 'checkbox' ? 'false' : ''
       }
       newPath = await data.createNote(parentOf(o.path), props, tpl)
-      data.computeRows?.([newPath])?.catch(() => {})
     } catch (e) { newPath = null; toast(e) }
   }
 
@@ -1618,7 +1618,7 @@ export function renderBase(host, o) {
     if (!coarse()) P.focus.focus({ preventScroll: true })
   }
 
-  function renameInline(a) {
+  function renameInline(a, after) {
     if (!data.rename) return
     const path = a.closest('[data-path]').dataset.path, old = rowName(path) || stemOf(path), inp = h('input', 'bv-input bv-rename')
     inp.value = old; inp.setAttribute('aria-label', 'Note name')
@@ -1633,6 +1633,7 @@ export function renderBase(host, o) {
         try { data.renamePage ? await data.renamePage(path, t) : await data.rename(path, (parentOf(path) ? parentOf(path) + '/' : '') + t + '.md') } catch (e) { toast(e) }
       }
       settle()
+      after?.()
     }
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true) } else if (e.key === 'Escape') { e.preventDefault(); finish(false) } }
     inp.onblur = () => finish(true)
