@@ -35,16 +35,6 @@ fn names(v: &Value) -> Vec<String> {
     v["rows"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap().to_string()).collect()
 }
 
-#[test]
-fn views_with_the_same_name_are_picked_by_position() {
-    let d = yaml("views:\n  - type: table\n    name: Table\n  - type: cards\n    name: Table\n  - type: list\n    name: '1'\n");
-    let Some(Y::List(vs)) = d.v.get("views").cloned() else { panic!("views") };
-    // a name picks the first of that name; "#n" picks the view at n, whatever it's called
-    assert_eq!((super::pick_view(&vs, Some("Table")), super::pick_view(&vs, Some("#1")), super::pick_view(&vs, Some("#2"))), (0, 1, 2));
-    // a view named "1" still wins over position 1, as before; "#9" and nothing fall back to the first
-    assert_eq!((super::pick_view(&vs, Some("1")), super::pick_view(&vs, Some("#9")), super::pick_view(&vs, None)), (2, 0, 0));
-}
-
 // ---------------------------------------------------------------- YAML subset
 
 #[test]

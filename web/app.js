@@ -2988,11 +2988,11 @@ async function mountSharedBase(host, o) {
     if (e.status === 422 || e.status === 404 || e.status === 403) return baseUnavailable(host, { ...o, ref }, 'This database view can’t be shown on a shared page.');
     host.classList.add('bv'); return host.replaceChildren(el('p.bv-state.bv-loading', { text: 'Couldn’t load this view: ' + e.message }));
   }
-  // the view asked for by name answers for its position, as the view module asks for it ("#2")
+  // the view asked for by name or index answers for that view's key, as the view module asks for it
   const parsed = (await import('./bases.js')).parseBase(r.base || '').config || {};
   const vs = Array.isArray(parsed.views) ? parsed.views : [];
-  let i = vs.findIndex(x => x && x.name != null && String(x.name) === String(o.viewName)); if (i < 0) i = 0;
-  const key = '#' + i;
+  let i = vs.findIndex(x => x && String(x.name) === String(o.viewName)); if (i < 0) i = 0;
+  const key = vs[i] && vs[i].name != null ? String(vs[i].name) : i;
   m.renderBase(host, { ...o, path: o.path || ref, ref, text: r.base || '', readOnly: true, data: shareBaseData(ref, { key, r }) });
 }
 function showBase(body, f, source) {

@@ -184,13 +184,9 @@ fn view_list(config: &Y) -> Vec<Y> {
     }
 }
 
-/// The view asked for: `#<position>` (views can share a name), else the first with that name,
-/// else a bare position, else the first.
+/// The view a `view=` parameter names: a name, else an index, else the first.
 fn pick_view(views: &[Y], want: Option<&str>) -> usize {
     let Some(w) = want else { return 0 };
-    if let Some(n) = w.strip_prefix('#').and_then(|n| n.trim().parse::<usize>().ok()) {
-        return if n < views.len() { n } else { 0 };
-    }
     let names: Vec<String> = views.iter().enumerate().map(|(i, v)| v.get("name").filter(|n| **n != Y::Null).map_or_else(|| format!("View {}", i + 1), y_string)).collect();
     if let Some(i) = names.iter().position(|n| n == w) {
         return i;

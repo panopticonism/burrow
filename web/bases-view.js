@@ -107,20 +107,12 @@ function share(path, sync) {
 }
 const broadcast = (path, text, from) => { for (const f of [...(peers.get(path) || [])]) if (f !== from) f(text) }
 
-// Views have no id in the .base file, and two can have the same name: each gets a hidden id here,
-// kept in step with the list by position (adding, duplicating, moving and deleting update it too).
-// What's chosen, sorted, filtered, sized and scrolled is kept by that id; edits name the view by
-// its position.
-let vidSeq = 0
-const newVid = () => 'v' + (++vidSeq)
-
 export function renderBase(host, o) {
   const data = o.data, key = [o.path, o.thisPath, o.viewName].join('\n')
   if (data.title) rowName = data.title
-  const st = memo.get(key) || { view: o.viewName || null, vid: null, ids: null, sort: null, filter: null, size: {}, width: {} }
+  const st = memo.get(key) || { view: o.viewName || null, sort: null, filter: null, size: {}, width: {} }
   memo.set(key, st)
-  // an embed's ![[x.base#View]] picks the first view of that name, until another is chosen
-  if (o.viewName && !st.touched) { st.view = o.viewName; st.vid = null }
+  if (o.viewName && !st.touched) st.view = o.viewName
   let rows = null, notes = null, err = null, newPath = null, alive = true, pop = null, loading = false
   const parsed = parseBase(o.text || '')
   // a fresh copy of the text (mounting fetches it) also updates views of the same base already shown
@@ -132,23 +124,6 @@ export function renderBase(host, o) {
   const unshare = share(o.path, sync)
   broadcast(o.path, o.text, sync)
   const canSave = () => !o.readOnly && !!data.saveBase
-  const viewsNow = () => Array.isArray(parsed.config?.views) && parsed.config.views.length ? parsed.config.views : [{ type: 'table', name: 'Table' }]
-  // the hidden ids, one per view (a list that changed size elsewhere keeps what it can, by position)
-  function vids() {
-    const n = viewsNow().length
-    if (!st.ids || st.ids.length !== n) st.ids = Array.from({ length: n }, (_, i) => st.ids?.[i] ?? newVid())
-    return st.ids
-  }
-  // the chosen view's position
-  function curIndex() {
-    const ids = vids()
-    if (st.vid == null) {
-      const i = st.view == null ? 0 : viewsNow().findIndex(v => v && v.name != null && String(v.name) === String(st.view))
-      st.vid = ids[Math.max(0, i)]
-    }
-    const i = ids.indexOf(st.vid)
-    return i >= 0 ? i : 0
-  }
   host.classList.add('bv')
   host.classList.toggle('bv-embed', !!o.embed)
   host.classList.toggle('bv-shared', !!data.viewRows)
@@ -167,8 +142,11 @@ export function renderBase(host, o) {
   // Shared pages (data.viewRows): the server sends each view's rows already filtered, without paths;
   // they're fetched per view and cached. Everything is read-only and nothing links anywhere.
   const shared = !!data.viewRows, byView = new Map()
-  // the server picks the view by position ("#2"), so views with the same name stay apart
-  const viewKey = () => '#' + curIndex()
+  function viewKey() {
+    const vs = Array.isArray(parsed.config?.views) ? parsed.config.views : []
+    const i = Math.max(0, vs.findIndex(x => x && x.name === st.view))
+    return vs[i]?.name != null ? String(vs[i].name) : i
+  }
   async function load() {
     if (shared) {
       const k = viewKey()
@@ -191,16 +169,14 @@ export function renderBase(host, o) {
 
   function run() {
     let cfg = parsed.config || {}
-    const views = viewsNow(), i = curIndex(), ids = vids()
-    if (st.sort && st.sort.view === ids[i]) cfg = { ...cfg, views: views.map((v, j) => j === i ? { ...v, sort: [{ property: st.sort.id, direction: st.sort.dir }] } : v) }
-    const r = runView(cfg, notes, { viewName: i, thisPath: o.thisPath || o.path, basePath: o.path, now: new Date(), resolve: resolverFor(data), prefiltered: shared })
-    r.view.vid = ids[i]; r.view.vi = i
-    r.views.forEach((x, j) => { x.vid = ids[j] })
-    return r
+    const views = Array.isArray(cfg.views) && cfg.views.length ? cfg.views : [{ type: 'table', name: 'Table' }]
+    let i = Math.max(0, views.findIndex(v => v && v.name === st.view))
+    if (st.sort && st.sort.view === views[i].name) cfg = { ...cfg, views: views.map((v, j) => j === i ? { ...v, sort: [{ property: st.sort.id, direction: st.sort.dir }] } : v) }
+    return runView(cfg, notes, { viewName: views[i].name, thisPath: o.thisPath || o.path, basePath: o.path, now: new Date(), resolve: resolverFor(data), prefiltered: shared })
   }
   // the local filter ("Status is any of …"), applied after the view runs
   function filtered(v) {
-    const f = st.filter && st.filter.view === v.vid ? st.filter : null, c = f && v.columns.find(x => x.id === f.id)
+    const f = st.filter && st.filter.view === v.name ? st.filter : null, c = f && v.columns.find(x => x.id === f.id)
     if (!c || !f.values.length) return null
     const match = row => [row.cells[c.id]].flat().some(x => f.values.includes(formatValue(x).text))
     v.groups = v.groups.map(g => ({ ...g, rows: g.rows.filter(match) })).filter(g => g.rows.length)
@@ -235,7 +211,7 @@ export function renderBase(host, o) {
     let r
     try { r = run() } catch (e) { return host.append(stateCard('Couldn’t show this base.', e.message)) }
     const v = r.view, errors = [...(parsed.errors || []), ...(r.errors || [])], flt = filtered(v)
-    const w = widthOf(v, st.width[v.vid] ?? v.width)
+    const w = widthOf(v, st.width[v.name] ?? v.width)
     if (w !== 'full') host.classList.add('bv-w-' + w)
     host.append(head(r, v, flt))
     if (errors.length) {
@@ -265,10 +241,10 @@ export function renderBase(host, o) {
     const canViews = canSave() && Array.isArray(parsed.config?.views) && parsed.config.views.length > 0
     const tabEls = []
     r.views.forEach((x, i) => {
-      const on = x.vid === v.vid, b = h('button', 'bv-tab', x.name || 'View')
-      b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(on)); b.dataset.view = x.vid
+      const on = x.name === v.name, b = h('button', 'bv-tab', x.name || 'View')
+      b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(on)); b.dataset.view = x.name
       b.prepend(Object.assign(h('span', 'bv-tab-ic'), { innerHTML: IC[x.type] || IC.base }))
-      b.onclick = () => { if (b.dataset.dragged) return; st.vid = x.vid; st.touched = true; pop?.close(true); draw() }
+      b.onclick = () => { if (b.dataset.dragged) return; st.view = x.name; st.touched = true; pop?.close(true); draw() }
       if (canViews) {
         b.oncontextmenu = e => { e.preventDefault(); tabMenu(b, r, i) }
         b.onkeydown = e => { if (e.key === 'F2') { e.preventDefault(); renameTab(b, r, i) } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); tabMenu(b, r, i) } }
@@ -294,9 +270,9 @@ export function renderBase(host, o) {
     const right = h('div', 'bv-right')
     const shown = v.groups.reduce((a, g) => a + g.rows.length, 0)
     right.append(h('span', 'bv-count', (v.total > shown ? `${shown} of ${v.total}` : String(shown)) + (v.total === 1 ? ' note' : ' notes')))
-    if (st.sort && st.sort.view === v.vid && canSave()) {
+    if (st.sort && st.sort.view === v.name && canSave()) {
       const s = btn('Save sort', null, async () => {
-        try { await saveText(t => editBase(t, { type: 'sort', view: v.vi, sort: [{ property: st.sort.id, direction: st.sort.dir }] })); st.sort = null; draw() }
+        try { await saveText(t => editBase(t, { type: 'sort', view: v.name, sort: [{ property: st.sort.id, direction: st.sort.dir }] })); st.sort = null; draw() }
         catch (e) { toast(e) }
       })
       s.title = 'Save this sort to the base file'; right.append(s)
@@ -340,14 +316,14 @@ export function renderBase(host, o) {
   }
   function viewMenu(b, v) {
     if (pop && pop.anchor === b) return pop.close(false)
-    const curW = widthOf(v, st.width[v.vid] ?? v.width), curS = st.size[v.vid] || sizeOf(v.cardSize)
+    const curW = widthOf(v, st.width[v.name] ?? v.width), curS = st.size[v.name] || sizeOf(v.cardSize)
     openPop(b, '.bv-more', (el, P) => {
       menuKeys(el, P)
       viewItems(v).forEach(([sec, ...items], i, all) => {
         if (i && !(sec === 'props' && all[i - 1][0] === 'filter')) el.append(h('hr'))
         if (sec === 'props') el.append(mi('Properties', IC.props, () => { P.close(false); propsPanel(b, v) }))
         else if (sec === 'filter') {
-          const f = st.filter?.view === v.vid ? st.filter : null
+          const f = st.filter?.view === v.name ? st.filter : null
           el.append(mi(f ? 'Edit filter' : 'Filter', IC.filter, () => { P.close(false); filterMenu(b, v) }))
         } else if (sec === 'width') {
           el.append(h('div', 'bv-pop-label', 'Width'))
@@ -449,7 +425,7 @@ export function renderBase(host, o) {
     // a journal's new page is named for today, from its usual template
     if (parsed.config?.journal === true && data.newDay) return data.newDay(tpl || null)
     try {
-      const props = newNoteProps(parsed.config || {}, v.vi, o.thisPath || o.path) || {}
+      const props = newNoteProps(parsed.config || {}, v.name, o.thisPath || o.path) || {}
       newPath = await data.createNote(parentOf(o.path), props, tpl)
     } catch (e) { newPath = null; toast(e) }
   }
@@ -523,11 +499,11 @@ export function renderBase(host, o) {
   // ---- column header menu: sort, and the property's type
   function headMenu(b, v, c) {
     if (pop && pop.anchor === b) return pop.close(false)
-    const s = st.sort && st.sort.view === v.vid && st.sort.id === c.id ? st.sort.dir : null
+    const s = st.sort && st.sort.view === v.name && st.sort.id === c.id ? st.sort.dir : null
     const sel = `[data-col-head="${CSS.escape(c.id)}"] .bv-th`
     openPop(b, sel, (el, P) => {
       menuKeys(el, P)
-      const sort = dir => () => { st.sort = dir ? { view: v.vid, id: c.id, dir } : null; P.close(false, true); draw() }
+      const sort = dir => () => { st.sort = dir ? { view: v.name, id: c.id, dir } : null; P.close(false, true); draw() }
       el.append(mi('Sort ascending', IC.up, sort('ASC'), s === 'ASC'), mi('Sort descending', IC.down, sort('DESC'), s === 'DESC'))
       if (s) el.append(mi('Clear sort', IC.x, sort(null)))
       if (canSave()) {
@@ -613,7 +589,7 @@ export function renderBase(host, o) {
 
   // ---- columns: order, rename, add. The view's `order` holds the shown columns, in order.
   const colIds = v => v.columns.map(c => c.id)
-  const setOrder = (v, ids) => change(t => editBase(t, { type: 'order', view: v.vi, order: ids }))
+  const setOrder = (v, ids) => change(t => editBase(t, { type: 'order', view: v.name, order: ids }))
   function moveCol(v, id, to, refocus = true) {
     const ids = colIds(v).filter(x => x !== id)
     ids.splice(to, 0, id)
@@ -695,7 +671,7 @@ export function renderBase(host, o) {
         P.close(false, true)
         const ids = colIds(v); ids.splice(Math.min(at, ids.length), 0, id)
         change(t => {
-          const x = editBase(t, { type: 'order', view: v.vi, order: ids })
+          const x = editBase(t, { type: 'order', view: v.name, order: ids })
           return ty === 'relation' ? setRelation(x, id, db) : ty ? editBase(x, { type: 'property', id, key: 'type', value: ty }) : x
         }).then(() => focusCol(id))
       }
@@ -866,7 +842,7 @@ export function renderBase(host, o) {
         change(t => {
           let x = editBase(t, { type: 'formula', name: nm, value: rollupFormula(ru) })
           x = editBase(x, { type: 'property', id, key: 'rollup', value: { relation: ru.relation, property: ru.property, function: ru.fn } })
-          if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.vi, order: ids }) }
+          if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
           return x
         })
       }
@@ -922,18 +898,14 @@ export function renderBase(host, o) {
     if (!coarse()) pop.focus.focus({ preventScroll: true })
   }
 
-  // ---- views: add, rename, duplicate, change type, move, delete. Names may repeat (views are told
-  // apart by hidden ids); new ones get a free name to start with. The last view stays.
+  // ---- views: add, rename, duplicate, change type, move, delete. Names are unique; the last view stays.
   const VIEW_LABEL = { table: 'Table', cards: 'Cards', list: 'List' }
   const viewNames = () => (parsed.config?.views || []).map((x, i) => x?.name != null ? String(x.name) : `View ${i + 1}`)
   function freeName(base, taken = viewNames()) {
     if (!taken.includes(base)) return base
     for (let n = 2; ; n++) if (!taken.includes(`${base} ${n}`)) return `${base} ${n}`
   }
-  const goView = id => { st.vid = id; st.touched = true }
-  // a change to the list of views, and the ids alongside it (set as the new text is made, so a
-  // redraw in between already sees both)
-  const changeViews = (edit, ids, go) => change(t => { const x = editBase(t, edit); if (x !== t) st.ids = ids; return x }, () => go != null && goView(go)).then(() => tabFocus(go ?? st.vid))
+  const goView = name => { st.view = name; st.touched = true }
   function addViewMenu(b, v) {
     if (pop && pop.anchor === b) return pop.close(false)
     openPop(b, '.bv-tab-add', (el, P) => {
@@ -947,25 +919,22 @@ export function renderBase(host, o) {
         let name = n ? '' : freeName(label)
         for (let k = n + 1; !name; k++) if (!taken.includes(`${label} ${k}`)) name = `${label} ${k}`
         const view = { type: ty, name, ...(v.columns.length ? { order: colIds(v) } : {}) }
-        // a base with no views of its own shows a made-up Table: adding writes that one too
-        const id = newVid(), had = Array.isArray(parsed.config?.views) && parsed.config.views.length
-        changeViews({ type: 'view-add', view }, had ? [...vids(), id] : [id], id)
+        change(t => editBase(t, { type: 'view-add', view }), () => goView(name)).then(() => tabFocus(name))
       }))
     }, { cls: 'bv-menu' })
     focusFirst(pop.el)
   }
-  const tabFocus = id => id != null && host.querySelector(`.bv-tab[data-view="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
+  const tabFocus = name => host.querySelector(`.bv-tab[data-view="${CSS.escape(name)}"]`)?.focus({ preventScroll: true })
   function tabMenu(anchor, r, i) {
     if (pop && pop.anchor === anchor) return pop.close(false)
     const x = r.views[i], n = r.views.length
-    openPop(anchor, anchor.classList.contains('bv-tab-more') ? '.bv-tab-more' : `.bv-tab[data-view="${CSS.escape(x.vid)}"]`, (el, P) => {
+    openPop(anchor, anchor.classList.contains('bv-tab-more') ? '.bv-tab-more' : `.bv-tab[data-view="${CSS.escape(x.name)}"]`, (el, P) => {
       menuKeys(el, P)
-      el.append(mi('Rename', IC.rename, () => { P.close(false); renameTab(host.querySelector(`.bv-tab[data-view="${CSS.escape(x.vid)}"]`), r, i) }),
+      el.append(mi('Rename', IC.rename, () => { P.close(false); renameTab(host.querySelector(`.bv-tab[data-view="${CSS.escape(x.name)}"]`), r, i) }),
         mi('Duplicate', IC.copy, () => {
           P.close(false)
-          const name = freeName(x.name + ' copy'), id = newVid(), ids = [...vids()]
-          ids.splice(i + 1, 0, id)
-          changeViews({ type: 'view-duplicate', view: i, name }, ids, id)
+          const name = freeName(x.name + ' copy')
+          change(t => editBase(t, { type: 'view-duplicate', view: i, name }), () => goView(name)).then(() => tabFocus(name))
         }))
       el.append(h('hr'), h('div', 'bv-pop-label', 'Layout'))
       for (const ty of ['table', 'cards', 'list']) el.append(mi(VIEW_LABEL[ty], IC[ty === 'table' ? 'base' : ty], () => {
@@ -980,10 +949,9 @@ export function renderBase(host, o) {
         const del = mi('Delete view', IC.trash, async () => {
           P.close(false)
           const ok = await confirmDlg({ title: `Delete the “${x.name}” view?`, body: 'The notes stay as they are. Only this view is removed from the base.', ok: 'Delete view' })
-          if (!ok) return tabFocus(x.vid)
-          const ids = [...vids()], next = st.vid === x.vid ? ids[i + 1] ?? ids[i - 1] : st.vid
-          ids.splice(i, 1)
-          changeViews({ type: 'view-delete', view: i }, ids, next)
+          if (!ok) return tabFocus(x.name)
+          const next = r.views[i + 1]?.name ?? r.views[i - 1]?.name
+          change(t => editBase(t, { type: 'view-delete', view: i }), () => goView(next)).then(() => tabFocus(next))
         })
         del.classList.add('bv-mi-danger'); el.append(del)
       }
@@ -991,22 +959,26 @@ export function renderBase(host, o) {
     focusFirst(pop.el)
   }
   function moveView(r, from, to) {
-    const ids = [...vids()], [id] = ids.splice(from, 1)
-    ids.splice(to, 0, id)
-    return change(t => { const x = editBase(t, { type: 'view-move', view: from, to }); if (x !== t) st.ids = ids; return x }).then(() => tabFocus(id))
+    const name = r.views[from].name, shown = r.view.name
+    return change(t => editBase(t, { type: 'view-move', view: from, to }), () => goView(shown)).then(() => tabFocus(name))
   }
   // rename in place: the tab becomes a field; Enter or leaving saves, Esc cancels
   function renameTab(b, r, i) {
     if (!b) return
-    const old = r.views[i].name, id = r.views[i].vid, inp = h('input', 'bv-tab-input')
+    const old = r.views[i].name, inp = h('input', 'bv-tab-input')
     inp.value = old; inp.setAttribute('aria-label', 'View name'); inp.size = Math.max(6, old.length + 1)
     inp.autocomplete = 'off'; inp.spellcheck = false
     let fin = false
     const finish = keep => {
       if (fin) return; fin = true
       const t = inp.value.trim()
-      if (!keep || !t || t === old) { draw(); return tabFocus(id) }
-      change(x => editBase(x, { type: 'view-rename', view: i, name: t })).then(() => tabFocus(id))
+      if (!keep || !t || t === old) { draw(); return tabFocus(old) }
+      if (viewNames().includes(t)) { toast(new Error(`There’s already a view named “${t}”.`)); draw(); return tabFocus(old) }
+      const was = st.view === old
+      change(x => editBase(x, { type: 'view-rename', view: i, name: t }), () => {
+        if (was) goView(t)
+        for (const k of ['width', 'size']) if (old in st[k]) { st[k][t] = st[k][old]; delete st[k][old] }
+      }).then(() => tabFocus(t))
     }
     inp.oninput = () => { inp.size = Math.max(6, inp.value.length + 1) }
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true) } else if (e.key === 'Escape') { e.preventDefault(); finish(false) } }
@@ -1161,7 +1133,7 @@ export function renderBase(host, o) {
   function filterMenu(b, v) {
     if (pop && pop.anchor === b) return pop.close(false)
     const cands = v.columns.filter(c => isPick(c.field))
-    let id = st.filter?.view === v.vid ? st.filter.id : cands.length === 1 ? cands[0].id : null
+    let id = st.filter?.view === v.name ? st.filter.id : cands.length === 1 ? cands[0].id : null
     openPop(b, b.classList.contains('bv-more') ? '.bv-more' : '.bv-fchip-main', (el, P) => {
       menuKeys(el, P)
       const paint = () => {
@@ -1172,7 +1144,7 @@ export function renderBase(host, o) {
           for (const x of cands) el.append(mi(x.label || x.id, TYPE_IC[x.field.type], () => { id = x.id; paint(); focusFirst(el) }))
           return
         }
-        const cur = st.filter?.view === v.vid && st.filter.id === c.id ? st.filter.values : []
+        const cur = st.filter?.view === v.name && st.filter.id === c.id ? st.filter.values : []
         const lab = h('div', 'bv-pop-label')
         if (cands.length > 1) { const bk = h('button', 'bv-pop-back'); bk.type = 'button'; bk.innerHTML = IC.back; bk.setAttribute('aria-label', 'Other properties'); bk.onclick = () => { id = null; paint(); focusFirst(el) }; lab.append(bk) }
         lab.append(`${c.label || c.id} is any of`); el.append(lab)
@@ -1180,7 +1152,7 @@ export function renderBase(host, o) {
           const on = cur.includes(x.value)
           el.append(mi(pill(x.value, x.color), null, () => {
             const vals = on ? cur.filter(y => y !== x.value) : [...cur, x.value]
-            st.filter = vals.length ? { view: v.vid, id: c.id, values: vals } : null
+            st.filter = vals.length ? { view: v.name, id: c.id, values: vals } : null
             const at = [...el.querySelectorAll('.bv-mi')].indexOf(document.activeElement)
             draw(); paint(); el.querySelectorAll('.bv-mi')[at]?.focus()
           }, on))
@@ -1197,23 +1169,23 @@ export function renderBase(host, o) {
   async function setWidth(v, w) {
     // keep the view at the same spot on screen while it resizes
     const sc = scrollParent(host), top0 = host.getBoundingClientRect().top
-    st.width[v.vid] = w; draw()
+    st.width[v.name] = w; draw()
     if (sc) sc.scrollTop += host.getBoundingClientRect().top - top0
     host.querySelector('.bv-more')?.focus({ preventScroll: true })
     if (!canSave()) return
-    try { await saveText(t => editBase(t, { type: 'set', view: v.vi, key: 'width', value: w === 'full' ? null : w })) } catch (e) { toast(e) }
+    try { await saveText(t => editBase(t, { type: 'set', view: v.name, key: 'width', value: w === 'full' ? null : w })) } catch (e) { toast(e) }
     // drop the optimistic value only if no newer pick replaced it meanwhile, then show the saved state
-    if (st.width[v.vid] === w) delete st.width[v.vid]
+    if (st.width[v.name] === w) delete st.width[v.name]
     if (alive) draw()
   }
   async function setSize(v, k) {
     const sc = scrollParent(host), top0 = host.getBoundingClientRect().top
-    st.size[v.vid] = k; draw()
+    st.size[v.name] = k; draw()
     if (sc) sc.scrollTop += host.getBoundingClientRect().top - top0
     host.querySelector('.bv-more')?.focus({ preventScroll: true })
     if (!canSave()) return
-    try { await saveText(t => editBase(t, { type: 'set', view: v.vi, key: 'cardSize', value: SIZES[k] })) } catch (e) { toast(e) }
-    if (st.size[v.vid] === k) delete st.size[v.vid]
+    try { await saveText(t => editBase(t, { type: 'set', view: v.name, key: 'cardSize', value: SIZES[k] })) } catch (e) { toast(e) }
+    if (st.size[v.name] === k) delete st.size[v.name]
     if (alive) draw()
   }
 
@@ -1523,7 +1495,7 @@ export function renderBase(host, o) {
   }
   // a group's heading folds it away (remembered per database, view and group). A journal starts with
   // only its newest month open; a search shows every group.
-  const foldKey = (v, g) => o.path + '|' + v.name + (viewsNow().findIndex(x => x && String(x.name) === String(v.name)) === v.vi ? '' : '#' + v.vi) + '|' + g.key
+  const foldKey = (v, g) => o.path + '|' + v.name + '|' + g.key
   const folds = () => { try { return JSON.parse(localStorage.getItem('bv-folds')) || {} } catch { return {} } }
   const folded = (v, g, i) => !st.filter && (folds()[foldKey(v, g)] ?? (parsed.config?.journal === true && i > 0))
   function setFolded(v, g, on) {
@@ -1556,7 +1528,7 @@ export function renderBase(host, o) {
     delete s[id]; delete s[sizeKey(id)]
     if (w) s[sizeKey(id)] = w
     v.columnSize = Object.keys(s).length ? s : null
-    return change(t => editBase(t, { type: 'set', view: v.vi, key: 'columnSize', value: v.columnSize }))
+    return change(t => editBase(t, { type: 'set', view: v.name, key: 'columnSize', value: v.columnSize }))
   }
   function resizer(th, t, v, c) {
     const r = h('div', 'bv-rs')
@@ -1597,9 +1569,9 @@ export function renderBase(host, o) {
     const wrap = h('div', 'bv-scroll'), t = h('table', 'bv-table'), hr = h('tr')
     // the table scrolls in its own box (its header stays in sight): where it was stays across redraws,
     // folding a group, and leaving the page and coming back (Back, a swipe back)
-    const pos = st.scroll?.[v.vid]
+    const pos = st.scroll?.[v.name]
     let settling = !!pos
-    wrap.addEventListener('scroll', () => { if (!settling) (st.scroll ||= {})[v.vid] = [wrap.scrollTop, wrap.scrollLeft] }, { passive: true })
+    wrap.addEventListener('scroll', () => { if (!settling) (st.scroll ||= {})[v.name] = [wrap.scrollTop, wrap.scrollLeft] }, { passive: true })
     if (pos) {
       let n = 0
       const go = () => {
@@ -1612,7 +1584,7 @@ export function renderBase(host, o) {
     }
     const cols = v.columns.length ? v.columns : [{ id: 'file.name', label: 'Name', kind: 'file' }]
     for (const c of cols) {
-      const th = h('th'), b = h('button', 'bv-th'), s = st.sort && st.sort.view === v.vid && st.sort.id === c.id ? st.sort.dir : null
+      const th = h('th'), b = h('button', 'bv-th'), s = st.sort && st.sort.view === v.name && st.sort.id === c.id ? st.sort.dir : null
       th.dataset.colHead = c.id
       b.type = 'button'; b.setAttribute('aria-haspopup', 'menu')
       const ty = isTitle(c.id) ? null : c.kind === 'formula' ? (rollupOf(parsed.config, c.id) ? 'rollup' : 'formula') : c.kind === 'file' ? 'file' : c.field?.type
@@ -1717,7 +1689,7 @@ export function renderBase(host, o) {
     return value(v, id, { ...row, cells: { ...row.cells, [id]: row.cells[id] ?? stemOf(row.path) } })
   }
   function cards(v) {
-    const size = st.size[v.vid] || sizeOf(v.cardSize), max = size === 's' ? 3 : 4
+    const size = st.size[v.name] || sizeOf(v.cardSize), max = size === 's' ? 3 : 4
     return grouped(v, rs => {
       const grid = h('div', 'bv-cards bv-size-' + size)
       for (const row of rs) {
