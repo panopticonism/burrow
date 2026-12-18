@@ -212,7 +212,7 @@ pub struct NewShare {
 }
 
 /// A new item for real path `path` (clean), `is_dir` from disk.
-fn new_item(st: &AppState, path: String, perm: Perm) -> ApiResult<shares::Item> {
+pub(crate) fn new_item(st: &AppState, path: String, perm: Perm) -> ApiResult<shares::Item> {
     let abs = resolve(&st.root, &path)?;
     let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
     let is_dir = meta.is_dir();
@@ -225,7 +225,7 @@ fn new_item(st: &AppState, path: String, perm: Perm) -> ApiResult<shares::Item> 
 }
 
 /// Add `item` to a person's items; an item already there gets the new perm.
-fn add_item(items: &mut Vec<shares::Item>, item: shares::Item) {
+pub(crate) fn add_item(items: &mut Vec<shares::Item>, item: shares::Item) {
     match items.iter_mut().find(|i| i.path == item.path) {
         Some(i) => i.perm = item.perm,
         None => items.push(item),

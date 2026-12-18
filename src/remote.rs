@@ -91,6 +91,17 @@ fn account(st: &AppState, h: &HeaderMap) -> ApiResult<String> {
     }
 }
 
+/// Account `me` ("owner" or a user id) as the other Burrow should know it: (username, name).
+fn who(st: &AppState, me: &str) -> (String, String) {
+    let u = st.users.lock().unwrap();
+    let username = if me == "owner" { u.owner.username.clone().unwrap_or_else(|| crate::shares::TO_OWNER.into()) } else { u.find(me).map(|x| x.username.clone()).unwrap_or_default() };
+    (username, u.display_name((me != "owner").then_some(me)))
+}
+
+fn valid_token(t: &str) -> bool {
+    (16..=128).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 /// A share link's Burrow address and token: `<address>/s/<token>`.
 fn parse_link(url: &str) -> Result<(String, String), String> {
     let bad = || "That isn’t a Burrow share link. It looks like http://…/s/…".to_string();
@@ -154,7 +165,13 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                 if let Some(r) = st.remote.list.lock().unwrap().iter().find(|r| r.account == me && r.peer == peer.id && r.token == token) {
                     return Ok(json_of(r, &peers));
                 }
-                let info = fed::call(st, peer, "claim", json!({ "token": token })).map_err(|e| call_err(e, peer))?;
+                let (username, name) = who(st, &me);
+                let info = fed::call(st, peer, "claim", json!({ "token": token, "username": username, "name": name })).map_err(|e| call_err(e, peer))?;
+                // claimed for us: the share with us there (perhaps one we already have)
+                let token = info["token"].as_str().filter(|t| valid_token(t)).map(str::to_string).unwrap_or(token);
+                if let Some(r) = st.remote.list.lock().unwrap().iter().find(|r| r.account == me && r.peer == peer.id && r.token == token) {
+                    return Ok(json_of(r, &peers));
+                }
                 let r = RemoteShare {
                     id: random_hex(8),
                     account: me.clone(),
@@ -377,9 +394,24 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     if rest == "share-unlock" && method == Method::POST {
         let pw = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["password"].as_str().map(str::to_string)).unwrap_or_default();
         let (p2, tok) = (peer.clone(), r.token.clone());
-        let v = blocking(move || fed::call(&st2, &p2, "unlock", json!({ "token": tok, "password": pw })).map_err(|e| call_err(e, &p2))).await?;
+        let (username, name) = who(&st, &me);
+        let v = blocking(move || fed::call(&st2, &p2, "unlock", json!({ "token": tok, "password": pw, "username": username, "name": name })).map_err(|e| call_err(e, &p2))).await?;
         let session = v["session"].as_str().map(str::to_string);
-        st.remote.update(|l| l.iter_mut().filter(|x| x.id == r.id).for_each(|x| x.session = session.clone()))?;
+        // unlocked, it became a share with us there: no password from now on, and one entry for it
+        let person = v["token"].as_str().filter(|t| valid_token(t)).map(str::to_string);
+        st.remote.update(|l| {
+            if let Some(t) = &person {
+                l.retain(|x| x.id == r.id || !(x.account == r.account && x.peer == r.peer && x.token == *t));
+            }
+            for x in l.iter_mut().filter(|x| x.id == r.id) {
+                x.session = session.clone();
+                if let Some(t) = &person {
+                    (x.token, x.kind, x.password) = (t.clone(), "person".into(), false);
+                    x.name = v["name"].as_str().map(|s| s.chars().take(120).collect());
+                    x.perm = v["perm"].clone();
+                }
+            }
+        })?;
         return Ok(Json(json!({ "ok": true })).into_response());
     }
     // the share's own API, nothing else: fed.rs on the other side checks the list too
@@ -548,11 +580,11 @@ mod tests {
         assert_eq!(s, 200);
         let tree = String::from_utf8_lossy(&b).to_string();
         assert!(tree.contains("Rome.md") && !tree.contains("Private") && !tree.contains("Mine"), "{tree}");
-        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/note?path=Rome.md"), &ck, "").await;
+        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/note?path=Trips/Rome.md"), &ck, "").await;
         assert_eq!(s, 200);
         let note: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(note["content"], "# Rome\n\nPasta.");
-        let put = json!({ "path": "Rome.md", "content": "# Rome\n\nPasta and gelato.", "version": note["version"] }).to_string();
+        let put = json!({ "path": "Trips/Rome.md", "content": "# Rome\n\nPasta and gelato.", "version": note["version"] }).to_string();
         let (s, _, b) = req(&bo_url, "PUT", &format!("/api/remote/{id}/note"), &ck, &put).await;
         assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
         assert_eq!(std::fs::read_to_string(anna.root.join("Trips/Rome.md")).unwrap(), "# Rome\n\nPasta and gelato.");
@@ -560,10 +592,10 @@ mod tests {
         let (s, _, _) = req(&bo_url, "PUT", &format!("/api/remote/{id}/note"), &ck, &put).await;
         assert_eq!(s, 409);
         // comments: Bo's comment lands on Anna's side, and is listed back
-        let c = json!({ "path": "Rome.md", "op": "new", "text": "Which day for the Forum?", "quote": "Pasta", "prefix": "", "suffix": "" }).to_string();
+        let c = json!({ "path": "Trips/Rome.md", "op": "new", "text": "Which day for the Forum?", "quote": "Pasta", "prefix": "", "suffix": "" }).to_string();
         let (s, _, b) = req(&bo_url, "POST", &format!("/api/remote/{id}/comments"), &ck, &c).await;
         assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
-        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/comments?path=Rome.md"), &ck, "").await;
+        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/comments?path=Trips/Rome.md"), &ck, "").await;
         assert_eq!(s, 200);
         assert!(String::from_utf8_lossy(&b).contains("Which day for the Forum?"));
         // on Anna's side it's Bo's, from Bo's Burrow; Bo sees it as his own
@@ -571,7 +603,7 @@ mod tests {
         let (_, _, b) = req(&anna_url, "GET", "/api/comments?path=Trips/Rome.md", &[("Cookie", anna_owner.as_str())], "").await;
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["threads"][0]["messages"][0]["who"].as_str(), Some("Bo · Bo’s Burrow"), "{v}");
-        let (_, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/comments?path=Rome.md"), &ck, "").await;
+        let (_, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/comments?path=Trips/Rome.md"), &ck, "").await;
         let v: Value = serde_json::from_slice(&b).unwrap();
         assert_eq!(v["threads"][0]["messages"][0]["who"].as_str(), Some("You"), "{v}");
         // Bo's edit, as Anna's history shows it once she writes over it
@@ -579,7 +611,7 @@ mod tests {
         let users = anna.users.lock().unwrap().clone();
         assert_eq!(crate::history::label(&w, &crate::history::Writer::owner(), &[], &users).1, "Bo · Bo’s Burrow");
         // a file: served the way ours are, sandboxed
-        let (s, head, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/file?path=map.svg"), &ck, "").await;
+        let (s, head, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/file?path=Trips/map.svg"), &ck, "").await;
         let head = head.to_ascii_lowercase();
         assert_eq!(s, 200);
         assert!(head.contains("content-type: image/svg+xml") && head.contains("sandbox") && head.contains("nosniff"), "{head}");
@@ -597,29 +629,67 @@ mod tests {
         let other = format!("{}={}", crate::auth::SESSION_COOKIE, bo.new_session(SessionKind::User("u1".into())));
         let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &[("Cookie", other.as_str())], "").await;
         assert_eq!(s, 404);
-        // removed here: Anna's Burrow frees the link, so it can be added again
-        let (s, _, _) = req(&bo_url, "POST", "/api/remote", &ck, &json!({ "op": "remove", "id": id }).to_string()).await;
-        assert_eq!(s, 200);
-        let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &ck, "").await;
-        assert_eq!(s, 404);
-        let freed = || anna.find_share(&token).unwrap().claimed.is_none();
-        for _ in 0..100 {
-            if freed() { break }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        assert!(freed());
-        // added again, then Anna lets it go from her side: it leaves Bo's sidebar
-        let (s, _, b) = req(&bo_url, "POST", "/api/remote", &ck, &json!({ "op": "add", "url": format!("{anna_url}/s/{token}") }).to_string()).await;
+        // unlocked by Bo, the link became a share with him: in Anna's Sharing as @owner on Bo's
+        // Burrow, with no password, and the link still dead in a browser
+        let sh = anna.find_share(&token).unwrap();
+        assert_eq!((sh.to_remote.as_deref(), sh.password.is_none(), sh.items.len()), (Some("owner"), true, 1));
+        let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", token.as_str())], "").await;
+        assert_eq!(s, 410);
+        // Anna ends it: it leaves Bo's sidebar
+        let (s, _, b) = req(&anna_url, "POST", "/api/shares/delete", &[("Cookie", anna_owner_l.as_str())], &json!({ "token": token }).to_string()).await;
         assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
-        assert!(!freed());
-        let (s, _, b) = req(&anna_url, "POST", "/api/shares/update", &[("Cookie", anna_owner_l.as_str())], &json!({ "token": token, "release": true }).to_string()).await;
-        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
-        assert!(freed());
         for _ in 0..100 {
             if bo.remote.list.lock().unwrap().is_empty() { break }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(bo.remote.list.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn links_and_invites_added_from_a_connected_burrow_are_for_a_person() {
+        let (anna, anna_url) = server("Anna", &[("Trips/Rome.md", "# Rome"), ("Diary.md", "dear diary"), ("Plan.md", "plan")]).await;
+        let (bo, bo_url) = server("Bo", &[]).await;
+        bo.users.lock().unwrap().owner.username = Some("bo".into());
+        let (a2, au) = (anna.clone(), anna_url.clone());
+        let invite = tokio::task::spawn_blocking(move || crate::fed::test_invite(&a2, &au)).await.unwrap();
+        let (b2, bu) = (bo.clone(), bo_url.clone());
+        let peer = tokio::task::spawn_blocking(move || crate::fed::test_join(&b2, &invite, &bu)).await.unwrap();
+        let anna_ck = format!("{}={}", crate::auth::SESSION_COOKIE, anna.new_session(SessionKind::Owner));
+        let ack = [("Cookie", anna_ck.as_str())];
+        let bo_ck = format!("{}={}", crate::auth::SESSION_COOKIE, bo.new_session(SessionKind::Owner));
+        let bck = [("Cookie", bo_ck.as_str())];
+        let post = |url: String, path: &'static str, h: [(&'static str, String); 1], body: Value| async move {
+            let h = [(h[0].0, h[0].1.as_str())];
+            let (s, _, b) = req(&url, "POST", path, &h, &body.to_string()).await;
+            assert_eq!(s, 200, "{path}: {}", String::from_utf8_lossy(&b));
+            serde_json::from_slice::<Value>(&b).unwrap()
+        };
+        let (ah, bh) = ([("Cookie", anna_ck.clone())], [("Cookie", bo_ck.clone())]);
+        // A link Bo adds becomes a share with him (@bo on his Burrow), not with his whole Burrow.
+        let link = post(anna_url.clone(), "/api/shares", ah.clone(), json!({ "path": "Trips", "perm": "edit" })).await["token"].as_str().unwrap().to_string();
+        let r = post(bo_url.clone(), "/api/remote", bh.clone(), json!({ "op": "add", "url": format!("{anna_url}/s/{link}") })).await;
+        assert_eq!((r["kind"].as_str(), r["name"].as_str()), (Some("person"), Some("Anna")));
+        let sh = anna.find_share(&link).unwrap();
+        assert_eq!((sh.to_remote.as_deref(), sh.claimed.as_deref(), sh.path.as_str()), (Some("bo"), Some(peer.id.as_str()), ""));
+        let (_, _, b) = req(&anna_url, "GET", "/api/shares", &ack, "").await;
+        let l: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!((l[0]["kind"].as_str(), l[0]["to"]["username"].as_str(), l[0]["to"]["burrow"].as_str()), (Some("account"), Some("bo"), Some("Bo’s Burrow")));
+        let id = r["id"].as_str().unwrap().to_string();
+        let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/note?path=Trips/Rome.md"), &bck, "").await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        // An invite Bo adds goes into that same share: one place for him, the invite used up.
+        let inv = post(anna_url.clone(), "/api/shares", ah.clone(), json!({ "name": "Bo", "perm": "read", "items": [{ "path": "Diary.md" }] })).await["token"].as_str().unwrap().to_string();
+        let r2 = post(bo_url.clone(), "/api/remote", bh.clone(), json!({ "op": "add", "url": format!("{anna_url}/s/{inv}") })).await;
+        assert_eq!(r2["id"], r["id"]);
+        assert_eq!(bo.remote.list.lock().unwrap().len(), 1);
+        assert!(anna.find_share(&inv).unwrap().taken.is_some());
+        let (s, _, _) = req(&anna_url, "GET", "/api/share-info", &[("X-Burrow-Share", inv.as_str())], "").await;
+        assert_eq!(s, 410);
+        let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/note?path=Diary.md"), &bck, "").await;
+        assert_eq!(s, 200);
+        // A used-up link can't be added again, by Bo or anyone.
+        let (s, _, _) = req(&bo_url, "POST", "/api/remote", &bck, &json!({ "op": "add", "url": format!("{anna_url}/s/{inv}") }).to_string()).await;
+        assert_eq!(s, 409);
     }
 
     #[tokio::test]
