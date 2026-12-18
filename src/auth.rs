@@ -237,6 +237,7 @@ impl AppState {
             Some(peer) if !self.fed.internal_from(h, peer) => {
                 Err(ApiError::new(axum::http::StatusCode::GONE, "This link has been added to another Burrow, and works only there."))
             }
+            _ if s.taken.is_some() => Err(ApiError::new(axum::http::StatusCode::GONE, "This link has already been claimed by an account.")),
             _ if self.users.lock().unwrap().linked(&s.token).is_some() => {
                 Err(ApiError::new(axum::http::StatusCode::GONE, "This link belongs to an account now. Log in to open what it shares."))
             }

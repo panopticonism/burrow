@@ -748,6 +748,7 @@ mod tests {
             items: Vec::new(),
             by: None,
             claimed: None, to_remote: None,
+            taken: None,
         })
     }
 

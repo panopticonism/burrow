@@ -716,6 +716,9 @@ fn readdress(st: &AppState, p: &Peer, url: &str) -> Result<Peer, String> {
 /// A share link, as long as it's this peer's (or nobody's yet, when claiming it).
 fn share_of(st: &AppState, peer: &Peer, token: &str) -> Result<crate::shares::Share, (u16, String)> {
     let s = st.find_share(token).ok_or_else(|| no(404, "This link doesn’t work anymore. It may have been removed or have expired."))?;
+    if s.taken.is_some() || st.users.lock().unwrap().linked(&s.token).is_some() {
+        return Err(no(409, "This link has already been claimed."));
+    }
     match &s.claimed {
         Some(p) if *p != peer.id => Err(no(409, "This link has already been added to another Burrow.")),
         _ => Ok(s),

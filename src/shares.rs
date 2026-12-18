@@ -65,6 +65,11 @@ pub struct Share {
     /// share without a link: it shows up in their sidebar by itself (fed.rs `offer`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_remote: Option<String>,
+    /// The account here that claimed this link (`"owner"` or a user id): it became an account
+    /// share (a grant) for them, and the link opens nothing anymore. Kept so others are told
+    /// it's been claimed rather than that it never existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<String>,
 }
 
 /// Client namespace of the items shared WITH the owner (they live in users'

@@ -267,7 +267,7 @@ mod tests {
     }
 
     fn share(path: &str, is_dir: bool) -> Share {
-        Share { token: "t".into(), path: path.into(), is_dir, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None }
+        Share { token: "t".into(), path: path.into(), is_dir, perm: Perm::Read, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, taken: None }
     }
 
     #[test]

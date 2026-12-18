@@ -168,7 +168,7 @@ Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner a
 - Pick someone from **Add to someone's link**, or **New person link** to create one with a name, default access, optional password and expiry.
 - The link never changes, so they open it once and see everything you share with them later. They see only the items' own names, never where they sit in your notes, and never the name you gave them.
 
-**Anyone with the link.** A one-off link to a single page or folder: **Can view** or **Can edit**, an expiry (never, 1 day, 7 days or 30 days) and an optional password. A folder link shows just that folder; a page link opens the page on its own.
+**Anyone with the link.** A one-off link to a single page or folder: **Can view** or **Can edit**, an expiry (never, 1 day, 7 days or 30 days) and an optional password. A folder link shows just that folder; a page link opens the page on its own. Someone signed in with an account here who opens your link is asked **Add "Rome" to your space?** **Add to my space** claims it: it becomes a share with their account (same access, in their sidebar under **Shared with you**, and in your **Sharing** under People), and the link opens nothing for anyone else from then on ("This link has already been claimed"). **Just look** opens it like anyone else would, and the link stays open. You aren't asked about your own links, and the owner isn't asked about users' links.
 
 The same rules hold for every kind:
 - Each item has its own access, **Can view** or **Can edit** (files are always view-only). Change it with the dropdown, or remove it with **×** (with **Undo**).

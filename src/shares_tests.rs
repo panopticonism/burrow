@@ -39,6 +39,7 @@ fn share(path: &str, is_dir: bool, perm: Perm) -> Share {
         items: Vec::new(),
         by: None,
         claimed: None, to_remote: None,
+        taken: None,
     }
 }
 
@@ -206,6 +207,7 @@ fn person(items: &[(&str, bool, Perm)]) -> Share {
         items: items.iter().map(|&(p, d, perm)| Item { path: p.into(), is_dir: d, perm }).collect(),
         by: None,
         claimed: None, to_remote: None,
+        taken: None,
     }
 }
 

@@ -71,10 +71,27 @@ pub struct PasswordBody {
 fn used_link(st: &AppState, h: &HeaderMap) -> Option<Value> {
     let token = h.get(crate::auth::SHARE_HEADER)?.to_str().ok()?.trim().to_string();
     let s = st.find_share(&token)?;
-    let uid = st.users.lock().unwrap().linked(&s.token)?.id.clone();
-    match st.session_kind(h)? {
-        crate::auth::SessionKind::User(id) if id == uid => Some(json!({ "used": true, "yours": true })),
-        _ => None,
+    let me = match st.session_kind(h)? {
+        crate::auth::SessionKind::User(id) => id,
+        crate::auth::SessionKind::Owner => crate::shares::TO_OWNER.to_string(),
+        _ => return None,
+    };
+    let mine = s.taken.as_deref() == Some(me.as_str()) || st.users.lock().unwrap().linked(&s.token).is_some_and(|u| u.id == me);
+    mine.then(|| json!({ "used": true, "yours": true }))
+}
+
+/// Whether the signed-in account opening link `s` may claim it ("Add to your space?"): a plain
+/// link to a page, folder or file (not a person's, not all of someone's notes), still open,
+/// made by someone else. The owner never claims: their own links are theirs already, and they
+/// don't take over users' links.
+pub(crate) fn can_claim(st: &AppState, h: &HeaderMap, s: &Share) -> bool {
+    if s.is_person() || s.to_remote.is_some() || s.claimed.is_some() || s.taken.is_some() || s.path.is_empty() {
+        return false;
+    }
+    match st.session_kind(h) {
+        Some(SessionKind::Owner) => false,
+        Some(SessionKind::User(id)) => s.by.as_deref() != Some(id.as_str()) && st.users.lock().unwrap().find(&id).is_some(),
+        _ => false,
     }
 }
 
@@ -111,6 +128,7 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
         "mime": if s.is_dir { None } else { Some(crate::files::mime_for(&s.path)) },
         "perm": s.perm,
         "locked": locked,
+        "claim": !locked && can_claim(&st, &headers, &s),
     })))
 }
 

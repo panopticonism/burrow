@@ -298,6 +298,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/shares/delete", post(shares_api::delete_share))
         .route("/api/shares/items", post(shares_api::share_items))
         .route("/api/shares/update", post(shares_api::update_share))
+        .route("/api/links/claim", post(shares_api::claim_link))
         .route("/api/shares/for", get(shares_api::shares_for))
         .route("/api/share-info", get(api::share_info))
         .route("/api/share-unlock", post(api::share_unlock))

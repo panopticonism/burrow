@@ -466,6 +466,49 @@ async fn escapes_on_every_endpoint() {
 }
 
 #[tokio::test]
+async fn claiming_a_link() {
+    let t = setup("claim").await;
+    let tok = t.post("/api/shares", &t.o(), json!({ "path": "Recipes", "perm": "edit" })).await.v["token"].as_str().unwrap().to_string();
+    let with = |c: H, tok: &str| -> H { c.into_iter().chain(sh(tok)).collect() };
+    // Who's asked: a signed-in user, not the owner who made it, not a visitor.
+    assert_eq!(t.get("/api/share-info", &with(t.m(), &tok)).await.v["claim"], true);
+    assert_eq!(t.get("/api/share-info", &with(t.o(), &tok)).await.v["claim"], false);
+    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.v["claim"], false);
+    // Not with the link header (that's the visitor), not the owner, not unknown links.
+    assert_eq!(t.post("/api/links/claim", &with(t.m(), &tok), json!({ "token": tok })).await.s, 403);
+    assert_eq!(t.post("/api/links/claim", &t.o(), json!({ "token": tok })).await.s, 403);
+    assert_eq!(t.post("/api/links/claim", &t.m(), json!({ "token": "nope" })).await.s, 404);
+    // Maja adds it: the owner's Recipes, Can edit, in her sidebar; the link opens nothing more.
+    let r = t.post("/api/links/claim", &t.m(), json!({ "token": tok })).await;
+    assert_eq!(r.s, 200, "{}", r.body);
+    let me = t.get("/api/me", &t.m()).await.v;
+    let items: Vec<_> = me["items"].as_array().unwrap().iter().map(|i| (i["label"].as_str().unwrap(), i["perm"].as_str().unwrap(), i["from"].as_str().unwrap())).collect();
+    assert_eq!(items, [("My notes", "edit", "you"), ("Recipes", "edit", "Owner")]);
+    assert_eq!(t.put_note("Recipes/Pancakes.md", &t.m(), "maja edit").await, 200);
+    for who in [sh(&tok), with(t.s(), &tok), with(t.o(), &tok)] {
+        let r = t.get("/api/share-info", &who).await;
+        assert_eq!(r.s, 410, "{}", r.body);
+        assert!(r.body.contains("claimed"), "{}", r.body);
+    }
+    // Her own browser on it goes to her notes; Sam can't claim it after her.
+    assert_eq!(t.get("/api/share-info", &with(t.m(), &tok)).await.v, json!({ "used": true, "yours": true }));
+    assert_eq!(t.post("/api/links/claim", &t.s(), json!({ "token": tok })).await.s, 410);
+    // The owner's Sharing: Maja as a person, no link.
+    let list = t.get("/api/shares", &t.o()).await.v;
+    let kinds: Vec<_> = list.as_array().unwrap().iter().map(|s| (s["kind"].as_str().unwrap(), s["to"]["username"].as_str())).collect();
+    assert_eq!(kinds, [("account", Some("maja"))]);
+    // A user's link: another user can claim it, its maker can't, the owner isn't asked.
+    let stok = t.post("/api/shares", &t.s(), json!({ "path": "My notes/Recipes", "perm": "read" })).await.v["token"].as_str().unwrap().to_string();
+    assert_eq!(t.get("/api/share-info", &with(t.o(), &stok)).await.v["claim"], false);
+    assert_eq!(t.post("/api/links/claim", &t.s(), json!({ "token": stok })).await.s, 403);
+    assert_eq!(t.post("/api/links/claim", &t.m(), json!({ "token": stok })).await.s, 200);
+    // A password link: only once it's unlocked.
+    let p = t.post("/api/shares", &t.o(), json!({ "path": "Private", "perm": "read", "password": "hunter22" })).await.v["token"].as_str().unwrap().to_string();
+    assert_eq!(t.get("/api/share-info", &with(t.s(), &p)).await.v["claim"], false);
+    assert_eq!(t.post("/api/links/claim", &t.s(), json!({ "token": p })).await.s, 401);
+}
+
+#[tokio::test]
 async fn nobody_shares_all_their_notes() {
     let t = setup("all").await;
     // The owner's whole vault and a user's whole My notes: not as a link, a personal link, an

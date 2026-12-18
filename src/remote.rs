@@ -507,7 +507,7 @@ mod tests {
         let (anna, anna_url) = server("Anna", &[("Trips/Rome.md", "# Rome\n\nPasta."), ("Trips/map.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>"), ("Private.md", "secret")]).await;
         let (bo, bo_url) = server("Bo", &[("Mine.md", "mine")]).await;
         let token = crate::auth::new_token();
-        let share = Share { token: token.clone(), path: "Trips".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: Some(crate::auth::new_share_password("hunter22")), created_at: now(), name: None, items: Vec::new(), by: None, claimed: None, to_remote: None };
+        let share = Share { token: token.clone(), path: "Trips".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: Some(crate::auth::new_share_password("hunter22")), created_at: now(), name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, taken: None };
         crate::api::update_shares(&anna, |v| { v.push(share); true }).unwrap();
         // pair the two Burrows
         let (a2, au) = (anna.clone(), anna_url.clone());

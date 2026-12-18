@@ -239,10 +239,11 @@ function resolveAnyWikilink(target, paths, from) {
 // ---------- end page links ----------
 
 // ---------- API ----------
-async function api(method, url, body) {
+// noShare: as the signed-in account, not as the link this page is on (claiming it)
+async function api(method, url, body, { noShare = false } = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (S.token && !S.remote) headers['X-Burrow-Share'] = S.token;
+  if (S.token && !S.remote && !noShare) headers['X-Burrow-Share'] = S.token;
   url = apiPath(url);
   let r;
   try {
@@ -380,6 +381,8 @@ async function boot() {
         S.info = await shareInfo();
         // a used personal link, opened by the account it became: on to its notes
         if (S.info.used) return location.replace('/');
+        // signed in, on someone's link: add it to your space (it's yours then), or just look
+        if (S.info.claim && await askClaim(S.info.name)) return;
       }
       catch (e) {
         if (S.remote) return remoteGone(e);
@@ -3354,6 +3357,25 @@ const SET_CTX = {
   scroller: () => U.scroll,
   hashFor: tab => '#/' + SETTINGS + (tab && tab !== 'profile' ? '/' + tab : ''),
 };
+
+// ---------- claiming a link ----------
+// The page a signed-in account sees on someone else's link. Add: it becomes a share with that
+// account (in its sidebar, under Shared with you) and the link opens nothing for anyone else.
+// Just look: the link opens as it would for anyone. Resolves true once it has moved on.
+function askClaim(name) {
+  return new Promise(done => {
+    const add = el('button.btn.primary.wide', { type: 'button', text: 'Add to my space' });
+    const look = el('button.btn.wide', { type: 'button', text: 'Just look', onclick: () => done(false) });
+    const err = el('p.err', { role: 'alert' });
+    add.onclick = async () => {
+      add.disabled = true; look.disabled = true; err.textContent = '';
+      try { await api('POST', '/api/links/claim', { token: S.token }, { noShare: true }); }
+      catch (e) { add.disabled = false; look.disabled = false; err.textContent = e.message; return; }
+      done(true); location.replace('/');
+    };
+    card(`Add “${name}” to your space?`, 'It shows up in your sidebar, under Shared with you. After that, this link doesn’t open for anyone else.', err, el('div.stack', {}, add, look));
+  });
+}
 
 // ---------- sign-up from a person link ----------
 // A visitor on a person link (when the owner allows it) can turn the link into an account with a space of their own.
