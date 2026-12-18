@@ -1,7 +1,7 @@
 // Bases: renders a .base file's views (table, cards, list) from the notes' front matter.
 // renderBase(host, {text, path, thisPath, viewName, readOnly, embed, data}); `data` is the shell's
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows, sheetToExpr, sheetOf, computedCols, SHEET_FUNCTIONS, SUMMARIES, summarize, evaluate } from './bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, removeFormulaFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows, sheetToExpr, sheetOf, computedCols, SHEET_FUNCTIONS, SUMMARIES, summarize, evaluate } from './bases.js'
 import { fmParse, fmKeyOk } from './fm.js'
 import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'
@@ -434,7 +434,13 @@ export function renderBase(host, o) {
     if (parsed.config?.journal === true && data.newDay) return data.newDay(tpl || null)
     try {
       const props = newNoteProps(parsed.config || {}, v.name, o.thisPath || o.path) || {}
+      // in a folder's database, every column shown is in the new page too
+      if (data.addRows) for (const c of v.columns) {
+        const k = propKey(c.id)
+        if (k && fmKeyOk(k) && !(k in props) && !savedFx(c.id)) props[k] = c.field?.type === 'checkbox' ? 'false' : ''
+      }
       newPath = await data.createNote(parentOf(o.path), props, tpl)
+      data.computeRows?.([newPath])?.catch(() => {})
     } catch (e) { newPath = null; toast(e) }
   }
 
@@ -557,11 +563,11 @@ export function renderBase(host, o) {
       else if (savedFx(c.id) && canSave() && data.computeRows) el.append(h('hr'), mi('Edit formula', TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, replace: c.id, name: c.label || c.id }) }))
       else if (/^formula\./.test(c.id) && canSave() && parsed.config?.formulas?.[c.id.slice(8)] != null) el.append(h('hr'), mi('Edit formula', TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, id: c.id }) }))
       // Delete: a property column deletes the property, from the base and every row (after asking),
-      // as deleting it inside a page does; a file or formula column leaves every view of this table.
-      // (Hide is this view only.)
-      if (canSave() && colIds(v).length > 1) {
-        const whole = !!(propKey(c.id) && data.removeRows)
-        const d = mi(whole ? 'Delete property' : 'Delete column', IC.trash, () => { P.close(false); whole ? deleteProperty(v, c) : deleteColumn(c) })
+      // as deleting it inside a page does; a formula column deletes the formula. What every file has
+      // (folder, size…) can only be hidden. (Hide is this view only.)
+      const whole = !!(propKey(c.id) && data.removeRows), fx = /^formula\./.test(c.id)
+      if (canSave() && colIds(v).length > 1 && (whole || fx)) {
+        const d = mi(whole ? 'Delete property' : 'Delete column', IC.trash, () => { P.close(false); whole ? deleteProperty(v, c) : deleteFormula(c) })
         d.classList.add('bv-danger'); el.append(h('hr'), d)
       }
     }, { cls: 'bv-menu' })
@@ -590,14 +596,11 @@ export function renderBase(host, o) {
     change(t => removePropFromBase(t, key), run)
   }
 
-  // ---- delete a column from every view of this base that shows it (one save; no page is touched)
-  function deleteColumn(c) {
-    const k = propKey(c.id), same = x => x === c.id || (k && propKey(x) === k)
-    const views = Array.isArray(parsed.config?.views) ? parsed.config.views : []
-    change(t => views.reduce((txt, vw, n) => {
-      const order = Array.isArray(vw?.order) ? vw.order.map(String) : null
-      return order && order.some(same) && order.some(x => !same(x)) ? editBase(txt, { type: 'order', view: n, order: order.filter(x => !same(x)) }) : txt
-    }, t))
+  // ---- delete a formula or rollup column: asked first, then the formula and its place in every view
+  async function deleteFormula(c) {
+    const name = c.id.slice(8)
+    if (data.confirmDelete && !(await data.confirmDelete(c.label || name))) return
+    change(t => removeFormulaFromBase(t, name))
   }
 
   // ---- columns: order, rename, add. The view's `order` holds the shown columns, in order.
@@ -686,7 +689,7 @@ export function renderBase(host, o) {
         change(t => {
           const x = editBase(t, { type: 'order', view: v.name, order: ids })
           return ty === 'relation' ? setRelation(x, id, db) : ty ? editBase(x, { type: 'property', id, key: 'type', value: ty }) : x
-        }).then(() => focusCol(id))
+        }, () => { if (propKey(id)) data.addRows?.(propKey(id), ty) }).then(() => focusCol(id))
       }
       const exItem = c => { const it = mi(c.label, colIcon(c), () => add(c.id)); if (c.label !== c.id) it.append(h('span', 'bv-mi-note', c.id)); return it }
       // the submenu's list: your properties, then formulas, then what every file has
@@ -925,9 +928,20 @@ export function renderBase(host, o) {
             return editBase(x, { type: 'property', id: e.replace, key: 'sheet', value: r.sheet })
           }, () => data.computeRows(null, e.name))
         }
-        const taken = new Set(Object.keys(F).map(x => x.toLowerCase()))
+        const taken = new Set([...Object.keys(F), ...allCols(v).flatMap(c => [c.id, c.label || c.id])].map(x => String(x).toLowerCase()))
         let nm = name0 ?? (name.value.trim().replace(/[.:#[\]]/g, ' ').trim() || 'Formula')
         if (!e.id) for (let k = 2, b0 = nm; taken.has(nm.toLowerCase()); k++) nm = b0 + ' ' + k
+        // a new formula column in a folder's database: a property, with its value saved in every page
+        if (!e.id && data.computeRows) {
+          if (!fmKeyOk(nm)) { out.classList.add('bv-fx-err'); out.textContent = 'This name can’t be used as a property name.'; return name.focus() }
+          P.close(false, true)
+          return change(t => {
+            let x = editBase(t, { type: 'property', id: nm, key: 'computed', value: r.expr })
+            x = editBase(x, { type: 'property', id: nm, key: 'sheet', value: r.sheet })
+            const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, nm)
+            return editBase(x, { type: 'order', view: v.name, order: ids })
+          }, () => data.computeRows(null, nm))
+        }
         const id = 'formula.' + nm
         P.close(false, true)
         change(t => {

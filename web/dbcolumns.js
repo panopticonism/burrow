@@ -55,6 +55,7 @@ export function columns({ page, allPaths, fmAdd, fmSet, api, askConfirm, base, b
   // page has another. only: some paths; say: the column, to tell how many rows it filled.
   async function computeRows(bp, dir, only = null, say = null) {
     const B = await import('./bases.js');
+    if (!B.isFolderDb(bp)) return;
     const [text, rows] = await Promise.all([baseText(bp), propsRows()]);
     const config = B.parseBase(text || '').config || {};
     if (!B.computedCols(config).length) return;
@@ -66,6 +67,13 @@ export function columns({ page, allPaths, fmAdd, fmSet, api, askConfirm, base, b
     const r = await bulkFm([...by.keys()], (fm, path) => Object.entries(by.get(path) || {}).reduce((x, [k, v]) => x ? fmSet(x, k, v) : fmAdd(x, k, v), fm), true);
     if (say) bulkToast(r, `Filled “${say}”`);
     else if (r.failed) bulkToast(r, 'Updated formulas');
+  }
+  // A new column goes into every row (and template) that doesn't have it yet: empty, or unticked.
+  async function addRows(bp, dir, key, type) {
+    const B = await import('./bases.js');
+    if (!B.isFolderDb(bp)) return;
+    const r = await bulkFm(await dbRowPaths(bp, dir), fm => fmAdd(fm, key, type === 'checkbox' ? false : null), true);
+    bulkToast(r, `Added “${key}”`);
   }
   async function removeRows(paths, key) {
     const r = await bulkFm(paths, fm => removeFm(fm, key));
@@ -129,5 +137,5 @@ export function columns({ page, allPaths, fmAdd, fmSet, api, askConfirm, base, b
     propsChanged();
   }
 
-  return { computeRows, renameRows, retypeRows, removeRows, confirmRemove, countWith, removeColumn, renameColumn, reorderColumns, setColumnType }
+  return { dbRowPaths, addRows, computeRows, renameRows, retypeRows, removeRows, confirmRemove, countWith, removeColumn, renameColumn, reorderColumns, setColumnType }
 }

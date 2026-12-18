@@ -173,7 +173,7 @@ class PropsPanel {
   propRow(p, all) {
     const ro = this.ro, r = h('div', 'bw-prop'), k = h('div', 'bw-prop-k'), v = h('div', 'bw-prop-v')
     r.dataset.key = p.key
-    const sel = this.selOf(p, all), hint = p.type === 'empty' ? this.typeHint.get(p.key) : null
+    const sel = this.selOf(p, all), hint = p.type === 'empty' ? this.typeHint.get(p.key) || this.propFields.hints?.get(p.key) : null
     const shown = sel ? (sel.multi ? 'multi' : 'select') : hint || (p.type === 'text' && isUrl(p.value) ? 'url' : p.type)
     r.dataset.type = shown
     const ic = h(ro ? 'span' : 'button', 'bw-prop-ic')
@@ -363,7 +363,7 @@ class PropsPanel {
   /** a database's select and multi-select columns, for a page that's one of its rows */
   setPropFields(map, db = null) {
     const next = map instanceof Map ? map : new Map()
-    const j = m => JSON.stringify([...m])
+    const j = m => JSON.stringify([[...m], [...(m.hints || [])]])
     this.propDb = db
     if (j(next) === j(this.propFields)) return
     this.propFields = next

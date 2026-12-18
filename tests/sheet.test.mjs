@@ -1,7 +1,7 @@
 // spreadsheet-style formula columns and table totals
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { sheetToExpr, sheetOf, summarize, evaluate, toNotes, parseBase, runView, computedCols, computeUpdates, fmValueOf } from '../web/bases.js'
+import { sheetToExpr, sheetOf, summarize, evaluate, toNotes, parseBase, runView, computedCols, computeUpdates, fmValueOf, renamePropInBase, propUses, isFolderDb, removeFormulaFromBase } from '../web/bases.js'
 
 const cols = [{ id: 'file.name', label: 'Name' }, { id: 'price', label: 'Price' }, { id: 'qty', label: 'Qty' },
   { id: 'start', label: 'start' }, { id: 'due', label: 'Due date' }, { id: 'done', label: 'done' }, { id: 'formula.total', label: 'total' }]
@@ -105,4 +105,29 @@ test('saved formulas: what each page needs written', () => {
   assert.equal(fmValueOf(2.5), 2.5)
   assert.equal(fmValueOf(''), null)
   assert.deepEqual(fmValueOf(['a', null, 'b']), ['a', 'b'])
+})
+
+test('saved formulas: renames follow, a broken one keeps the last value, only folder databases', () => {
+  const base = 'properties:\n  days:\n    computed: (date(note["due"]) - date(note["start"])).days\n'
+  const out = renamePropInBase(base, 'start', 'begin')
+  const [c] = computedCols(parseBase(out).config)
+  assert.ok(/begin/.test(c.expr) && !/start/.test(c.expr), c.expr)
+  assert.equal(propUses(base, 'start'), true)
+  assert.equal(propUses(base, 'other'), false)
+  const bad = parseBase('properties:\n  days:\n    computed: nope(1)\n').config
+  assert.deepEqual(computeUpdates(bad, toNotes([{ path: 'D/a.md', fm: 'days: 5\n' }])), [])
+  assert.equal(isFolderDb('Work/Projects/Projects.base'), true)
+  assert.equal(isFolderDb('Work/Meetings.base'), false)
+  assert.equal(isFolderDb('Meetings.base'), false)
+})
+
+test('deleting a formula column leaves nothing of it in the base', () => {
+  const base = 'formulas:\n  Ago: 1 + 1\n  Keep: 2\nproperties:\n  formula.Ago:\n    sheet: =1+1\nviews:\n  - type: table\n    name: A\n    order:\n      - file.name\n      - formula.Ago\n    sort:\n      - property: formula.Ago\n        direction: ASC\n    summaries:\n      formula.Ago: Sum\n  - type: table\n    name: B\n    order:\n      - formula.Ago\n      - formula.Keep\n'
+  const out = removeFormulaFromBase(base, 'Ago')
+  assert.ok(!/Ago/.test(out), out)
+  assert.deepEqual(parseBase(out).config.formulas, { Keep: 2 })
+})
+test('a saved formula without a result is still in the page, empty', () => {
+  const cfg = parseBase('properties:\n  days:\n    computed: (date(note["due"]) - date(note["start"])).days\n').config
+  assert.deepEqual(computeUpdates(cfg, toNotes([{ path: 'D/a.md', fm: 'x: 1\n' }, { path: 'D/b.md', fm: 'days:\n' }])), [{ path: 'D/a.md', set: { days: null } }])
 })

@@ -2866,6 +2866,7 @@ async function dbFields(path) {
   const out = new Map();
   for (const k of keys) {
     const f = B.propertyField(config, notes, 'note.' + k);
+    if (f.type === 'date' || f.type === 'number') (out.hints ||= new Map()).set(k, f.type);
     if (f.type === 'select' || f.type === 'multiselect') out.set(k, { type: f.type, options: f.options.map(o => ({ value: o.value, color: o.color })) });
   }
   for (const c of B.computedCols(config)) out.set(c.key, { type: 'computed', computed: c.sheet || c.expr });
@@ -2934,6 +2935,7 @@ const BASE_DATA = {
   notify: m => toast(m),
   subscribe(f) { PROPS.subs.add(f); return () => PROPS.subs.delete(f); },
 };
+const ownDb = path => { const d = parentOf(path); return !!d && base(path).replace(/\.base$/i, '') === base(d); };
 function baseData(path) {
   return {
     ...BASE_DATA,
@@ -2944,12 +2946,16 @@ function baseData(path) {
     retypeRows: editAt(path) ? (paths, key, type) => COL.retypeRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), key, type) : null,
     // a property column deleted from the table: asks, then out of every row (and template)
     removeRows: editAt(path) ? async (paths, key, used) => {
-      const all = paths.concat(templatesIn(parentOf(path)).map(t => t.path));
+      const all = paths.concat(ownDb(path) ? await COL.dbRowPaths(path, parentOf(path)) : templatesIn(parentOf(path)).map(t => t.path));
       if (!await COL.confirmRemove(key, base(path).replace(/\.base$/i, ''), Math.max(await COL.countWith(all, key), 1), used)) return false;
       return () => COL.removeRows(all, key);
     } : null,
+    confirmDelete: name => askConfirm({ title: `Delete “${name}”?`, body: 'The formula is deleted from this table and all its views. No page changes.', ok: 'Delete column', danger: true }),
     // saved formulas: worked out and written into the rows that differ (`only`: some paths)
-    computeRows: editAt(path) ? (only, say) => COL.computeRows(path, parentOf(path), only, say) : null,
+    // (a folder's own database only: another base's rows are whatever its filters find)
+    computeRows: editAt(path) && ownDb(path) ? (only, say) => COL.computeRows(path, parentOf(path), only, say) : null,
+    // a new column, put in every row's page
+    addRows: editAt(path) && ownDb(path) ? (key, type) => COL.addRows(path, parentOf(path), key, type) : null,
     newDay: manageIn(parentOf(path)) ? tpl => newDay(parentOf(path), tpl) : null,
     deleteRow: S.canManage ? p => deleteRow(p) : null,
     duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,

@@ -873,8 +873,10 @@ export function computeUpdates(config, notes, opts = {}, only = null) {
     const set = {}
     for (const c of C) {
       const now = fmValueOf(n.props?.[c.key]), r = evaluate(c.expr, n, { ...opts, formulas: config?.formulas, notes: opts.notes ?? notes })
-      const next = r.errors.length ? null : fmValueOf(r.value)
-      if (JSON.stringify(next) !== JSON.stringify(now)) set[c.key] = next
+      if (r.errors.length) continue // a broken formula leaves the pages' last values alone
+      const next = fmValueOf(r.value)
+      // (no result yet: the property is still in the page, empty)
+      if (JSON.stringify(next) !== JSON.stringify(now) || !own(n.props ?? {}, c.key)) set[c.key] = next
     }
     if (Object.keys(set).length) out.push({ path: n.path, set })
   }
@@ -972,6 +974,8 @@ function attachPaths(v, cx) {
 // inside it (Projects/Idea/Idea.md); anything deeper belongs to those rows, or to a database nested
 // in it. Notes elsewhere are up to the filters. (Obsidian, without this rule, lists them all.) The
 // pages in the base's Templates folder (its New ▾ templates) are never rows.
+/** whether a base is its folder's database (Projects/Projects.base): every page in it is a row */
+export const isFolderDb = base => { const p = String(base || '').split('/'); return p.length > 1 && p.at(-1).replace(/\.base$/i, '') === p.at(-2) }
 export function dbRow(base, note) {
   base = String(base || ''); note = String(note || '')
   const i = base.lastIndexOf('/'), dir = i < 0 ? '' : base.slice(0, i)
@@ -1159,6 +1163,7 @@ export function renamePropInBase(text, from, to) {
   const prop = v => {
     if (!isObj(v)) return v
     const w = { ...v }
+    if (typeof v.computed === 'string') w.computed = renameInExpr(v.computed, from, to)
     if (isObj(v.rollup) && (v.rollup.relation === from || v.rollup.relation === 'note.' + from)) w.rollup = { ...v.rollup, relation: id(v.rollup.relation) }
     return w
   }
@@ -1179,6 +1184,7 @@ export function renamePropInBase(text, from, to) {
     else if (typeof v.groupBy === 'string') w.groupBy = id(v.groupBy)
     if (typeof v.image === 'string') w.image = id(v.image)
     if (isObj(v.columnSize)) w.columnSize = Object.fromEntries(Object.entries(v.columnSize).map(([k, n]) => [id(k), n]))
+    if (isObj(v.summaries)) w.summaries = Object.fromEntries(Object.entries(v.summaries).map(([k, n]) => [id(k), n]))
     if (v.filters != null) w.filters = ex(v.filters)
     return w
   })
@@ -1205,8 +1211,21 @@ export function removePropFromBase(text, key) {
   text = String(text ?? '')
   const { doc } = yaml(text)
   if (!doc || doc.k !== 'map' || !key) return text
-  const C = doc.v, is = x => x === key || x === 'note.' + key
-  const next = {}
+  return dropColumn(text, doc, x => x === key || x === 'note.' + key)
+}
+/** A base with formula column `name` deleted: the formula, its settings, and its place in every view. */
+export function removeFormulaFromBase(text, name) {
+  text = String(text ?? '')
+  const { doc } = yaml(text)
+  if (!doc || doc.k !== 'map' || !name) return text
+  return dropColumn(text, doc, x => x === 'formula.' + name, name)
+}
+function dropColumn(text, doc, is, formula = null) {
+  const C = doc.v, next = {}
+  if (formula != null && isObj(C.formulas)) {
+    const F = Object.fromEntries(Object.entries(C.formulas).filter(([k]) => k !== formula))
+    next.formulas = Object.keys(F).length ? F : undefined
+  }
   if (isObj(C.properties)) {
     const P = Object.fromEntries(Object.entries(C.properties).filter(([k]) => !is(k)))
     next.properties = Object.keys(P).length ? P : undefined
@@ -1219,6 +1238,7 @@ export function removePropFromBase(text, key) {
     if ((isObj(v.groupBy) && is(v.groupBy.property)) || (typeof v.groupBy === 'string' && is(v.groupBy))) delete w.groupBy
     if (typeof v.image === 'string' && is(v.image)) delete w.image
     if (isObj(v.columnSize)) { const z = Object.fromEntries(Object.entries(v.columnSize).filter(([k]) => !is(k))); if (Object.keys(z).length) w.columnSize = z; else delete w.columnSize }
+    if (isObj(v.summaries)) { const z = Object.fromEntries(Object.entries(v.summaries).filter(([k]) => !is(k))); if (Object.keys(z).length) w.summaries = z; else delete w.summaries }
     return w
   })
   return rewriteEntries(text, doc, next)
@@ -1232,6 +1252,7 @@ export function propUses(text, key) {
   walk(C.filters)
   if (Array.isArray(C.views)) C.views.forEach(v => isObj(v) && walk(v.filters))
   if (isObj(C.formulas)) Object.values(C.formulas).forEach(walk)
+  if (isObj(C.properties)) Object.values(C.properties).forEach(v => isObj(v) && walk(v.computed))
   return srcs.some(s => renameInExpr(s, key, key + '\u0001') !== s)
 }
 
