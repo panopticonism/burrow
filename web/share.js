@@ -148,7 +148,8 @@ function personCreated(s, onDone) {
 
 // People with an account here, picked by their exact username (never from a list of accounts):
 // type it, press Enter or Add, confirm the name it belongs to, pick the access, Share.
-// People you've shared with before are suggested as you type. done(share) after sharing.
+// People you share with are suggested as you type: accounts you've shared with, and accounts
+// made from your personal links. done(share) after sharing.
 let recentP = null;
 const recentPeople = () => (recentP ??= api('GET', '/api/people/recent').then(r => (Array.isArray(r) ? r : []), () => { recentP = null; return []; }));
 let sugSeq = 0;

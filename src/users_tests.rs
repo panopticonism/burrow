@@ -298,6 +298,10 @@ async fn signup_rules() {
     // A given name wins over the person's; each space is its own, by id.
     let r = su(sh(&tok2), json!({ "username": "kim", "password": "kim-pass-12", "name": "  Kim K " })).await;
     assert_eq!((r.s, r.v["name"].as_str()), (200, Some("Kim K")));
+    // The owner shares with both through their links, so Share suggests both, newest first.
+    // Kim isn't suggested to Maja: nobody gets a list of accounts.
+    assert_eq!(t.get("/api/people/recent", &t.own()).await.v, json!([{ "username": "kim", "name": "Kim K" }, { "username": "maja", "name": "maja" }]));
+    assert_eq!(t.get("/api/people/recent", &ck(&sess)).await.v, json!([]));
     let list = t.get("/api/users", &t.own()).await;
     assert!(!list.body.contains("spaces") && !list.body.contains(".burrow"), "{}", list.body);
     let list = list.v;

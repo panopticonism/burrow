@@ -654,23 +654,39 @@ pub async fn lookup(State(st): St, headers: HeaderMap, J(b): J<LookupBody>) -> A
     Ok(Json(v))
 }
 
-/// `GET /api/people/recent`: the accounts the caller shares with, newest first.
+/// `GET /api/people/recent`: people to suggest in Share: the accounts the caller shares with,
+/// newest first, then the accounts made from the caller's personal links (they share with
+/// those too, through the link). Nobody else: accounts are never listed.
 pub async fn recent(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let c = caller(&st, &headers)?;
     let users = st.users.lock().unwrap().clone();
-    let mut mine: Vec<Grant> = st.grants.lock().unwrap().iter().filter(|g| g.by.as_deref() == c.by()).cloned().collect();
+    let grants = st.grants.lock().unwrap().clone();
+    let mut mine: Vec<&Grant> = grants.iter().filter(|g| g.by.as_deref() == c.by()).collect();
     // newest first (later in the file wins a tie within one second)
     mine.reverse();
     mine.sort_by_key(|g| std::cmp::Reverse(g.created_at));
-    let mut seen = Vec::new();
+    let me = c.by().unwrap_or(shares::TO_OWNER).to_string();
+    let mut seen = vec![me.clone()];
     let mut out = Vec::new();
-    for g in &mine {
-        if seen.contains(&g.to) {
-            continue;
+    let mut push = |to: &str, name: String, out: &mut Vec<Value>| {
+        if seen.iter().any(|s| s == to) {
+            return;
         }
-        seen.push(g.to.clone());
-        if let Some(username) = users.username_of(&g.to) {
-            out.push(json!({ "username": username, "name": grant_name(&users, g) }));
+        seen.push(to.to_string());
+        if let Some(username) = users.username_of(to) {
+            out.push(json!({ "username": username, "name": name }));
+        }
+    };
+    for g in &mine {
+        push(&g.to, grant_name(&users, g), &mut out);
+    }
+    // personal links of the caller's that someone made an account with, newest first
+    let mut links: Vec<Share> = st.shares.lock().unwrap().iter().filter(|s| s.is_person() && s.by.as_deref() == c.by()).cloned().collect();
+    links.reverse();
+    links.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+    for s in &links {
+        if let Some(u) = users.linked(&s.token) {
+            push(&u.id, u.name.clone(), &mut out);
         }
     }
     Ok(Json(json!(out)))
