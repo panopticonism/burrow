@@ -167,7 +167,7 @@ Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner a
 **With an invite.** For someone without an account here: **Invite them** (or **New invite** in **Sharing**) makes a link with a name, default access, optional password and expiry, and you can add more pages to it from **Add to an invite** until it's accepted.
 - The invite opens nothing by itself. It says "Anna invited you" and what's on it (the items' own names, never where they sit in your notes or the name you gave them), with **Create account** and **Log in and accept**. Someone already signed in gets **Accept** or **Not now**.
 - Accepting uses it up: what was on it becomes a share with their account, in your **Sharing** under People, and the link says "This link has already been claimed" from then on. From then on you share with them by username.
-- Personal links made by an older Burrow keep working as before.
+- Personal links made by an older Burrow keep working as before, until `burrow migrate people-and-links` turns them into invites or account shares (see [Migrations](#migrations)).
 
 **Anyone with the link.** A one-off link to a single page or folder: **Can view** or **Can edit**, an expiry (never, 1 day, 7 days or 30 days) and an optional password. A folder link shows just that folder; a page link opens the page on its own. Someone signed in with an account here who opens your link is asked **Add "Rome" to your space?** **Add to my space** claims it: it becomes a share with their account (same access, in their sidebar under **Shared with you**, and in your **Sharing** under People), and the link opens nothing for anyone else from then on ("This link has already been claimed"). **View only** opens it like anyone else would, and the link stays open. You aren't asked about your own links, and the owner isn't asked about users' links. Your **Inbox** tells you when someone claims your link ("Kim added Rome to their space") or accepts your invite ("Kim accepted your invite to Rome and Diary").
 
@@ -304,7 +304,18 @@ docker exec burrow /burrow migrate <name>                   # dry run: shows the
 docker exec burrow /burrow migrate <name> --apply           # writes; originals go to notes/.burrow/migrations/
 ```
 
-Migrations are idempotent, and `--dir <folder>` points at a folder other than `$BURROW_NOTES_DIR`. None are needed right now.
+Migrations are idempotent, and `--dir <folder>` points at a folder other than `$BURROW_NOTES_DIR`.
+
+**`people-and-links`** (from 0.13.0) moves personal links to the new sharing: a personal link someone made an account with becomes a share with that account (added to one they already have; an expiry is dropped, as account shares don't expire), and one nobody has claimed becomes an invite at the same address. Links added to a connected Burrow are listed and left as they are. It changes Burrow's own state rather than notes, so stop Burrow while applying it:
+
+```sh
+docker exec burrow /burrow migrate people-and-links                  # dry run
+docker compose stop burrow
+docker compose run --rm burrow migrate people-and-links --apply      # backs up .burrow/shares.json and grants.json
+docker compose start burrow
+```
+
+Until it's run, personal links keep working the old way.
 
 ## Storage layout
 
