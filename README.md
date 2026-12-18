@@ -162,7 +162,7 @@ node scripts/icons.mjs      # CHROME=/path/to/chrome if it isn't in the usual pl
 
 Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner and every user can share what they own: the owner their notes, a user the pages and folders in their **My notes**. There are three ways to share.
 
-**With someone who has an account.** Under **People with access**, type their exact username and press Enter (or **Add**). Burrow shows the name that goes with it so you can check it's the right person, then you pick **Can view** or **Can edit** and **Share**. There's no list of accounts to browse: people you've shared with before are suggested as you type, and an unknown username says "No account with that username". What you share shows up in their sidebar under **Shared with you**, grouped by who shared it ("From Maja"). Sharing more with the same person adds to what they already have.
+**With someone who has an account.** Under **People with access**, type their exact username and press Enter (or **Add**). Burrow shows the name that goes with it so you can check it's the right person, then you pick **Can view** or **Can edit** and **Share**. There's no list of accounts to browse: people you've shared with before, and anyone who made an account from your personal link, are suggested as you type, and an unknown username says "No account with that username". What you share shows up in their sidebar under **Shared with you**, grouped by who shared it ("From Maja"). Sharing more with the same person adds to what they already have.
 
 **With a personal link.** For someone without an account: each person gets one link of their own, and you add pages, folders and files to it over time.
 - Pick someone from **Add to someone's link**, or **New person link** to create one with a name, default access, optional password and expiry.
@@ -173,6 +173,7 @@ Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner a
 The same rules hold for every kind:
 - Each item has its own access, **Can view** or **Can edit** (files are always view-only). Change it with the dropdown, or remove it with **×** (with **Undo**).
 - In an edit folder, people can add, rename and delete pages; the items themselves stay fixed. Pages someone deletes from your folder go to your trash.
+- You share pages, folders and files, never all your notes at once (the owner's whole vault, a user's whole **My notes**). Links made that way by an older Burrow keep working until you revoke them.
 - Only the owner of an item can share it. Edit access to someone's folder doesn't let you share it, or anything in it: **Share** says "Only the owner can share this".
 - Version history shows each person's display name, and "You" for your own edits. A link visitor shows as "Shared link".
 - What users share with each other stays between them. The owner sees only what's shared with the owner.

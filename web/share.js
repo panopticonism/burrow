@@ -393,8 +393,7 @@ function sharedLinks() {
   const d = modal('Sharing',
     el('h3.first', { text: 'People' }), accts,
     el('h3', {}, el('span', { text: 'Personal links' }), newBtn), newHost, people,
-    el('h3', { text: 'Links' }), list,
-    S.canShare && el('div.dlg-foot', {}, el('button.btn.small', { type: 'button', text: 'Share all notes', onclick: () => { d.close(); shareDialog('', true); } })));
+    el('h3', { text: 'Links' }), list);
   d.classList.add('dlg-share', 'dlg-wide');
   refresh();
 }

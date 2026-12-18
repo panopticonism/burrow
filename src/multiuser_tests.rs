@@ -466,6 +466,19 @@ async fn escapes_on_every_endpoint() {
 }
 
 #[tokio::test]
+async fn nobody_shares_all_their_notes() {
+    let t = setup("all").await;
+    // The owner's whole vault and a user's whole My notes: not as a link, a personal link, an
+    // account share or an added item. Their folders and pages still can be.
+    for (who, all) in [(t.o(), ""), (t.m(), "My notes")] {
+        assert_eq!(t.post("/api/shares", &who, json!({ "path": all, "perm": "read" })).await.s, 400);
+        assert_eq!(t.post("/api/shares", &who, json!({ "name": "Kim", "perm": "read", "items": [{ "path": all }] })).await.s, 400);
+        assert_eq!(t.post("/api/shares", &who, json!({ "to_username": "sam", "perm": "read", "items": [{ "path": all }] })).await.s, 400);
+    }
+    assert_eq!(t.post("/api/shares", &t.m(), json!({ "path": "My notes/Diary.md", "perm": "read" })).await.s, 200);
+}
+
+#[tokio::test]
 async fn lookups_cannot_enumerate() {
     let t = setup("lookup").await;
     let r = t.post("/api/users/lookup", &t.m(), json!({ "username": " SAM " })).await;

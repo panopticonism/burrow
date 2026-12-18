@@ -71,6 +71,17 @@ fn own_real(scope: &Scope, client: &str) -> ApiResult<String> {
     if scope.owns(&real) { Ok(real) } else { Err(not_yours()) }
 }
 
+/// `own_real` for something being shared: a page or a folder, never all of the caller's notes
+/// (the owner's whole vault, a user's whole My notes). Links made that way before stay as they are.
+fn share_real(scope: &Scope, c: &Caller, client: &str) -> ApiResult<String> {
+    let real = own_real(scope, client)?;
+    let all = match c {
+        Caller::Owner => real.is_empty(),
+        Caller::User(u) => real == u.space,
+    };
+    if all { Err(ApiError::bad("Share a page or a folder, not all your notes.")) } else { Ok(real) }
+}
+
 fn link_json(st: &AppState, scope: &Scope, s: &Share) -> Value {
     let mut v = json!(s.out_with(|p| scope.own_client(p).unwrap_or_default()));
     // shared with an account on a connected Burrow: shown like an account share, with its Burrow
@@ -232,11 +243,11 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
     }
     let name = b.name.as_deref().map(shares::clean_name).transpose()?;
     let path = match (&name, &b.path) {
-        (None, Some(p)) => Some(own_real(&scope, p)?),
+        (None, Some(p)) => Some(share_real(&scope, &c, p)?),
         (None, None) => return Err(ApiError::bad("give path or name")),
         (Some(_), _) => None,
     };
-    let items = b.items.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
+    let items = b.items.iter().map(|i| Ok((share_real(&scope, &c, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
     let created_at = auth::now();
     if b.expires_at.is_some_and(|e| e <= created_at) {
         return Err(ApiError::bad("expiry is in the past"));
@@ -287,7 +298,7 @@ async fn create_grant(st: Arc<AppState>, c: Caller, scope: Scope, username: &str
     if b.expires_at.is_some() || b.password.as_deref().is_some_and(|p| !p.is_empty()) {
         return Err(ApiError::bad("sharing with an account has no expiry or password"));
     }
-    let items = b.items.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
+    let items = b.items.iter().map(|i| Ok((share_real(&scope, &c, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
     let by = c.by().map(str::to_string);
     let st2 = st.clone();
     let g = blocking(move || {
@@ -330,7 +341,7 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
         return Err(ApiError::bad("sharing with an account has no expiry or password"));
     }
     let name = b.name.as_deref().map(crate::fed::person_name).filter(|n| !n.is_empty()).unwrap_or_else(|| username.clone());
-    let items = b.items.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
+    let items = b.items.iter().map(|i| Ok((share_real(&scope, &c, &i.path)?, i.perm.unwrap_or(b.perm)))).collect::<ApiResult<Vec<_>>>()?;
     let by = c.by().map(str::to_string);
     let from = st.users.lock().unwrap().display_name(by.as_deref());
     let st2 = st.clone();
@@ -398,7 +409,7 @@ pub struct ItemsBody {
 pub async fn share_items(State(st): St, headers: HeaderMap, J(b): J<ItemsBody>) -> ApiResult<Json<Value>> {
     let c = caller(&st, &headers)?;
     let scope = caller_scope(&st, &c)?;
-    let add = b.add.iter().map(|i| Ok((own_real(&scope, &i.path)?, i.perm))).collect::<ApiResult<Vec<_>>>()?;
+    let add = b.add.iter().map(|i| Ok((share_real(&scope, &c, &i.path)?, i.perm))).collect::<ApiResult<Vec<_>>>()?;
     let remove = b.remove.iter().map(|p| scope.to_real(p)).collect::<ApiResult<Vec<_>>>()?;
     let set = b.set.iter().map(|i| Ok((scope.to_real(&i.path)?, i.perm.ok_or_else(|| ApiError::bad("set needs perm"))?))).collect::<ApiResult<Vec<_>>>()?;
     let by = c.by().map(str::to_string);

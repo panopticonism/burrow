@@ -449,7 +449,7 @@ async fn owner_only_endpoints() {
     let share_cases: [(&str, &str, Value, u16); 6] = [
         ("GET", "/api/shares", Value::Null, 200),
         ("POST", "/api/shares", json!({ "name": "x", "perm": "edit", "items": [{ "path": "Private" }] }), 403),
-        ("POST", "/api/shares/items", json!({ "token": tok, "add": [{ "path": "My notes" }] }), 404),
+        ("POST", "/api/shares/items", json!({ "token": tok, "add": [{ "path": "My notes/Garden" }] }), 404),
         ("POST", "/api/shares/update", json!({ "token": tok, "name": "x" }), 404),
         ("POST", "/api/shares/delete", json!({ "token": tok }), 404),
         ("GET", "/api/shares/for?path=Recipes", Value::Null, 403),

@@ -1936,7 +1936,6 @@ function rootItems() {
   const items = [];
   if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['New journal', () => createJournal(S.home)], ['Upload files', () => pickUpload(S.home)], null);
   if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
-  if (S.canShare) items.push(['Share all notes', () => shareDialog('', true)]);
   return tidyItems(items);
 }
 
