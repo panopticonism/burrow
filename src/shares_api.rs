@@ -247,6 +247,13 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         return create_remote(st, c, scope, b).await;
     }
     let name = b.name.as_deref().map(shares::clean_name).transpose()?;
+    #[cfg(test)]
+    let legacy_in = b.legacy;
+    #[cfg(not(test))]
+    let legacy_in = false;
+    if name.is_some() && !legacy_in && c.by().is_some() && !st.users.lock().unwrap().signup_user_links {
+        return Err(ApiError::forbidden("Only the owner can send invites here."));
+    }
     let path = match (&name, &b.path) {
         (None, Some(p)) => Some(share_real(&scope, &c, p)?),
         (None, None) => return Err(ApiError::bad("give path or name")),

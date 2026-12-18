@@ -186,8 +186,8 @@ The same rules hold for every kind:
 Click your name at the bottom of the sidebar to open **Settings**:
 - **Profile:** your display name (shown to others next to your edits and above what you share with them; empty shows "Owner"), username and password, and **Log out**. Leaving the username empty at login also logs you in as the owner.
 - **Users** (the owner): who has an account, **New user** (name, username, password, and optionally their person link), and two switches:
-  - **Let people create an account from your invites** (on): your invites offer **Create account**. Off, only people with an account can accept them.
-  - **Let people create an account from users' invites** (off): invites users make offer it too.
+  - **Let people create an account from an invite** (on): invites offer **Create account**. Off, only people with an account can accept them.
+  - **Let users send invites** (off): users can invite people to their own notes too. Off, they share with people who already have an account.
 
   Each user's **⋯** resets their password or deletes the account. Deleting keeps their private notes on disk, where no one can open them, and ends everything they shared and everything shared with them.
 - **Claude:** connections that let Claude read and write your notes (see [Connect Claude](#connect-claude)).

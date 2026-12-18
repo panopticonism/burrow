@@ -128,7 +128,8 @@ fn user_json(st: &AppState, u: &User) -> Value {
         .user_scope(u)
         .map(|s| s.roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read }, "own": r.own, "from": r.from })).collect())
         .unwrap_or_default();
-    json!({ "kind": "user", "owner": false, "name": u.name, "username": u.username, "space": MY_NOTES, "items": items })
+    let invites = st.users.lock().unwrap().signup_user_links;
+    json!({ "kind": "user", "owner": false, "name": u.name, "username": u.username, "space": MY_NOTES, "items": items, "invites": invites })
 }
 
 fn me_json(st: &AppState, h: &HeaderMap) -> Value {
@@ -145,7 +146,7 @@ fn me_json(st: &AppState, h: &HeaderMap) -> Value {
                 .incoming()
                 .map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read }, "own": false, "from": r.from, "path": scope.to_client(&r.real) }))
                 .collect();
-            json!({ "kind": "owner", "owner": true, "name": owner.name, "username": owner.username, "shared_root": shares::SHARED_ROOT, "items": items })
+            json!({ "kind": "owner", "owner": true, "name": owner.name, "username": owner.username, "shared_root": shares::SHARED_ROOT, "items": items, "invites": true })
         }
         Some(SessionKind::User(id)) => {
             let u = st.users.lock().unwrap().find(&id).cloned();
@@ -370,7 +371,13 @@ pub async fn signup(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<Sig
     {
         let u = st.users.lock().unwrap();
         // Owner's links: `signup`. Users' links: `signup_user_links`.
-        let on = if share.by.is_none() { u.signup } else { u.signup_user_links && share.by.as_deref().is_some_and(|b| u.find(b).is_some()) };
+        let user_ok = |b: &str| u.signup_user_links && u.find(b).is_some();
+        let on = match share.by.as_deref() {
+            None => u.signup,
+            // an invite from a user: sign-up from invites, and users may send them
+            Some(b) if share.invite => u.signup && user_ok(b),
+            Some(b) => user_ok(b),
+        };
         if !on {
             return Err(ApiError::forbidden("creating accounts is switched off"));
         }

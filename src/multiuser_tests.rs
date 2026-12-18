@@ -544,8 +544,18 @@ async fn invites() {
     let list = t.get("/api/shares", &t.o()).await.v;
     let kinds: Vec<_> = list.as_array().unwrap().iter().map(|s| (s["kind"].as_str().unwrap(), s["to"]["username"].as_str())).collect();
     assert_eq!(kinds, [("account", Some("maja")), ("account", Some("lee"))]);
+    // Users send invites only when the owner lets them; then those invites offer sign-up too.
+    let sam = json!({ "name": "Sam", "perm": "read", "items": [{ "path": "My notes/Garden" }] });
+    assert_eq!(t.get("/api/me", &t.m()).await.v["invites"], false);
+    assert_eq!(t.post("/api/shares", &t.m(), sam.clone()).await.s, 403);
+    assert_eq!(t.post("/api/settings", &t.o(), json!({ "signup_user_links": true })).await.s, 200);
+    assert_eq!(t.get("/api/me", &t.m()).await.v["invites"], true);
+    let m = t.post("/api/shares", &t.m(), sam).await.v["token"].as_str().unwrap().to_string();
+    assert_eq!(t.get("/api/share-info", &sh(&m)).await.v["signup"], true);
+    assert_eq!(t.post("/api/settings", &t.o(), json!({ "signup": false })).await.s, 200);
+    assert_eq!(t.get("/api/share-info", &sh(&m)).await.v["signup"], false);
+    assert_eq!(t.post("/api/signup", &sh(&m), json!({ "username": "sam2", "password": "sam-pass-123" })).await.s, 403);
     // A user's invite: another user accepts it; the owner isn't asked.
-    let m = t.post("/api/shares", &t.m(), json!({ "name": "Sam", "perm": "read", "items": [{ "path": "My notes/Garden" }] })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(t.get("/api/share-info", &with(t.o(), &m)).await.v["claim"], false);
     assert_eq!(t.post("/api/links/claim", &t.s(), json!({ "token": m })).await.s, 200);
 }

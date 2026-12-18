@@ -319,6 +319,7 @@ function shareDialog(path, isDir) {
   const ap = addPeople({ path, isDir, has: direct, onDone: () => refresh() });
   function renderAdd() {
     if (addHost.querySelector('.np')) return; // the new-person form is open
+    if (S.me && S.me.invites === false) return fill(addHost); // only the owner sends invites here
     const has = new Set(rows.filter(s => isPerson(s) && grantFor(s, path).path === path).map(s => s.token));
     const others = all.filter(s => isPerson(s) && !has.has(s.token)).sort((a, b) => a.name.localeCompare(b.name));
     const n = s => sharesItems(s).length;

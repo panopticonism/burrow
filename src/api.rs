@@ -111,7 +111,8 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
         // who it's from and what's on it (names only, once unlocked); never the name it was given
         let (from, signup) = {
             let u = st.users.lock().unwrap();
-            let on = if s.by.is_none() { u.signup } else { u.signup_user_links };
+            // one switch for sign-up from invites; users' invites need users to be allowed to send them
+            let on = u.signup && (s.by.is_none() || u.signup_user_links);
             (u.display_name(s.by.as_deref()), on && !locked)
         };
         let items: Vec<Value> = if locked { Vec::new() } else { Scope::for_share(&s).roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file })).collect() };
