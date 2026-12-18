@@ -461,3 +461,23 @@
 .bv-rollup .bv-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint); }
 .bv-rollup select.bv-input { appearance: none; padding-right: 24px; cursor: pointer;
   background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5L8 10l3.5-3.5'/%3E%3C/svg%3E") right 6px center / 14px no-repeat; }
+
+/* totals under a table: one per column, chosen from its button */
+.bv-table tfoot td { border-top: 1px solid var(--border); padding: 0; background: transparent; }
+.bv-total { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-align: right; white-space: nowrap; cursor: pointer; opacity: 0; transition: opacity .12s; }
+.bv-total.bv-on, .bv-table:hover .bv-total, .bv-total:focus-visible { opacity: 1; }
+.bv-total:hover { background: var(--hover); color: var(--fg); }
+.bv-total:disabled { cursor: default; background: none; }
+.bv-total-v { color: var(--fg); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.bv-table tfoot td:first-child .bv-total { justify-content: flex-start; }
+@media (hover: none) { .bv-total { opacity: 1; } }
+
+/* the formula editor */
+.bv-addmenu.bv-fxpop { width: 380px; max-width: calc(100vw - 16px); max-height: min(520px, calc(100vh - 16px)); }
+.bv-formula { min-width: 0; }
+.bv-fx-src, .bv-fx-fns { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12.5px; }
+.bv-fx-out { min-height: 16px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bv-fx-out.bv-fx-err { color: var(--danger, #e5484d); }
+.bv-fx-help { font-size: 12px; color: var(--muted); }
+.bv-fx-help summary { cursor: pointer; }
+.bv-fx-help p { margin: 6px 0 0; line-height: 1.45; overflow-wrap: anywhere; }

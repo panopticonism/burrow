@@ -1,7 +1,7 @@
 // Bases: renders a .base file's views (table, cards, list) from the notes' front matter.
 // renderBase(host, {text, path, thisPath, viewName, readOnly, embed, data}); `data` is the shell's
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows } from './bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows, sheetToExpr, sheetOf, SHEET_FUNCTIONS, SUMMARIES, summarize, evaluate } from './bases.js'
 import { fmParse, fmKeyOk } from './fm.js'
 import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'
@@ -543,6 +543,7 @@ export function renderBase(host, o) {
       }
       const ru = /^formula\./.test(c.id) && canSave() ? rollupOf(parsed.config, c.id) : null
       if (ru) el.append(h('hr'), mi('Edit rollup', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, id: c.id, ru }) }))
+      else if (/^formula\./.test(c.id) && canSave() && parsed.config?.formulas?.[c.id.slice(8)] != null) el.append(h('hr'), mi('Edit formula', TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, id: c.id }) }))
       // Delete: a property column deletes the property, from the base and every row (after asking),
       // as deleting it inside a page does; a file or formula column leaves every view of this table.
       // (Hide is this view only.)
@@ -738,6 +739,7 @@ export function renderBase(host, o) {
           list.append(h('div', 'bv-pop-label', q ? 'New property “' + q + '” as' : 'New property'))
           for (const ty of PROP_TYPES) list.append(mi(TYPE_LABEL[ty], TYPE_IC[ty], () => add(q || (ty === 'relation' ? null : free(TYPE_LABEL[ty])), ty)))
           list.append(mi('Rollup', TYPE_IC.rollup, () => { P.close(false); rollupMenu(b, v, { sel, at, name: q }) }))
+          list.append(mi('Formula', TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, at, name: q }) }))
         }
       }
       inp.oninput = paint
@@ -852,6 +854,119 @@ export function renderBase(host, o) {
     }, { cls: 'bv-menu bv-addmenu' })
     if (!coarse()) pop.focus?.focus()
   }
+  // A formula column, typed the spreadsheet way (=Price * Qty, =DAYS(Due, Start)) or as an Obsidian
+  // formula. The spreadsheet text is saved beside the formula it becomes, for editing it again.
+  function formulaMenu(anchor, v, e) {
+    const F = parsed.config?.formulas || {}, name0 = e.id ? e.id.slice(8) : null
+    const cols = allCols(v).filter(c => c.id !== e.id).map(c => ({ id: c.id, label: c.label || c.id }))
+    openPop(anchor, e.sel, (el, P) => {
+      const form = h('form', 'bv-pop-form bv-rollup bv-formula')
+      el.append(h('div', 'bv-pop-label', e.id ? 'Formula' : 'New formula'))
+      const field = (lab, ctl) => { const l = h('label', 'bv-rf'); l.append(h('span', 'bv-rf-l', lab), ctl); return l }
+      const name = h('input', 'bv-input'); name.value = e.name || ''; name.placeholder = 'Formula'; name.autocomplete = 'off'
+      const src = h('input', 'bv-input bv-fx-src'); src.autocomplete = 'off'; src.spellcheck = false; src.placeholder = '=Price * Qty'
+      if (e.id) {
+        const sh = sheetOf(parsed.config, e.id), r = sh && sheetToExpr(sh, cols)
+        src.value = r && r.expr === String(F[name0]) ? sh : String(F[name0] ?? '')
+      }
+      const out = h('div', 'bv-fx-out'), help = h('details', 'bv-fx-help'), sum = h('summary', null, 'Functions and columns')
+      help.append(sum,
+        h('p', null, 'Start with = and name columns as they’re shown, in [brackets] when they have spaces: =[Due date] - TODAY(), =DAYS(End, Start), =IF(Done, "✓", "").'),
+        h('p', 'bv-fx-fns', SHEET_FUNCTIONS.join(' · ')),
+        h('p', null, 'Columns: ' + cols.filter(c => !/^file\.(?!name)/.test(c.id)).map(c => c.label).join(', ')),
+        h('p', null, 'Without =, it’s an Obsidian formula, saved as typed.'))
+      // the formula, as saved: {expr, sheet} or {error}
+      const read = () => {
+        const t = src.value.trim()
+        if (!t) return { error: 'Type a formula, like =Price * Qty.' }
+        if (!t.startsWith('=')) return { expr: t, sheet: null }
+        const r = sheetToExpr(t, cols)
+        return r.error ? r : { expr: r.expr, sheet: t }
+      }
+      const show = () => {
+        const r = read(); out.classList.toggle('bv-fx-err', !!r.error)
+        if (r.error) { out.textContent = src.value.trim() ? r.error : ''; return }
+        const p0 = v.groups?.find(g => g.rows.length)?.rows[0]?.path, first = notes && p0 ? notes.find(n => n.path === p0) : null
+        if (!first) { out.textContent = ''; return }
+        const res = evaluate(r.expr, first, { formulas: F, notes, thisPath: o.thisPath || o.path, basePath: o.path, resolve: resolverFor(data) })
+        if (res.errors.length) { out.classList.add('bv-fx-err'); out.textContent = res.errors[0]; return }
+        out.textContent = (rowName(first.path) || stemOf(first.path)) + ': ' + (formatValue(res.value).text || '(empty)')
+      }
+      src.oninput = show
+      const ok = h('button', 'bv-btn bv-primary', e.id ? 'Save' : 'Add formula'); ok.type = 'submit'
+      form.append(...(e.id ? [] : [field('Name', name)]), field('Formula', src), out, help, ok)
+      form.onsubmit = ev => {
+        ev.preventDefault()
+        const r = read()
+        if (r.error) { out.classList.add('bv-fx-err'); out.textContent = r.error; return src.focus() }
+        const taken = new Set(Object.keys(F).map(x => x.toLowerCase()))
+        let nm = name0 ?? (name.value.trim().replace(/[.:#[\]]/g, ' ').trim() || 'Formula')
+        if (!e.id) for (let k = 2, b0 = nm; taken.has(nm.toLowerCase()); k++) nm = b0 + ' ' + k
+        const id = 'formula.' + nm
+        P.close(false, true)
+        change(t => {
+          let x = editBase(t, { type: 'formula', name: nm, value: r.expr })
+          x = editBase(x, { type: 'property', id, key: 'sheet', value: r.sheet })
+          if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
+          return x
+        })
+      }
+      form.addEventListener('keydown', ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); P.close(false, true) } })
+      el.append(form); show()
+      P.focus = e.id ? src : name
+    }, { cls: 'bv-menu bv-addmenu bv-fxpop' })
+    if (!coarse()) pop.focus?.focus()
+  }
+
+  // ---- totals: one per column under a table, saved in the view's `summaries` (as Obsidian does)
+  function sumKind(v, c) {
+    const ty = c.field?.type
+    if (ty === 'number' || ty === 'checkbox' || ty === 'date') return ty
+    // a formula or file column: what its values are
+    const vals = v.groups.flatMap(g => g.rows.map(r => r.cells[c.id])).filter(x => x != null && x !== '')
+    if (vals.length && vals.every(x => typeof x === 'number')) return 'number'
+    if (vals.length && vals.every(x => x instanceof Date)) return 'date'
+    return null
+  }
+  function totalsRow(v, cols) {
+    const S = v.summaries || {}
+    if (!canSave() && !Object.keys(S).length) return null
+    const tr = h('tr', 'bv-totals'), rows = v.groups.flatMap(g => g.rows)
+    for (const c of cols) {
+      const td = h('td'); td.dataset.col = c.id
+      if (colWidth(v, c.id)) sizeCell(td, colWidth(v, c.id))
+      const fn = S[c.id], b = h('button', 'bv-total' + (fn ? ' bv-on' : '')); b.type = 'button'
+      if (fn) {
+        const val = summarize(fn, rows.map(r => r.cells[c.id]))
+        b.append(h('span', 'bv-total-l', fn), h('span', 'bv-total-v', formatValue(val).text || '–'))
+      } else b.append(h('span', 'bv-total-l', isTitle(c.id) ? rows.length + ' rows' : 'Calculate'))
+      b.title = fn ? fn + ' of ' + (c.label || c.id) : 'Show a total for ' + (c.label || c.id)
+      if (canSave()) b.onclick = () => totalMenu(b, v, c)
+      else b.disabled = true
+      td.append(b); tr.append(td)
+    }
+    return tr
+  }
+  function totalMenu(b, v, c) {
+    if (pop && pop.anchor === b) return pop.close(false)
+    const kind = sumKind(v, c), cur = v.summaries?.[c.id] || null
+    openPop(b, `.bv-totals [data-col="${CSS.escape(c.id)}"] .bv-total`, (el, P) => {
+      menuKeys(el, P)
+      const set = fn => () => {
+        P.close(false, true)
+        const next = { ...(v.summaries || {}) }
+        if (fn) next[c.id] = fn; else delete next[c.id]
+        change(t => editBase(t, { type: 'set', view: v.name, key: 'summaries', value: Object.keys(next).length ? next : null }))
+      }
+      el.append(mi('None', IC.x, set(null), !cur))
+      for (const group of [kind && SUMMARIES[kind], SUMMARIES.any].filter(Boolean)) {
+        el.append(h('hr'))
+        for (const fn of group) el.append(mi(fn, null, set(fn), cur === fn))
+      }
+    }, { cls: 'bv-menu' })
+    focusFirst(pop.el)
+  }
+
   // the pages of a relation cell: the related database's rows, searchable, ticked when linked.
   // Saved once, when it closes, as a list of [[links]]; links it can't place are kept as they were.
   function relPick(td, v, id, row, p, field) {
@@ -1628,7 +1743,10 @@ export function renderBase(host, o) {
         tb.append(tr)
       }
     })
-    t.append(tb); wrap.append(t)
+    t.append(tb)
+    const tot = v.total ? totalsRow(v, cols) : null
+    if (tot) { const tf = h('tfoot'); tf.append(tot); t.append(tf) }
+    wrap.append(t)
     return wrap
   }
 

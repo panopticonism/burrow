@@ -710,6 +710,173 @@ export function rollupOf(config, id) {
   const ru = { relation: String(r.relation), property: r.property == null ? null : String(r.property), fn: String(r.function ?? r.fn ?? 'show') }
   return String(config?.formulas?.[name] ?? '') === rollupFormula(ru) ? ru : null
 }
+// ------------------------------------------------------------ spreadsheet formulas
+// A formula column typed the spreadsheet way: =Price * Qty, =DAYS(Due, Start), =IF(Done, "✓", "").
+// Columns go by name ([Due date] when the name has spaces, or written out: Due date - Start). It's
+// saved as the Obsidian formula it means (so Obsidian computes the same), with the text as typed
+// kept beside it (`sheet` in the column's properties) for editing.
+const SHEET_FN = ['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT', 'ROUND', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'ABS', 'IF', 'AND', 'OR', 'NOT',
+  'TODAY', 'NOW', 'DAYS', 'DATEDIF', 'YEAR', 'MONTH', 'DAY', 'LEN', 'UPPER', 'LOWER', 'TRIM', 'CONCAT', 'CONCATENATE']
+export const SHEET_FUNCTIONS = SHEET_FN
+/**
+ * "=DAYS(Due, Start)" -> {expr: "(date(note[\"Due\"]) - date(note[\"Start\"])).days"} or {error}.
+ * cols: [{id, label}] the columns it may name (by label or property name, any case).
+ */
+export function sheetToExpr(text, cols) {
+  let src = String(text ?? '').trim()
+  if (src.startsWith('=')) src = src.slice(1)
+  if (!src.trim()) return { error: 'Type a formula, like =Price * Qty.' }
+  const fail = m => { throw new SyntaxError(m) }
+  // tokens
+  const T = []
+  for (let i = 0; i < src.length;) {
+    const c = src[i]
+    if (/\s/.test(c)) { i++; continue }
+    if (c === '"') { let j = i + 1, out = ''; for (; j < src.length; j++) { if (src[j] === '"') { if (src[j + 1] === '"') { out += '"'; j++; continue } break } out += src[j] } if (j >= src.length) fail('A text in quotes isn’t closed.'); T.push({ t: 'str', v: out }); i = j + 1; continue }
+    if (c === '[') { const j = src.indexOf(']', i); if (j < 0) fail('A [column name] isn’t closed.'); T.push({ t: 'name', v: src.slice(i + 1, j).trim(), br: true }); i = j + 1; continue }
+    const two = src.slice(i, i + 2)
+    if (['<=', '>=', '<>'].includes(two)) { T.push({ t: 'op', v: two }); i += 2; continue }
+    if ('+-*/&=<>(),;%'.includes(c)) { T.push({ t: 'op', v: c === ';' ? ',' : c }); i++; continue }
+    if (c === '^') fail('^ isn’t supported here: multiply instead (x * x).')
+    const num = /^\d+(?:[.,]\d+)?/.exec(src.slice(i))
+    if (num && !/[\p{L}_]/u.test(src[i + num[0].length] || '')) { T.push({ t: 'num', v: +num[0].replace(',', '.') }); i += num[0].length; continue }
+    // a name: words and the spaces between them, up to an operator
+    const m = /^[\p{L}\p{N}_.'’][\p{L}\p{N}_.'’ ]*/u.exec(src.slice(i))
+    if (!m) fail(`“${c}” can’t be used here.`)
+    T.push({ t: 'name', v: m[0].trim() }); i += m[0].length
+  }
+  let k = 0
+  const peek = v => T[k] && T[k].t === 'op' && T[k].v === v, take = v => peek(v) && ++k
+  const need = (v, m) => take(v) || fail(m)
+  const P = x => /^[\w."[\]()]+$/.test(x) ? x : '(' + x + ')'
+  const col = name => {
+    const l = name.toLowerCase(), bare = id => String(id).replace(/^(note|formula)\./, '').toLowerCase()
+    const c = cols.find(c => String(c.label ?? '').toLowerCase() === l) || cols.find(c => String(c.id).toLowerCase() === l || bare(c.id) === l)
+    if (!c) fail(`There’s no column called “${name}”.`)
+    const id = String(c.id)
+    if (id === 'file.name') return 'file.basename'
+    if (id.startsWith('file.')) return id
+    if (id.startsWith('formula.')) return 'formula[' + JSON.stringify(id.slice(8)) + ']'
+    return 'note[' + JSON.stringify(id.replace(/^note\./, '')) + ']'
+  }
+  const list = a => '[' + a.join(', ') + '].filter(!value.isEmpty())'
+  const sum = a => list(a) + '.reduce(acc + number(value), 0)'
+  const digits = (a, fn) => {
+    const n = a[1] == null ? 0 : +a[1]
+    if (!Number.isInteger(n) || n < 0 || n > 10) fail(fn + '’s number of digits must be a whole number from 0 to 10.')
+    return n
+  }
+  const call = (fn, a) => {
+    const want = (lo, hi = lo) => { if (a.length < lo || a.length > hi) fail(`${fn} takes ${lo === hi ? lo : lo + ' to ' + hi} value${hi === 1 ? '' : 's'}.`) }
+    switch (fn) {
+      case 'SUM': want(1, 99); return sum(a)
+      case 'AVERAGE': want(1, 99); return 'if(' + list(a) + '.length > 0, ' + sum(a) + ' / ' + list(a) + '.length)'
+      case 'COUNT': want(1, 99); return list(a) + '.length'
+      case 'MIN': want(1, 99); return 'min(' + a.join(', ') + ')'
+      case 'MAX': want(1, 99); return 'max(' + a.join(', ') + ')'
+      case 'ROUND': want(1, 2); return 'number(' + a[0] + ').round(' + digits(a, fn) + ')'
+      case 'ROUNDUP': case 'ROUNDDOWN': {
+        want(1, 2); const n = digits(a, fn), m = fn === 'ROUNDUP' ? 'ceil' : 'floor'
+        return n ? '(number(' + a[0] + ') * ' + 10 ** n + ').' + m + '() / ' + 10 ** n : 'number(' + a[0] + ').' + m + '()'
+      }
+      case 'INT': want(1); return 'number(' + a[0] + ').floor()'
+      case 'ABS': want(1); return 'number(' + a[0] + ').abs()'
+      case 'IF': want(2, 3); return 'if(' + a.join(', ') + ')'
+      case 'AND': want(1, 99); return a.map(P).join(' && ')
+      case 'OR': want(1, 99); return a.map(P).join(' || ')
+      case 'NOT': want(1); return '!' + P(a[0])
+      case 'TODAY': want(0); return 'today()'
+      case 'NOW': want(0); return 'now()'
+      case 'DAYS': want(2); return '(date(' + a[0] + ') - date(' + a[1] + ')).days'
+      case 'DATEDIF': {
+        want(3); if (!/^"d"$/i.test(a[2])) fail('DATEDIF works in days here: =DATEDIF(Start, End, "d"), or use DAYS(End, Start).')
+        return '(date(' + a[1] + ') - date(' + a[0] + ')).days'
+      }
+      case 'YEAR': case 'MONTH': case 'DAY': want(1); return 'date(' + a[0] + ').' + fn.toLowerCase()
+      case 'LEN': want(1); return P(a[0]) + '.toString().length'
+      case 'UPPER': case 'LOWER': case 'TRIM': want(1); return P(a[0]) + '.toString().' + fn.toLowerCase() + '()'
+      case 'CONCAT': case 'CONCATENATE': want(1, 99); return a.map(x => P(x) + '.toString()').join(' + ')
+    }
+    fail(`${fn}() isn’t a function here. You can use ${SHEET_FN.join(', ')}.`)
+  }
+  // expr := cmp; cmp := cat (op cat)*; cat := add (& add)*; add := mul (+|- mul)*; mul := un (*|/ un)*
+  const CMP = { '=': '==', '<>': '!=', '<': '<', '>': '>', '<=': '<=', '>=': '>=' }
+  function expr() {
+    let x = cat()
+    while (T[k]?.t === 'op' && CMP[T[k].v]) { const op = CMP[T[k++].v]; x = P(x) + ' ' + op + ' ' + P(cat()) }
+    return x
+  }
+  function cat() { let x = add(); while (take('&')) x = P(x) + '.toString() + ' + P(add()) + '.toString()'; return x }
+  function add() { let x = mul(); for (;;) { if (take('+')) x = x + ' + ' + P(mul()); else if (take('-')) x = x + ' - ' + P(mul()); else return x } }
+  function mul() { let x = un(); for (;;) { if (take('*')) x = P(x) + ' * ' + P(un()); else if (take('/')) x = P(x) + ' / ' + P(un()); else return x } }
+  function un() { if (take('-')) return '-' + P(un()); if (take('+')) return un(); let x = prim(); if (take('%')) x = P(x) + ' / 100'; return x }
+  function prim() {
+    const t = T[k]
+    if (!t) fail('The formula ends too early.')
+    if (take('(')) { const x = expr(); need(')', 'A “(” isn’t closed.'); return '(' + x + ')' }
+    if (t.t === 'num') { k++; return String(t.v) }
+    if (t.t === 'str') { k++; return JSON.stringify(t.v) }
+    if (t.t === 'name') {
+      k++
+      const up = t.v.toUpperCase()
+      if (!t.br && peek('(')) {
+        k++; const a = []
+        if (!take(')')) { do a.push(expr()); while (take(',')); need(')', `${up}( isn’t closed.`) }
+        return call(up, a)
+      }
+      if (!t.br && (up === 'TRUE' || up === 'FALSE')) return up.toLowerCase()
+      return col(t.v)
+    }
+    fail(`“${t.v}” can’t be used here.`)
+  }
+  try {
+    const out = expr()
+    if (k < T.length) fail(`Something after “${src.slice(0, 30)}…” doesn’t fit: check for a missing operator or comma.`)
+    return { expr: out }
+  } catch (e) { return { error: e.message } }
+}
+/** the spreadsheet text a formula column was typed as, if it still means its formula */
+export function sheetOf(config, id) {
+  const pc = propConfig(config?.properties, id), sh = pc?.sheet, name = String(id).replace(/^formula\./, '')
+  return typeof sh === 'string' && config?.formulas?.[name] != null ? sh : null
+}
+
+// ------------------------------------------------------------ totals (a view's `summaries`)
+// Under a table, each column can show one total, saved in the view as Obsidian does:
+// summaries: { price: Sum, due: Earliest }.
+export const SUMMARIES = {
+  number: ['Sum', 'Average', 'Median', 'Min', 'Max', 'Range'],
+  date: ['Earliest', 'Latest', 'Range'],
+  checkbox: ['Checked', 'Unchecked'],
+  any: ['Filled', 'Empty', 'Unique'],
+}
+/** the total `name` of a column's values: a number, a date, or text ("12 days") */
+export function summarize(name, values) {
+  const vs = values.map(v => Array.isArray(v) && v.length === 1 ? v[0] : v)
+  const filled = vs.filter(v => !isEmpty(v))
+  const nums = filled.map(v => typeof v === 'number' ? v : typeof v === 'string' && v.trim() && !isNaN(+v) ? +v : v instanceof Dur ? v.total / DAY : null).filter(x => x != null && Number.isFinite(x))
+  const dates = filled.filter(v => v instanceof Date && !isNaN(v)).map(v => +v)
+  const r6 = x => Math.round(x * 1e6) / 1e6
+  switch (name) {
+    case 'Sum': return r6(nums.reduce((a, b) => a + b, 0))
+    case 'Average': return nums.length ? r6(nums.reduce((a, b) => a + b, 0) / nums.length) : null
+    case 'Median': { if (!nums.length) return null; const s = [...nums].sort((a, b) => a - b), m = s.length >> 1; return r6(s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) }
+    case 'Min': return nums.length ? Math.min(...nums) : null
+    case 'Max': return nums.length ? Math.max(...nums) : null
+    case 'Range':
+      if (dates.length) { const d = Math.round((Math.max(...dates) - Math.min(...dates)) / DAY); return d + (d === 1 ? ' day' : ' days') }
+      return nums.length ? r6(Math.max(...nums) - Math.min(...nums)) : null
+    case 'Earliest': return dates.length ? filled.find(v => v instanceof Date && +v === Math.min(...dates)) : null
+    case 'Latest': return dates.length ? filled.find(v => v instanceof Date && +v === Math.max(...dates)) : null
+    case 'Checked': return vs.filter(v => v === true).length
+    case 'Unchecked': return vs.filter(v => v !== true).length
+    case 'Filled': return filled.length
+    case 'Empty': return vs.length - filled.length
+    case 'Unique': return new Set(filled.map(v => formatValue(v).text)).size
+  }
+  return null
+}
+
 /** the pages a relation to `base` can point at: the database's rows */
 export const relationRows = (base, notes) => {
   const dir = String(base || '').includes('/') ? base.slice(0, base.lastIndexOf('/')) : ''
@@ -820,7 +987,7 @@ export function runView(config, notes, opts = {}) {
   } else groups = [{ key: null, label: '', value: null, rows: shown.map(mk) }]
   return {
     views: views.map((v, i) => ({ name: names[i], type: VIEW_TYPES.has(v.type) ? v.type : 'table' })),
-    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, columnSize: isObj(V.columnSize) ? V.columnSize : null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null, propKeys, rowPaths: seen.map(n => n.path), hasOrder: Array.isArray(V.order) && V.order.length > 0 },
+    view: { index: vi, name: names[vi], type: VIEW_TYPES.has(V.type) ? V.type : 'table', columns: ids.map(id => ({ ...column(id, config.properties), field: field(id) })), groups, total: rows.length, shown: shown.length, limit, image, sort, groupBy, groupField: groupBy ? field(groupBy.property) : null, cardSize: V.cardSize ?? null, columnSize: isObj(V.columnSize) ? V.columnSize : null, summaries: isObj(V.summaries) ? V.summaries : null, width: V.width === 'fit' || V.width === 'extra' ? V.width : null, propKeys, rowPaths: seen.map(n => n.path), hasOrder: Array.isArray(V.order) && V.order.length > 0 },
     errors: [...base.errs],
   }
 }
