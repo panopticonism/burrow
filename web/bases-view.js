@@ -533,6 +533,8 @@ export function renderBase(host, o) {
         // the database list takes this menu's place (no closing and reopening)
         const pickDb = () => { el.replaceChildren(); dbList(el, P, c.field.database, d => relink(c, d, v)); P.place(); focusFirst(el) }
         for (const t of PROP_TYPES) el.append(mi(TYPE_LABEL[t], TYPE_IC[t], t === 'relation' ? (c.field.type === 'relation' ? () => P.close(false, true) : pickDb) : set(t), c.field.configured && c.field.type === t))
+        // a formula takes the column's place in this view; the pages keep their values
+        el.append(mi(TYPE_LABEL.formula, TYPE_IC.formula, () => { P.close(false); formulaMenu(b, v, { sel, replace: c.id, name: c.label || c.id }) }))
         if (c.field.type === 'relation') {
           // which database it points at, and a way to change it
           el.append(h('hr'), h('div', 'bv-pop-label', 'Related database'))
@@ -894,7 +896,9 @@ export function renderBase(host, o) {
       }
       src.oninput = show
       const ok = h('button', 'bv-btn bv-primary', e.id ? 'Save' : 'Add formula'); ok.type = 'submit'
-      form.append(...(e.id ? [] : [field('Name', name)]), field('Formula', src), out, help, ok)
+      const had = e.replace ? (v.groups || []).flatMap(g => g.rows).filter(r => { const x = r.cells[e.replace]; return x != null && x !== '' && !(Array.isArray(x) && !x.length) }).length : 0
+      const note = had ? h('p', 'bv-fx-note', `${had} page${had === 1 ? ' has' : 's have'} a value in “${e.name}”. They keep it; this view shows the formula in its place.`) : null
+      form.append(...(e.id ? [] : [field('Name', name)]), field('Formula', src), out, ...(note ? [note] : []), help, ok)
       form.onsubmit = ev => {
         ev.preventDefault()
         const r = read()
@@ -907,7 +911,8 @@ export function renderBase(host, o) {
         change(t => {
           let x = editBase(t, { type: 'formula', name: nm, value: r.expr })
           x = editBase(x, { type: 'property', id, key: 'sheet', value: r.sheet })
-          if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
+          if (e.replace) x = editBase(x, { type: 'order', view: v.name, order: colIds(v).map(c => c === e.replace ? id : c) })
+          else if (!e.id) { const ids = colIds(v); ids.splice(Math.min(e.at ?? ids.length, ids.length), 0, id); x = editBase(x, { type: 'order', view: v.name, order: ids }) }
           return x
         })
       }

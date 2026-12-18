@@ -478,6 +478,7 @@
 .bv-fx-src, .bv-fx-fns { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12.5px; }
 .bv-fx-out { min-height: 16px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .bv-fx-out.bv-fx-err { color: var(--danger, #e5484d); }
+.bv-fx-note { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
 .bv-fx-help { font-size: 12px; color: var(--muted); }
 .bv-fx-help summary { cursor: pointer; }
 .bv-fx-help p { margin: 6px 0 0; line-height: 1.45; overflow-wrap: anywhere; }
