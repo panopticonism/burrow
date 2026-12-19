@@ -112,7 +112,7 @@ In a base that collects pages with filters, results are worked out when it's sho
 
 ### Totals
 
-The row under a table holds a total per column: Sum, Average, Median, Min, Max, Range, Earliest, Latest, Checked, Filled, Empty or Unique. They're saved in the view's `summaries`, as Obsidian does.
+Point just under a table and click **Calculate**, or pick it from a column's menu, for a total: Sum, Average, Median, Min, Max, Range, Earliest, Latest, Checked, Filled, Empty or Unique. They're saved in the view's `summaries`, as Obsidian does.
 
 ### Relations and rollups
 

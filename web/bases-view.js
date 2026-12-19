@@ -520,6 +520,11 @@ export function renderBase(host, o) {
       const sort = dir => () => { st.sort = dir ? { view: v.name, id: c.id, dir } : null; P.close(false, true); draw() }
       el.append(mi('Sort ascending', IC.up, sort('ASC'), s === 'ASC'), mi('Sort descending', IC.down, sort('DESC'), s === 'DESC'))
       if (s) el.append(mi('Clear sort', IC.x, sort(null)))
+      if (canSave() && v.total) {
+        const cur = v.summaries?.[c.id], it = mi('Calculate', TYPE_IC.rollup, () => { el.replaceChildren(); totalItems(el, P, v, c); P.place(); focusFirst(el) })
+        if (cur) it.append(h('span', 'bv-mi-note', cur))
+        el.append(h('hr'), it)
+      }
       if (canSave()) {
         const ids = colIds(v), i = ids.indexOf(c.id)
         el.append(h('hr'), mi('Rename', IC.rename, () => renameCol(el, P, v, c)))
@@ -970,12 +975,12 @@ export function renderBase(host, o) {
   }
   function totalsRow(v, cols) {
     const S = v.summaries || {}
-    if (!canSave() && !Object.keys(S).length) return null
+    if (!cols.some(c => S[c.id])) return null
     const tr = h('tr', 'bv-totals'), rows = v.groups.flatMap(g => g.rows)
     for (const c of cols) {
       const td = h('td'); td.dataset.col = c.id
       if (colWidth(v, c.id)) sizeCell(td, colWidth(v, c.id))
-      const fn = S[c.id], b = h('button', 'bv-total' + (fn ? ' bv-on' : '')); b.type = 'button'
+      const fn = S[c.id], b = h('button', 'bv-total' + (fn || isTitle(c.id) ? ' bv-on' : '')); b.type = 'button'
       if (fn) {
         const val = summarize(fn, rows.map(r => r.cells[c.id]))
         b.append(h('span', 'bv-total-l', fn), h('span', 'bv-total-v', formatValue(val).text || '–'))
@@ -987,23 +992,44 @@ export function renderBase(host, o) {
     }
     return tr
   }
-  function totalMenu(b, v, c) {
-    if (pop && pop.anchor === b) return pop.close(false)
+  // no totals yet: a strip under the table offers one for the column the pointer is over
+  function totalStrip(v, cols, wrap) {
+    const strip = h('div', 'bv-totstrip'), b = h('button', 'bv-total'), l = h('span', 'bv-total-l')
+    b.type = 'button'; b.tabIndex = -1; b.hidden = true; b.append(l); strip.append(b)
+    let cur = null
+    strip.onpointermove = e => {
+      if (e.pointerType === 'touch' || (pop && pop.anchor === b)) return
+      const i = [...wrap.querySelectorAll('thead th')].findIndex(th => { const r = th.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right })
+      b.hidden = i < 0
+      if (i < 0) return
+      cur = cols[i]
+      const s = strip.getBoundingClientRect(), r = wrap.querySelectorAll('thead th')[i].getBoundingClientRect()
+      const left = Math.max(r.left, s.left), right = Math.min(r.right, s.right)
+      Object.assign(b.style, { left: left - s.left + 'px', width: right - left + 'px' })
+      l.textContent = isTitle(cur.id) ? v.groups.reduce((n, g) => n + g.rows.length, 0) + ' rows' : 'Calculate'
+      b.title = 'Show a total for ' + (cur.label || cur.id)
+    }
+    strip.onpointerleave = () => { if (!(pop && pop.anchor === b)) b.hidden = true }
+    b.onclick = () => totalMenu(b, v, cur, () => { b.hidden = true })
+    return strip
+  }
+  function totalItems(el, P, v, c) {
     const kind = sumKind(v, c), cur = v.summaries?.[c.id] || null
-    openPop(b, `.bv-totals [data-col="${CSS.escape(c.id)}"] .bv-total`, (el, P) => {
-      menuKeys(el, P)
-      const set = fn => () => {
-        P.close(false, true)
-        const next = { ...(v.summaries || {}) }
-        if (fn) next[c.id] = fn; else delete next[c.id]
-        change(t => editBase(t, { type: 'set', view: v.name, key: 'summaries', value: Object.keys(next).length ? next : null }))
-      }
-      el.append(mi('None', IC.x, set(null), !cur))
-      for (const group of [kind && SUMMARIES[kind], SUMMARIES.any].filter(Boolean)) {
-        el.append(h('hr'))
-        for (const fn of group) el.append(mi(fn, null, set(fn), cur === fn))
-      }
-    }, { cls: 'bv-menu' })
+    const set = fn => () => {
+      P.close(false, true)
+      const next = { ...(v.summaries || {}) }
+      if (fn) next[c.id] = fn; else delete next[c.id]
+      change(t => editBase(t, { type: 'set', view: v.name, key: 'summaries', value: Object.keys(next).length ? next : null }))
+    }
+    el.append(mi('None', IC.x, set(null), !cur))
+    for (const group of [kind && SUMMARIES[kind], SUMMARIES.any].filter(Boolean)) {
+      el.append(h('hr'))
+      for (const fn of group) el.append(mi(fn, null, set(fn), cur === fn))
+    }
+  }
+  function totalMenu(b, v, c, onClose) {
+    if (pop && pop.anchor === b) return pop.close(false)
+    openPop(b, `.bv-totals [data-col="${CSS.escape(c.id)}"] .bv-total`, (el, P) => { menuKeys(el, P); totalItems(el, P, v, c) }, { cls: 'bv-menu', onClose })
     focusFirst(pop.el)
   }
 
@@ -1788,7 +1814,10 @@ export function renderBase(host, o) {
     const tot = v.total ? totalsRow(v, cols) : null
     if (tot) { const tf = h('tfoot'); tf.append(tot); t.append(tf) }
     wrap.append(t)
-    return wrap
+    if (tot || !v.total || !canSave()) return wrap
+    const out = document.createDocumentFragment()
+    out.append(wrap, totalStrip(v, cols, wrap))
+    return out
   }
 
   // ---- cards and list

@@ -465,12 +465,18 @@
 /* totals under a table: one per column, chosen from its button */
 .bv-table tfoot td { border-top: 1px solid var(--border); padding: 0; background: transparent; }
 .bv-total { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-align: right; white-space: nowrap; cursor: pointer; opacity: 0; transition: opacity .12s; }
-.bv-total.bv-on, .bv-table:hover .bv-total, .bv-total:focus-visible { opacity: 1; }
+.bv-total.bv-on, .bv-total:hover, .bv-total:focus-visible, .bv-totstrip .bv-total { opacity: 1; }
 .bv-total:hover { background: var(--hover); color: var(--fg); }
 .bv-total:disabled { cursor: default; background: none; }
 .bv-total-v { color: var(--fg); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .bv-table tfoot td:first-child .bv-total { justify-content: flex-start; }
 @media (hover: none) { .bv-total { opacity: 1; } }
+/* no totals yet: an empty strip under the table, "Calculate" under the column pointed at */
+.bv-totstrip { position: relative; height: 28px; }
+.bv-totstrip .bv-total { position: absolute; top: 2px; min-height: 26px; padding-block: 4px; border-radius: var(--radius); }
+.bv-totstrip .bv-total[hidden] { display: none; }
+@media (hover: none) { .bv-totstrip { display: none; } }
+@media print { .bv-totstrip { display: none; } }
 
 /* the formula editor */
 .bv-addmenu.bv-fxpop { width: 380px; max-width: calc(100vw - 16px); max-height: min(520px, calc(100vh - 16px)); }
