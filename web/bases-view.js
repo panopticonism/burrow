@@ -576,7 +576,7 @@ export function renderBase(host, o) {
         d.classList.add('bv-danger'); el.append(h('hr'), d)
       }
     }, { cls: 'bv-menu' })
-    focusFirst(pop.el)
+    pop.el.querySelector('.bv-mi')?.focus() // not the ticked type: that scrolls a phone's sheet past the top
   }
 
   // ---- a row's menu (its ⋯, or a right-click on the row): open, duplicate, delete its page
