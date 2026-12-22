@@ -1,7 +1,7 @@
 // node tests/journal.test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate, dayGroups, monthTitle } from '../web/journal.js'
+import { ymd, DAY_RE, dayLabel, dayTitle, dayFromTitle, journalText, dayTemplate, fillTemplate, dayGroups, monthTitle } from '../web/journal.js'
 import { parseBase, runView, toNotes } from '../web/bases.js'
 
 test('days are named YYYY-MM-DD', () => {
@@ -65,4 +65,14 @@ test('a journal database groups its days by month, newest first', () => {
   assert.match(monthTitle('2026-12'), /2026/)
   assert.doesNotMatch(monthTitle('2026-12'), /12/)
   for (const s of ['2026-13', '2026-1', 'Dec 2026', '2026-12-01']) assert.equal(monthTitle(s), null)
+})
+
+test('a day typed as it is shown is a day again', () => {
+  const back = '2026-12-21'
+  assert.equal(dayFromTitle(dayTitle(back)), back)
+  assert.equal(dayFromTitle(dayTitle('2026-12-21 2')), '2026-12-21 2')
+  assert.equal(dayFromTitle(dayLabel(back)), back)
+  for (const t of ['21 Dec 2026', '21 december 2026', 'Dec 21, 2026', 'Monday 21 December 2026', ' 1 jan 2027 ']) assert.ok(dayFromTitle(t), t)
+  assert.equal(dayFromTitle('1 jan 2027'), '2027-01-01')
+  for (const t of ['31 Feb 2026', 'Dec 2026', 'Meeting 21 Dec 2026', 'Ideas', '2026-12-21', '21 Dec 26']) assert.equal(dayFromTitle(t), null, t)
 })
