@@ -20,6 +20,25 @@ export function dayTitle(name) {
   return dayLabel(m[1], { weekday: null, month: 'short' }) + (m[2] ? ' (' + m[2] + ')' : '')
 }
 
+// month names a typed date may use: the browser's language and English, short and long ("dec." -> 12)
+// and weekday names ("mon", "monday")
+let MONTHS = null, WEEKDAYS = null
+const names = (key, n, at) => [undefined, 'en'].flatMap(loc => ['short', 'long'].flatMap(form =>
+  Array.from({ length: n }, (_, i) => [new Intl.DateTimeFormat(loc, { [key]: form }).format(at(i)).toLowerCase().replace(/\./g, ''), i + 1])))
+const monthWords = () => MONTHS ||= new Map(names('month', 12, i => new Date(2026, i, 1)))
+const weekdayWords = () => WEEKDAYS ||= new Set(names('weekday', 7, i => new Date(2026, 0, 4 + i)).map(([w]) => w))
+/** a day typed as dayTitle shows it ("21 Dec 2026", "Dec 21, 2026", "Monday 21 December 2026", "21 Dec 2026 (2)")
+ * -> the name a day's page has ("2026-12-21", "2026-12-21 2"); anything else -> null */
+export function dayFromTitle(s) {
+  const m = /^(.*?)(?:\s*\((\d{1,3})\))?$/.exec(String(s).trim()), words = m[1].toLowerCase().replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean)
+  if (words.length === 4 && weekdayWords().has(words[0])) words.shift()
+  if (words.length !== 3) return null
+  const y = words.find(w => /^\d{4}$/.test(w)), d = words.find(w => /^\d{1,2}$/.test(w)), mo = words.map(w => monthWords().get(w)).find(Boolean)
+  if (!y || !d || !mo) return null
+  const day = y + '-' + p2(mo) + '-' + p2(d)
+  return ymd(dateOf(day)) === day ? day + (m[2] ? ' ' + m[2] : '') : null
+}
+
 export function journalText(folder) {
   const q = s => /:\s|\s#|^[\s'"]|[\s]$/.test(s) ? "'" + s.replace(/'/g, "''") + "'" : s
   return 'journal: true\nfilters:\n  and:\n    - ' + q('file.inFolder(' + JSON.stringify(folder) + ')') + '\n    - file.ext == "md"\n'

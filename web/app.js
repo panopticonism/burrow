@@ -8,7 +8,7 @@ import { asSheet, swipeDrawer, coarse } from './touch.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
 import { columns } from './dbcolumns.js';
-import { ymd, DAY_RE, dayLabel, dayTitle, journalText, dayTemplate, fillTemplate, dayGroups } from './journal.js';
+import { ymd, DAY_RE, dayLabel, dayTitle, dayFromTitle, journalText, dayTemplate, fillTemplate, dayGroups } from './journal.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -3179,7 +3179,10 @@ function commitTitle() {
     // only ever the page the field was filled for: a blur after going to another page (Back, a link)
     // must not rename that one
     if (!cur || cur.file || U.title.readOnly || U.title.dataset.path !== cur.path) return;
-    const old = pageName(cur.path), was = shown(old), v = cleanName(U.title.value);
+    const old = pageName(cur.path), was = shown(old);
+    // a day's page renamed to another day typed as it's shown ("21 Dec 2026") stays a day (2026-12-21)
+    let v = cleanName(U.title.value);
+    if (dayTitle(old)) v = dayFromTitle(v) || v;
     // a day's readable title left as it is keeps the file's name (2026-12-13)
     if (!v || v === old || v === was) { U.title.value = was; return; }
     // a page with subpages: its folder and the page are renamed together
