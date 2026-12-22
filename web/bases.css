@@ -380,6 +380,13 @@
 
 /* file viewer */
 .viewer.kind-base { max-width: 1120px; padding-inline: 40px; }
+/* a table opened on its own fits the window: it scrolls inside, the page doesn't */
+@media (min-width: 721px) {
+  .viewer.kind-base:has(> .bv > .bv-scroll) { display: flex; flex-direction: column; box-sizing: border-box; height: 100%; padding-bottom: 20px; }
+  .viewer.kind-base > .bv:has(> .bv-scroll) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .viewer.kind-base > .bv > :not(.bv-scroll) { flex: none; }
+  .viewer.kind-base > .bv > .bv-scroll { flex: 0 1 auto; min-height: 240px; max-height: none; }
+}
 .fv-src { margin-left: auto; }
 .fv-src[aria-pressed="true"] { background: var(--hover); }
 
