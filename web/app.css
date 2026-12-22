@@ -67,7 +67,8 @@
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #app { height: 100%; }
 /* The page never scrolls (its panes do), so no rubber band showing past the edges. */
-html { background: var(--bg); overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+/* no double-tap zoom anywhere (it holds every element below it to the same); pinching still zooms */
+html { background: var(--bg); overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: manipulation; }
 body {
   margin: 0; background: var(--bg); color: var(--fg);
   font: 15px/1.5 var(--font); -webkit-font-smoothing: antialiased;
