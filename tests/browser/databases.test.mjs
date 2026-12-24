@@ -1,0 +1,77 @@
+// node tests/browser/databases.test.mjs: a database's table, used with the mouse and keyboard, and the files it leaves
+import test, { after, before } from 'node:test'
+import assert from 'node:assert/strict'
+import { open, until } from './app.mjs'
+
+let app
+const BASE = 'Trips/Trips.base'
+before(async () => {
+  app = await open({
+    [BASE]: 'filters:\n  and:\n    - file.inFolder("Trips")\n    - file.ext == "md"\nproperties:\n  note.status:\n    type: select\nviews:\n  - type: table\n    name: All\n    order:\n      - file.name\n      - status\n      - days\n  - type: cards\n    name: Cards\n',
+    'Trips/Rome.md': '---\nstatus: planned\ndays: 4\n---\nPasta\n',
+    'Trips/Oslo.md': '---\nstatus: done\ndays: 2\n---\n',
+    'Trips/Lima.md': '---\nstatus: planned\ndays: 12\n---\n',
+  })
+  await app.go(BASE)
+})
+after(() => app?.close())
+
+const names = () => app.ev(`[...document.querySelectorAll('.bv-title')].map(n => n.textContent)`)
+const cell = (row, col) => `.bv-table tr[data-path="Trips/${row}.md"] td:nth-child(${col})`
+// click what reads `text` among `sel`
+const press = async (sel, text) => {
+  await app.see(`[...document.querySelectorAll(${JSON.stringify(sel)})].some(n => n.textContent.trim().startsWith(${JSON.stringify(text)}))`)
+  await app.ev(`document.querySelectorAll('[data-test]').forEach(n => n.removeAttribute('data-test')); [...document.querySelectorAll(${JSON.stringify(sel)})].find(n => n.textContent.trim().startsWith(${JSON.stringify(text)})).setAttribute('data-test', '')`)
+  await app.click('[data-test]')
+}
+const file = (p, re) => until(() => re.test(app.read(p) || ''), `${p} has ${re}`)
+
+test('a number typed in a cell is saved in the row’s page', async () => {
+  await app.click(cell('Rome', 3))
+  await app.key('a', app.mod); await app.type('5'); await app.key('Enter')
+  await file('Trips/Rome.md', /^days: 5$/m)
+  assert.match(app.read('Trips/Rome.md'), /\nPasta\n$/)
+})
+
+test('a select offers the options in use', async () => {
+  await app.click(cell('Oslo', 2))
+  await press('.bv-pop button, .bv-pop [role=option]', 'planned')
+  await file('Trips/Oslo.md', /^status: planned$/m)
+})
+
+test('Sort in a column’s menu: the rows follow, and Save sort keeps it in the base', async () => {
+  await press('.bv-th', 'days')
+  await press('.bv-pop button', 'Sort descending')
+  await until(async () => (await names()).join() === 'Lima,Rome,Oslo')
+  assert.doesNotMatch(app.read(BASE), /DESC/)
+  await press('.bv button', 'Save sort')
+  await file(BASE, /direction: DESC/)
+})
+
+test('a new row is named in place, and is a page in the folder', async () => {
+  await app.click('.bv-new:not(.bv-new-more)')
+  await app.see(`document.activeElement.value === 'Untitled'`)
+  await app.type('Bern'); await app.key('Enter')
+  await until(() => app.has('Trips/Bern.md') && !app.has('Trips/Untitled.md'))
+  await until(async () => (await names()).join() === 'Lima,Rome,Oslo,Bern')
+})
+
+test('a formula column, typed the spreadsheet way, is worked out for each row', async () => {
+  await press('.bv-th', 'days')
+  await press('.bv-pop button', 'Insert column right')
+  await press('.bv-pop button', 'Formula')
+  await app.see(`document.activeElement.placeholder === 'Formula'`)
+  await app.type('Double'); await app.key('Enter')
+  await app.type('=days * 2'); await app.key('Enter')
+  await file('Trips/Lima.md', /^Double: 24$/m)
+  await app.shot('db-formula')
+  await app.see(`document.querySelector('.bv-table').innerText.includes('24')`)
+})
+
+test('the other view shows the same rows as cards', async () => {
+  await press('.bv-tab', 'Cards')
+  await app.shot('db-cards')
+  await app.see(`document.querySelectorAll('.bv-cardi').length === 4`)
+})
+
+test('nothing threw in the page', () => assert.deepEqual(app.errors, []))

@@ -114,7 +114,8 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
     const m = /alt/.test(mods) * 1 | /ctrl/.test(mods) * 2 | /meta/.test(mods) * 4 | /shift/.test(mods) * 8
     const p = { key: name, code: VK[name] ? name : `Key${name.toUpperCase()}`, windowsVirtualKeyCode: VK[name] || name.toUpperCase().charCodeAt(0), modifiers: m }
     const text = name === 'Enter' ? '\r' : name.length === 1 && !(m & 7) ? name : undefined
-    await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...p, text })
+    const commands = name === 'a' && mods === mod ? ['selectAll'] : [] // Chrome leaves this one to the system
+    await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...p, text, commands })
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...p })
     await sleep(30)
   }
