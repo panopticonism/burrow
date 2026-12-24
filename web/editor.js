@@ -1870,6 +1870,7 @@ export class Editor {
   nfEdit(td, b) {
     this.nfCell = td
     if (!td.classList.contains('bw-nf')) return
+    this.keepWidth(td)
     td.classList.remove('bw-nf', 'bw-fx-num')
     td.removeAttribute('title')
     td.innerHTML = inlineToHtml(b.rows[+td.dataset.r][+td.dataset.c])
@@ -1898,10 +1899,55 @@ export class Editor {
     td.innerHTML = html + escapeHtml(src.slice(last))
     if (at != null) setCaret(td, Math.min(at, src.length))
   }
+  // A cell that shows a result or a formatted number, opened to its source: the table's columns keep
+  // their widths (fixed layout) so nothing jumps, and a longer source runs on over the cells to its right
+  // on a box of its own, as in a spreadsheet. Undone when the cell is left (onfocusout).
+  keepWidth(td) {
+    const t = td.closest('table')
+    if (!t || t.style.tableLayout) return
+    const head = [...t.rows[0].cells], ws = head.map(c => getComputedStyle(c).width)
+    t.style.width = t.getBoundingClientRect().width + 'px'
+    head.forEach((c, i) => { c.style.width = ws[i] })
+    t.style.tableLayout = 'fixed'
+    // a table that fits doesn't scroll sideways while its last column runs on past it
+    const w = t.closest('.bw-table-wrap')
+    if (w && w.scrollWidth <= w.clientWidth + 1) w.classList.add('bw-open')
+    this.keptT = t
+    queueMicrotask(() => { this.overAt(td); this.fillAt(td); if (this.fxCell) this.fxGuidePlace() })
+  }
+  freeWidth() {
+    const t = this.keptT
+    this.keptT = null
+    this.overAt(null)
+    if (!t) return
+    t.closest('.bw-table-wrap')?.classList.remove('bw-open')
+    t.style.width = t.style.tableLayout = ''
+    for (const c of t.rows[0]?.cells || []) c.style.width = ''
+  }
+  overAt(td) {
+    const old = this.overTd
+    if (old && old !== td) { old.classList.remove('bw-over'); old.style.left = ''; old.closest('.bw-table-wrap')?.querySelector(':scope > .bw-over-box')?.remove() }
+    this.overTd = null
+    if (!td?.isConnected || td.closest('table') !== this.keptT) return
+    const wrap = td.closest('.bw-table-wrap')
+    td.classList.add('bw-over')
+    td.style.left = ''
+    const extra = td.scrollWidth - td.clientWidth + 8
+    let box = wrap.querySelector(':scope > .bw-over-box')
+    if (extra <= 9) { td.classList.remove('bw-over'); return box?.remove() }
+    this.overTd = td
+    if (!box) { box = h('div', 'bw-over-box'); box.contentEditable = 'false'; box.setAttribute('aria-hidden', 'true'); wrap.append(box) }
+    const wr = wrap.getBoundingClientRect(), r = td.getBoundingClientRect(), tr = td.closest('table').getBoundingClientRect()
+    // no room before the table's right edge (its last columns): run on over the cells to the left instead
+    const shift = Math.max(0, Math.min(r.right + extra - Math.min(tr.right, wr.right), r.left - Math.max(tr.left, wr.left)))
+    if (shift) td.style.left = -shift + 'px'
+    Object.assign(box.style, { left: r.left - shift - wr.left + wrap.scrollLeft + 'px', top: r.top - wr.top + wrap.scrollTop + 'px', width: r.width + extra + 'px', height: r.height + 'px' })
+  }
   fxEdit(td, b) {
     if (td.classList.contains('bw-fx-edit')) return
     const v = b.rows[+td.dataset.r][+td.dataset.c]
     if (!isFormula(v)) return
+    this.keepWidth(td)
     td.classList.add('bw-fx-edit')
     td.classList.remove('bw-fx-err', 'bw-fx-num')
     td.removeAttribute('title')
@@ -1909,15 +1955,19 @@ export class Editor {
     this.fxCell = this.fxOpened = td
     this.fxMarks()
   }
-  // A cell clicked while formula cell `fx` is being written, where a reference can go (after =, (, an
-  // operator or a comma), or right after one put in this way: its reference goes in at the caret, B2, or
-  // Name!B2 in another table; dragging makes it a range, B2:E2. -> whether it took the click
+  // A cell clicked while formula cell `fx` is being edited: its reference goes in at the caret, B2, or
+  // Name!B2 in another table, after a , (inside brackets) or + where one is needed; dragging makes it a
+  // range, B2:E2, and a click right after replaces the reference just put in. -> whether it took the click
   fxPoint(e, fx, td) {
     const b = this.get(fx.closest('.bw-b')?.dataset.id), tb = this.get(td.closest('.bw-b')?.dataset.id)
     if (!b || !tb || tb.type !== 'table') return false
-    const r = +fx.dataset.r, c = +fx.dataset.c, src = b.rows[r][c], at = caretOffset(fx), end = caretOffset(fx, true)
+    const r = +fx.dataset.r, c = +fx.dataset.c, src = b.rows[r][c]
+    let at = caretOffset(fx), end = caretOffset(fx, true)
     const pt = this.fxPt?.td === fx && this.fxPt.src === src && this.fxPt.e === at && at === end ? this.fxPt : null
-    if (!pt && (at !== end || !/(^=|[=(,;+\-*/^&<>:]\s*)$/.test(src.slice(0, at)))) return false
+    // in the middle of a reference or name: after it
+    if (!pt && at === end) while (at < src.length && /[\p{L}\p{N}$_.:!]/u.test(src[at]) && /[\p{L}\p{N}$_.:!]/u.test(src[at - 1] || '')) end = ++at
+    const head = src.slice(0, at), bare = head.replace(/"[^"]*"?/g, '')
+    const sep = pt || /(^=|[=(,;+\-*/^&<>:])\s*$/.test(head) ? '' : (bare.split('(').length > bare.split(')').length ? ',' : '+')
     let pre = ''
     if (tb !== b) {
       const ts = pageTables(this.blocks), t = ts.find(x => x.id === tb.id)
@@ -1926,14 +1976,16 @@ export class Editor {
     }
     e.preventDefault()
     this.record()
-    const s0 = pt ? pt.s : at, tail = src.slice(pt ? pt.e : at), a = { r: +td.dataset.r, c: +td.dataset.c }
+    const s0 = pt ? pt.s : at, tail = src.slice(pt ? pt.e : end), a = { r: +td.dataset.r, c: +td.dataset.c }
     const ref = (x, y) => colName(Math.min(x.c, y.c)) + (Math.min(x.r, y.r) + 1) + (x.r === y.r && x.c === y.c ? '' : ':' + colName(Math.max(x.c, y.c)) + (Math.max(x.r, y.r) + 1))
     const put = to => {
-      const text = pre + ref(a, to), v = src.slice(0, s0) + text + tail
+      const text = sep + pre + ref(a, to), v = src.slice(0, s0) + text + tail
       b.rows[r][c] = v
       this.fxPaint(fx, v, s0 + text.length)
       this.fxPt = { td: fx, src: v, s: s0, e: s0 + text.length }
+      this.fxCalc()
       this.fxMarks()
+      this.overAt(fx)
     }
     put(a)
     const w = td.closest('.bw-b')
@@ -1998,7 +2050,15 @@ export class Editor {
     for (const x of this.root.querySelectorAll('.bw-fx-hl')) { x.classList.remove('bw-fx-hl'); x.style.removeProperty('--fx-c'); x.style.boxShadow = '' }
     const td = this.fxCell
     if (!td?.isConnected) return this.fxGuideOff()
-    const b = this.get(td.closest('.bw-b').dataset.id), src = b.rows[+td.dataset.r][+td.dataset.c], res = this.fxRes(b, +td.dataset.r, +td.dataset.c)
+    const b = this.get(td.closest('.bw-b').dataset.id), r0 = +td.dataset.r, c0 = +td.dataset.c, src = b.rows[r0][c0]
+    let res = this.fxRes(b, r0, c0)
+    // still being written, as =SUM(B2:B4 is: mark what it points at as if its brackets were closed
+    const open = (src.replace(/"[^"]*"?/g, '').match(/\(/g) || []).length - (src.replace(/"[^"]*"?/g, '').match(/\)/g) || []).length
+    if (open > 0 && !res?.refs?.length) {
+      const ti = this.fxT.findIndex(t => t.id === b.id)
+      const ts = this.fxT.map((t, i) => i !== ti ? t : { ...t, rows: t.rows.map((row, y) => y !== r0 ? row : row.map((v, x) => x === c0 ? src + ')'.repeat(open) : v)) })
+      if (ti >= 0) res = evaluate(ts, { today: new Date() }).get(ti, r0, c0)
+    }
     const keys = []
     for (const t of tokenize(src)) if (t.t === 'ref' && !keys.includes(fxKeyOf(t.raw))) keys.push(fxKeyOf(t.raw))
     const grids = new Map()
@@ -2572,7 +2632,7 @@ export class Editor {
       const v = b.rows[+tg.dataset.r][+tg.dataset.c] = this.cellText(tg)
       if (this.cellCheckTyped(tg, b, v)) return this.changed()
       this.fxTyped(tg, b, v)
-      this.fillAt(tg)
+      this.fillAt(tg); if (tg === this.overTd || tg.closest('table') === this.keptT) this.overAt(tg)
     } else if (tg.classList.contains('bw-co-title')) {
       b.title = htmlToInline(tg).replace(/\n/g, ' ')
       markEmpty(tg)
@@ -3460,6 +3520,7 @@ export class Editor {
 
   onfocusout(e) {
     if (e.target === this.root && this.curW) { this.curW.classList.remove('bw-cur'); this.curW = null }
+    if (this.keptT && e.target.closest?.('table') === this.keptT) this.freeWidth()
     if (e.target === this.fillTd) this.fillAt(null)
     if (e.target === this.fxCell) this.fxLeave()
     if (e.target === this.nfCell) this.nfLeave()
