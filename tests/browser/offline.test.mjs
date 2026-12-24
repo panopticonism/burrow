@@ -116,4 +116,20 @@ test('logging out with edits that can’t be sent asks first', async () => {
   await saved('H.md', 'original offline\n')
 })
 
+test('a reverse proxy answers 502 while Burrow is away: the same as offline', async () => {
+  app.write('I.md', TEXT)
+  await app.go('Other.md', { fresh: true }); await app.go('I.md')
+  app.gateway(true)
+  await edit('original', ' behind a proxy')
+  await app.see(`document.querySelector('.status').textContent === 'Saved on this device'`)
+  await app.see(`document.querySelector('.offline-pill')?.textContent.includes('Can’t reach the server')`)
+  await app.go('Other.md')
+  assert.match(await app.text(), /other page/, 'pages opened before still open')
+  await app.load('#/I.md')
+  assert.match(await app.text(), /behind a proxy/, 'the app itself opens too')
+  app.gateway(false)
+  await back()
+  await saved('I.md', 'original behind a proxy\n')
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
