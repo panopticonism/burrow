@@ -2134,6 +2134,15 @@ function setHash(path, replace) {
   if (replace) history.replaceState(null, '', h); else location.hash = h;
 }
 
+// Another page is about to open. If this one has changes that couldn't be saved, ask first.
+async function mayLeave() {
+  if (!cur || !cur.dirty) return true;
+  const c = cur;
+  if (!await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(c.path, true); return false; }
+  offDone(c.path);
+  return true;
+}
+
 async function openNote(path, opt = {}) {
   if (!S.started) return;
   if (cur && cur.path === path && !opt.force) { closeSide(); return; }
@@ -2142,8 +2151,9 @@ async function openNote(path, opt = {}) {
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
-  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
-  let r;
+  if (!await mayLeave()) return;
+  if (offWaiting(path)) await offFlushing; // being sent just now: open what it leaves
+  let r, onDevice = false;
   // Embeds resolve from /api/refs, so fetch them alongside the note and fill
   // the cache before editor.load().
   const refsP = fetchRefs(path);
@@ -2153,7 +2163,7 @@ async function openNote(path, opt = {}) {
   catch (e) {
     if (seq !== openSeq) return;
     const copy = e.status === 0 && offGet('n:' + path, null);
-    if (copy) r = { content: copy.content, version: copy.version }; // offline: this device's copy
+    if (copy) { r = { content: copy.content, version: copy.version }; onDevice = true; } // offline: this device's copy
     else {
       if (e.status === 404 || e.status === 400) { toast('That page doesn’t exist anymore.', 'err'); cur ? setHash(cur.path, true) : closeNote(); }
       else if (e.status === 0 && offOn()) { toast('This page isn’t on this device yet. Open it once while online.', 'err'); if (cur) setHash(cur.path, true); }
@@ -2164,15 +2174,20 @@ async function openNote(path, opt = {}) {
   }
   if (seq !== openSeq || !editor) return;
   clearTimeout(saveTimer);
+  // an edit made offline that isn't on the server yet: the page goes on from it, and saves it
+  let mine = onDevice ? null : offWaiting(path);
+  if (mine && mine.content === r.content) { offDone(path); mine = null; }
   cur = { path, version: r.version, dirty: false, seq: 0, conflict: false, force: false, saved: '' };
   leaveTrash();
   U.page.hidden = false; U.empty.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren();
   if (S.person || S.inRoot) applyPerms(path); // before load: the editor draws once, in the right mode
   loading = true;
   editor.propFields = new Map(); editor.propDb = null; // this page's database and its columns come with refreshFields()
-  try { editor.load(r.content); cur.saved = editor.markdown(); } finally { loading = false; }
+  const mineHere = mine && editAt(path);
+  try { editor.load(mineHere ? mine.content : r.content); cur.saved = mineHere ? r.content : editor.markdown(); } finally { loading = false; }
   refreshFields();
   updateHeader(); hideBanner(); setStatus('');
+  if (mineHere) { cur.version = mine.base; onChange(); } else if (mine) viewOnlyBanner(path, mine);
   setHash(path, opt.replace); lsSet('last', path); addRecent(path);
   expandTo(path); markActive(); revealActive(); closeSide();
   U.scroll.scrollTop = 0;
@@ -2324,9 +2339,16 @@ function banner(kind) {
     update: 'This page was updated somewhere else.',
   }[kind];
   const keep = el('button.btn.small', { type: 'button', text: kind === 'deleted' ? 'Keep mine (save again)' : 'Keep mine (overwrite)', onclick: () => { cur.conflict = false; cur.force = true; cur.dirty = true; hideBanner(); save(); } });
-  const reload = el('button.btn.small.primary', { type: 'button', text: kind === 'deleted' ? 'Close page' : 'Reload', onclick: () => { if (kind === 'deleted') { closeNote(); loadTree().catch(() => {}); } else reloadNote(); } });
+  const reload = el('button.btn.small.primary', { type: 'button', text: kind === 'deleted' ? 'Close page' : 'Reload', onclick: () => { offDone(cur.path); if (kind === 'deleted') { closeNote(); loadTree().catch(() => {}); } else reloadNote(); } });
   U.banner.className = 'banner ' + (kind === 'update' ? 'info' : 'warn');
   fill(U.banner, el('span.banner-msg', { text: msg }), el('span.grow'), kind !== 'update' && keep, reload);
+  U.banner.hidden = false;
+}
+function viewOnlyBanner(path, mine) {
+  U.banner.className = 'banner warn';
+  fill(U.banner, el('span.banner-msg', { text: 'You changed this page offline, but now you can only view it.' }), el('span.grow'),
+    el('button.btn.small', { type: 'button', text: 'Discard mine', onclick: () => { offDone(path); hideBanner(); } }),
+    el('button.btn.small.primary', { type: 'button', text: 'Download mine', onclick: () => saveBlob(new Blob([mine.content], { type: 'text/markdown' }), base(path)) }));
   U.banner.hidden = false;
 }
 function hideBanner() { if (U.banner) U.banner.hidden = true; }
@@ -2338,7 +2360,9 @@ async function poll() {
   const c = cur;
   try {
     const r = await api('GET', '/api/note/version?path=' + encodeURIComponent(c.path));
-    if (c !== cur || c.dirty || r.version === c.version) return;
+    if (c !== cur || c.dirty) return;
+    if (offWaiting(c.path) && editAt(c.path)) return offFlush(); // sent first: a reload would drop it
+    if (r.version === c.version) return;
     editorFocused() ? banner('update') : reloadNote();
   } catch (e) { if (e.status === 404 && c === cur && !c.dirty) banner('deleted'); }
 }
@@ -2648,7 +2672,7 @@ async function openFile(path, opt = {}) {
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
-  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
+  if (!await mayLeave()) return;
   const n = S.nodes.get(path), ref = refByPath(path);
   // inside a locked folder (not in the tree until it's open): ask for its password
   const L = (!n || n.dir) && !ref ? lockOf(path) : null;
@@ -3318,7 +3342,7 @@ async function openTrash(route) {
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
-  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
+  if (!await mayLeave()) return;
   let m;
   try { m = await trashMod(); }
   catch (e) { toastErr(e, 'Couldn’t open the trash.'); if (cur) setHash(cur.path, true); return; }
@@ -3397,7 +3421,7 @@ async function openSettings(tab, fromRoute) {
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
   if (seq !== openSeq) return;
-  if (cur && cur.dirty && !await askConfirm({ title: 'Discard unsaved changes?', body: 'Your latest changes to this page couldn’t be saved. If you open another page now, they’re lost.', ok: 'Discard changes', danger: true })) { setHash(cur.path, true); return; }
+  if (!await mayLeave()) return;
   let m;
   try { m = await settingsMod(); }
   catch (e) { toastErr(e, 'Couldn’t open Settings.'); if (cur) setHash(cur.path, true); return; }
@@ -3684,6 +3708,7 @@ function offQueue(path, content, base) {
   offSet('q', q);
   offNote(path, content, base);
 }
+const offWaiting = path => offGet('q', {})[path] || null;
 function offDone(path) { const q = offGet('q', {}); if (q[path]) { delete q[path]; offSet('q', q); } }
 let offFlushing = null;
 function offFlush() {

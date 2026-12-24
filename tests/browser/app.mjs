@@ -159,7 +159,7 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
   return {
     base, mod, errors, send, ev, see, load, login, go, key, type, click, drag, box, mouse, caretAfter, text, shot, scheme, write, start, stop, close,
     gateway: v => { away = v },
-    read: p => fs.readFileSync(file(p), 'utf8'),
+    read: p => (fs.existsSync(file(p)) ? fs.readFileSync(file(p), 'utf8') : null),
     has: p => fs.existsSync(file(p)),
     list: () => fs.readdirSync(notes).filter(n => n[0] !== '.').sort(),
     status: () => text('.status'),
