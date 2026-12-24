@@ -3386,8 +3386,9 @@ export class Editor {
     // it (a formula or formatted number shows its result again), which can move the rows under the pointer
     // before the browser places the caret, and so put it in the cell above.
     const cd = !this.ro && e.button === 0 && e.target.closest?.('.bw-cell')
-    // writing a formula: a click on a cell puts its reference in, a drag a range (as a spreadsheet does)
-    if (cd && this.own(cd) && cd !== this.fxCell && this.fxCell?.classList.contains('bw-fx-edit') && this.fxPoint(e, this.fxCell, cd)) return
+    // writing a formula: a click on a cell puts its reference in, a drag a range (as a spreadsheet does).
+    // Not once cells are selected from it: then the next press starts a new selection.
+    if (cd && !this.cs && this.own(cd) && cd !== this.fxCell && this.fxCell?.classList.contains('bw-fx-edit') && this.fxPoint(e, this.fxCell, cd)) return
     // a drag across cells selects them; Shift+click extends the selection
     if (cd && this.own(cd) && !e.target.closest('input, button, a') && this.csDown(e, cd)) return
     const td = !this.ro && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.target.closest?.('.bw-cell')
