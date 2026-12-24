@@ -57,13 +57,16 @@ async function cacheFirst(e, req, key) {
 
 async function networkFirst(e, req, key) {
   const cache = await caches.open(CACHE)
+  let away = null
   const net = fetch(req).then(res => {
     // Only complete, plain answers: no errors, redirects or opaque responses.
     if (res.status === 200 && res.type === 'basic' && !res.redirected) e.waitUntil(cache.put(key, res.clone()).catch(() => {}))
+    // a reverse proxy whose Burrow is away counts as no network
+    if (res.status >= 502) { away = res; throw new Error('away') }
     return res
   })
   const hit = await cache.match(key, { ignoreVary: true, ignoreSearch: key === '/' })
-  if (!hit) return net
+  if (!hit) return net.catch(e => { if (away) return away; throw e })
   const slow = new Promise(r => setTimeout(() => r(hit), SLOW_MS))
   return Promise.race([net.catch(() => hit), slow])
 }

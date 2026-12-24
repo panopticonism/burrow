@@ -254,9 +254,11 @@ async function api(method, url, body, { noShare = false } = {}) {
     setOffline(true);
     const e = new Error(navigator.onLine === false ? 'You’re offline' : 'Can’t reach the server'); e.status = 0; throw e;
   }
-  setOffline(false);
   let data = null;
   try { data = await r.json(); } catch {}
+  // a reverse proxy whose Burrow is away (restarting, updating); Burrow's own errors are JSON
+  if (r.status >= 502 && !data) { setOffline(true); const e = new Error('Can’t reach the server'); e.status = 0; throw e; }
+  setOffline(false);
   if (!r.ok) {
     const e = new Error((data && data.error) || r.statusText || 'Request failed');
     e.status = r.status;
