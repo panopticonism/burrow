@@ -26,6 +26,10 @@ jobs:
           node-version: 22
       - name: Frontend tests
         run: for t in tests/*.test.mjs; do node "$t" || exit 1; done
+      - name: Browser tests
+        run: |
+          cargo build --locked
+          for t in tests/browser/*.test.mjs; do node "$t" || exit 1; done
 
   docker:
     runs-on: ubuntu-latest

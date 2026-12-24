@@ -60,9 +60,10 @@ A Rust server (axum on tokio) and a frontend in plain JavaScript modules. A few 
 cargo clippy --all-targets -- -D warnings           # lint, no warnings allowed
 cargo test                                          # server tests
 for t in tests/*.test.mjs; do node "$t"; done       # frontend tests, no dependencies
+cargo build && for t in tests/browser/*.test.mjs; do node "$t"; done   # the app in headless Chrome
 ```
 
-CI runs all three and a Docker build on every push and pull request. [Development notes](docs/development.md) cover faster local builds, releases and icons.
+CI runs all four and a Docker build on every push and pull request. [Development notes](docs/development.md) cover faster local builds, releases and icons.
 
 ## License
 

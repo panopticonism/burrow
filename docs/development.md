@@ -4,10 +4,12 @@
 cargo clippy --all-targets -- -D warnings           # lint, no warnings allowed
 cargo test                                          # server tests
 for t in tests/*.test.mjs; do node "$t"; done       # frontend tests, no dependencies
+cargo build && for t in tests/browser/*.test.mjs; do node "$t"; done   # the app in headless Chrome
 ```
 
-CI runs all three plus a Docker build on every push and pull request. Pushing a `v*` tag publishes the image to GHCR (`.github/workflows/release.yml`); it can also be run by hand for an existing tag.
+CI runs all four plus a Docker build on every push and pull request. Pushing a `v*` tag publishes the image to GHCR (`.github/workflows/release.yml`); it can also be run by hand for an existing tag.
 
+- The browser tests (`tests/browser/`) start Burrow on a scratch folder, use it with real clicks and keys and check the files on disk. They need Node 22 and Chrome; `CHROME` and `BURROW_BIN` point at other binaries, and `SHOTS=folder` keeps the screenshots.
 - For local work, `cargo build --profile fast` rebuilds in about a second after a change (no whole-program optimisation; the binary is ~0.4 MB larger). `cargo build --release`, used for releases and the Docker image, takes ~30 s because it optimises the whole program.
 - The server (`src/`) is axum on tokio, with no database.
 - The frontend (`web/`) is plain JavaScript modules with no build step, built into the binary at compile time, so rebuild after editing `web/`.
