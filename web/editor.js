@@ -20,6 +20,7 @@ import { attachHandle } from './handle.js'
 import { h, scrollParent } from './util.js'
 import { installProps, PICON, CHEV } from './editor-props.js'
 import { installTables } from './editor-tables.js'
+import { installCellSel } from './editor-cellsel.js'
 // an element that brings up the on-screen keyboard when focused
 const isTextField = e => !!e && e.nodeType === 1 && (e.isContentEditable || e.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color])') && !e.readOnly)
 
@@ -2527,6 +2528,7 @@ export class Editor {
       const v = b.rows[+tg.dataset.r][+tg.dataset.c] = this.cellText(tg)
       if (this.cellCheckTyped(tg, b, v)) return this.changed()
       this.fxTyped(tg, b, v)
+      this.fillAt(tg)
     } else if (tg.classList.contains('bw-co-title')) {
       b.title = htmlToInline(tg).replace(/\n/g, ' ')
       markEmpty(tg)
@@ -3154,6 +3156,7 @@ export class Editor {
     return sliceInline(this.blocks[R.s.i].text, R.s.off, R.e.off)
   }
   oncopy(e) {
+    if (this.cs && this.csCopy(e, false)) return
     const R0 = this.selRange(), m0 = this.embedSelMarkdown(R0)
     if (m0 != null) { e.preventDefault(); return e.clipboardData.setData('text/plain', m0) }
     const md = this.selMarkdown(this.selRange())
@@ -3163,6 +3166,7 @@ export class Editor {
   }
   oncut(e) {
     if (this.ro) return
+    if (this.cs && this.csCopy(e, true)) return
     const R = this.selRange(), md = this.embedSelMarkdown(R) ?? this.selMarkdown(R)
     if (md == null) return
     e.preventDefault()
@@ -3208,6 +3212,8 @@ export class Editor {
     const fl = [...(e.clipboardData?.files || [])]
     if (fl.length && (!text.trim() || fl.every(f => text.includes(f.name)))) return this.uploadFiles(fl, this.anchorAtSel(), true)
     if (!text) return
+    // a block of cells from a spreadsheet, or one value over selected cells
+    if (cell?.classList.contains('bw-cell') && (this.cs || /[\t\n]/.test(text.replace(/\n+$/, ''))) && this.csPaste(text, cell)) return
     this.record()
     this.slash?.close()
     this.mention?.close()
@@ -3272,9 +3278,26 @@ export class Editor {
     // a formula opens into its source where it was clicked
     const mx = !this.ro && e.button === 0 && e.target.closest?.('.md-math')
     if (mx && this.root.contains(mx)) { e.preventDefault(); return this.openMath(mx, 'end') }
+    // a click into another table cell: the caret goes where the pointer is now. Leaving the old cell redraws
+    // it (a formula or formatted number shows its result again), which can move the rows under the pointer
+    // before the browser places the caret, and so put it in the cell above.
+    const cd = !this.ro && e.button === 0 && e.target.closest?.('.bw-cell')
+    // a drag across cells selects them; Shift+click extends the selection
+    if (cd && this.own(cd) && !e.target.closest('input, button, a') && this.csDown(e, cd)) return
+    const td = !this.ro && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.target.closest?.('.bw-cell')
+    if (td && this.own(td) && document.activeElement !== td && !e.target.closest('input, button, a, .md-embed, .md-chip')) {
+      const cp = document.caretPositionFromPoint?.(e.clientX, e.clientY), cr = !cp && document.caretRangeFromPoint?.(e.clientX, e.clientY)
+      const node = cp ? cp.offsetNode : cr?.startContainer, off = cp ? cp.offset : cr?.startOffset
+      e.preventDefault()
+      td.focus({ preventScroll: true })
+      // a formula or formatted number redrew itself into its source with the caret at its end
+      if (td.classList.contains('bw-fx-edit') || td === this.nfCell) return
+      if (node?.isConnected && td.contains(node)) sel().setBaseAndExtent(node, off, node, off); else setCaret(td, plainLen(td))
+      return
+    }
     // keep focus in the table cell when using the table menu
     if (!this.ro && e.button === 2 && e.target.closest?.('.bw-cell') && this.root.contains(e.target) && !e.shiftKey) e.preventDefault()
-    if (e.target.closest?.('.bw-tmenu-btn, .bw-tadd, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
+    if (e.target.closest?.('.bw-tmenu-btn, .bw-tadd, .bw-fill, .bw-tog, .bw-co-icon, .bw-co-fold, .bw-emb-btn, .bw-upl-x, .bw-code-btn, .bw-code-lang')) e.preventDefault()
     // buttons in an embedded base (view tabs, toolbar, headers): no caret in the page around them, which on
     // phones would bring up the keyboard (the base redraws, the tapped button goes and the caret stays)
     if (baseChrome(e.target) && e.target.closest('button, [role="button"], [role="tab"]')) e.preventDefault()
@@ -3378,6 +3401,8 @@ export class Editor {
     if (!c) return
     if (e.target.classList.contains('bw-cell')) {
       this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
+      if (!this.ro) this.fillAt(e.target)
+      if (this.cs && this.cs.id !== c.b.id) this.csClear()
       if (e.target.classList.contains('bw-fx') && !this.ro) this.fxEdit(e.target, c.b)
       else if (!this.ro && +e.target.dataset.r && fmtSpec(c.b.fmt?.[+e.target.dataset.c])) this.nfEdit(e.target, c.b)
     }
@@ -3389,6 +3414,7 @@ export class Editor {
 
   onfocusout(e) {
     if (e.target === this.root && this.curW) { this.curW.classList.remove('bw-cur'); this.curW = null }
+    if (e.target === this.fillTd) this.fillAt(null)
     if (e.target === this.fxCell) this.fxLeave()
     if (e.target === this.nfCell) this.nfLeave()
     const c = this.ctx(e)
@@ -3397,3 +3423,4 @@ export class Editor {
 }
 installProps(Editor, { autosize, isTextField })
 installTables(Editor, { capEmbed, onEdgeLine })
+installCellSel(Editor)
