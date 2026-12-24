@@ -90,7 +90,7 @@ export async function pageOpened(ctx, path) {
   const seq = (C?.seq || 0) + 1
   const open = C?.open && !!path
   if (C?.panel && !path) C.panel.remove()
-  C = { ctx, path, threads: [], open: false, draft: null, active: null, showResolved: false, panel: C?.panel || null, ranges: new Map(), seq, available: false }
+  C = { ctx, path, threads: [], open: false, draft: null, active: null, showResolved: false, panel: C?.panel || null, head: C?.head, list: C?.list, ranges: new Map(), seq, available: false }
   clearHl()
   pill(false); lastRange = null
   setBtn()
