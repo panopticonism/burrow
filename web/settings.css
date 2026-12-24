@@ -35,6 +35,12 @@
 /* a row: text on the left, a control on the right */
 .set-row { display: flex; align-items: center; gap: 16px; }
 .set-row-t { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.set-seg { display: flex; flex: none; padding: 2px; border-radius: 8px; background: var(--hover); }
+.set-seg label { position: relative; }
+.set-seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.set-seg span { display: block; padding: 4px 12px; border-radius: 6px; font-size: 13px; color: var(--muted); }
+.set-seg input:checked + span { background: var(--bg); color: var(--fg); box-shadow: 0 0 0 1px var(--border); }
+.set-seg input:focus-visible + span { outline: 2px solid var(--accent); }
 .set-rows { display: grid; padding-block: 4px; }
 .set-rows > .set-row { padding-block: 12px; }
 .set-rows > .set-row + .set-row { border-top: 1px solid var(--border); }

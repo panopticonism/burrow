@@ -62,4 +62,27 @@ test('the switcher jumps to a page by a few of its letters', async () => {
   await app.see(`location.hash === '#/Alpha.md'`)
 })
 
+test('a theme picked in Settings wins over the system’s, also after a reload and in styles loaded later', async () => {
+  const bg = sel => app.ev(`getComputedStyle(document.querySelector('${sel}')).backgroundColor`)
+  const DARK = 'rgb(26, 26, 24)', LIGHT = 'rgb(253, 252, 250)'
+  assert.equal(await bg('body'), DARK)
+  await app.click('.acct-btn')
+  await app.see(`!!document.querySelector('.set-seg')`)
+  await app.click('.set-seg input[value=light]')
+  assert.equal(await bg('body'), LIGHT)
+  await app.shot('theme-light')
+  await app.load('#/Alpha.md'); await app.see(`!!document.querySelector('.bw-editor')`)
+  assert.equal(await bg('body'), LIGHT)
+  await app.click('.hist-btn')
+  await app.see(`getComputedStyle(document.documentElement).getPropertyValue('--hp-add-fg').trim() !== ''`)
+  assert.notEqual(await app.ev(`getComputedStyle(document.documentElement).getPropertyValue('--hp-add-fg').trim()`), '#7fd690')
+  await app.scheme('light')
+  await app.ev(`burrowTheme.set('dark')`)
+  assert.equal(await bg('body'), DARK)
+  await app.ev(`burrowTheme.set('system')`)
+  assert.equal(await bg('body'), LIGHT)
+  await app.scheme('dark')
+  await until(async () => await bg('body') === DARK)
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))

@@ -309,7 +309,7 @@ const texHighlight = src => String(src ?? '').replace(/(%[^\n]*)|(\\(?:[A-Za-z]+
 
 // ---- mermaid (lazy)
 let mermaidP = null, mermaidQ = Promise.resolve(), mermaidTheme = null, mSeq = 0
-const dark = () => matchMedia('(prefers-color-scheme: dark)').matches
+const dark = () => window.burrowTheme.dark()
 function loadMermaid() {
   if (window.mermaid) return Promise.resolve(window.mermaid)
   return (mermaidP ||= new Promise((res, rej) => {
@@ -402,7 +402,7 @@ export class Editor {
     document.addEventListener('pointerdown', this.ondashptr, true)
     try { document.execCommand('styleWithCSS', false, false) } catch {}
     this.onscheme = () => this.redrawDiagrams()
-    matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', this.onscheme)
+    addEventListener('burrow-theme', this.onscheme)
     this.render()
     this.slash = attachSlashMenu(this)
     this.mention = attachMentions(this)
@@ -500,7 +500,7 @@ export class Editor {
     this.fxEnd()
     this.mo.disconnect()
     this.dropFresh()
-    matchMedia('(prefers-color-scheme: dark)').removeEventListener?.('change', this.onscheme)
+    removeEventListener('burrow-theme', this.onscheme)
   }
 
   // collapsed caret in a text block -> {id, offset}
