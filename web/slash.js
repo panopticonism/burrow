@@ -3,8 +3,9 @@
 const TEXT = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'todo', 'quote', 'toggle', 'callout'])
 import { asSheet } from './touch.js'
 import { inList } from './util.js'
+import { svgIcon } from './icons.js'
 // scroll an item into view within its own scrolling list, never the page around it
-const svg = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const svg = d => svgIcon(d, { size: 18, stroke: 1.5, box: 20 })
 const paths = d => d.replace(/(^|>)(M[^<]*)/g, '$1<path d="$2"/>')
 
 // Callout styles: label, icon (24px grid, drawn at the same weight as the 20px menu icons)
@@ -15,7 +16,7 @@ const CO = {
   warning: ['Warning', 'Needs attention', 'M12 9v4M10.36 3.6L2.26 17.12a1.9 1.9 0 0 0 1.63 2.88h16.22a1.9 1.9 0 0 0 1.63-2.88L13.64 3.6a1.9 1.9 0 0 0-3.28 0zM12 16h.01'],
   caution: ['Caution', 'Risks or negative outcomes', 'M8.7 3h6.6L21 8.7v6.6L15.3 21H8.7L3 15.3V8.7zM12 8v4M12 16h.01'],
 }
-const coSvg = (d, size = 18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths(d)}</svg>`
+const coSvg = (d, size = 18) => svgIcon(paths(d), { size, stroke: 1.8, box: 24 })
 export const CALLOUTS = Object.fromEntries(Object.entries(CO).map(([k, [label, hint, d]]) => [k, { label, hint, icon: coSvg(d, 16), menuIcon: coSvg(d) }]))
 const H = 'M3 4.5v11M3 10h6.5M9.5 4.5v11'
 const ITEMS = [

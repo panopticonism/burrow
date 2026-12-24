@@ -4,6 +4,7 @@
 // Note text only ever reaches the DOM as text nodes.
 
 import { coarse } from './touch.js'
+import { svgIcon } from './icons.js'
 
 // ---------- query tokens (pure) ----------
 // The query string is the single source of truth: filter pickers append
@@ -43,9 +44,9 @@ export const withoutToken = (q, t) => (q.slice(0, t.start) + q.slice(t.end)).rep
 // ---------- overlay ----------
 let X = null
 const mem = { q: '', scroll: 0 } // reopened in the same session: same query and scroll
-const ARROW = '<svg viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>'
-const TAG = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M6.25 2.25 5 13.75M11 2.25 9.75 13.75M2.75 5.75h11M2.25 10.25h11"/></svg>'
-const PROP = '<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.75 4.5h4M2.75 8h4M2.75 11.5h4"/><path d="M9.25 4.5h4M9.25 8h4M9.25 11.5h2.5"/></svg>'
+const ARROW = svgIcon('<path d="M2.5 4.5 6 8l3.5-3.5"/>', { stroke: 1.5, box: 12 })
+const TAG = svgIcon('<path d="M6.25 2.25 5 13.75M11 2.25 9.75 13.75M2.75 5.75h11M2.25 10.25h11"/>')
+const PROP = svgIcon('<path d="M2.75 4.5h4M2.75 8h4M2.75 11.5h4"/><path d="M9.25 4.5h4M9.25 8h4M9.25 11.5h2.5"/>')
 const EXAMPLES = [
   ['"quick switcher"', 'These words, in this order'],
   ['-draft', 'Leave out notes with this word'],

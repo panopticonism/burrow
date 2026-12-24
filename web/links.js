@@ -1,7 +1,8 @@
 // scroll an item into view within its own scrolling list, never the page around it
 // burrow links: hover card, ⌘K / [[ picker, click-to-open. Talks to the editor only through its public API.
 import { inList } from './util.js'
-const svg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
+import { svgIcon } from './icons.js'
+const svg = d => svgIcon(`<path d="${d}"/>`, { size: 16 })
 const IC = {
   page: svg('M4 1.75h5.25l3 3v9.5H4zM9 1.75V5h3.25'),
   url: svg('M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6'),

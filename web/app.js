@@ -10,6 +10,7 @@ import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
 import { columns } from './dbcolumns.js';
 import { ymd, DAY_RE, dayLabel, dayTitle, dayFromTitle, journalText, dayTemplate, fillTemplate, dayGroups } from './journal.js';
+import { svgIcon, DOTS, CHECK_PATH } from './icons.js';
 
 // ---------- state ----------
 const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
@@ -52,14 +53,14 @@ function el(tag, attrs, ...kids) {
   return n;
 }
 const fill = (n, ...kids) => n.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false));
-const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const svg = d => svgIcon(d);
 const I = {
   page: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/>'),
   cal: svg('<rect x="2.25" y="3" width="11.5" height="10.75" rx="1.5"/><path d="M2.25 6.5h11.5M5.5 1.75v2.5M10.5 1.75v2.5"/>'),
   folder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/>'),
   chev: svg('<path d="M6 4l4 4-4 4"/>'),
   chevDown: svg('<path d="M4 6l4 4 4-4"/>'),
-  more: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
+  more: svgIcon(DOTS, { solid: true }),
   plus: svg('<path d="M8 3v10M3 8h10"/>'),
   newFolder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/><path d="M8 7.5v3.5M6.25 9.25h3.5"/>'),
   sidebar: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.5"/><path d="M6.25 2.75v10.5"/>'),
@@ -1681,7 +1682,7 @@ function closeNote() {
 // over the field, which CSS can't align or style. Exposes .value and fires 'change' like a select.
 // The list lives inside the nearest <dialog> (a modal makes everything else inert) and is shown
 // with the popover API so it renders above the dialog.
-const CHECK = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+const CHECK = svgIcon(CHECK_PATH, { stroke: 1.8 });
 let ddSeq = 0;
 // Options are [value, text, hint?] (the hint in muted type after the text) or null (a separator).
 // With `placeholder`, nothing is picked at first and the button shows it (a combobox: "Add to…").

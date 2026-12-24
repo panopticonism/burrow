@@ -2,8 +2,9 @@
 // code and link act like their shortcuts (through the editor's own key handlers); the colour button opens text
 // colours and highlights (editor.applyColor). Mouse and trackpad only: touch screens have their own selection
 // menu and the keyboard bar. Talks to the editor through its public API.
+import { svgIcon } from './icons.js'
 
-const svg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const svg = d => svgIcon(d, { size: 16, stroke: 1.5 })
 const IC = {
   b: svg('<path d="M4.5 2.75h4.25a2.6 2.6 0 0 1 0 5.2H4.5zM4.5 7.95h5a2.65 2.65 0 0 1 0 5.3h-5z" stroke-width="1.7"/>'),
   i: svg('<path d="M6.5 2.75h6M3.5 13.25h6M9.5 2.75l-3 10.5"/>'),

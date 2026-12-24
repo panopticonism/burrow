@@ -22,6 +22,7 @@ import { h, scrollParent } from './util.js'
 import { installProps, PICON, CHEV } from './editor-props.js'
 import { installTables } from './editor-tables.js'
 import { installCellSel } from './editor-cellsel.js'
+import { svgIcon } from './icons.js'
 // an element that brings up the on-screen keyboard when focused
 const isTextField = e => !!e && e.nodeType === 1 && (e.isContentEditable || e.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color])') && !e.readOnly)
 
@@ -176,7 +177,7 @@ function fmtSize(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++ }
   return (i && n < 10 ? n.toFixed(1) : Math.round(n)) + ' ' + u[i]
 }
-const ei = d => `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const ei = d => svgIcon(d, { size: 18, stroke: 1.4, box: 20 })
 const DOC = '<path d="M5 2.75h6.5l3.5 3.5v11H5z"/><path d="M11.25 2.75V6.5H15"/>'
 const EICON = {
   sync: ei('<path d="M15.75 8.5a6 6 0 0 0-10.9-2.6M4.25 11.5a6 6 0 0 0 10.9 2.6"/><path d="M4.5 2.75v3.5H8M15.5 17.25v-3.5H12"/>'),
@@ -188,9 +189,9 @@ const EICON = {
   note: ei(DOC + '<path d="M7.5 9.75h5M7.5 12.5h5"/>'),
   file: ei(DOC),
   missing: ei('<path d="M11.5 2.75H5v14.5h10V6.25"/><path d="M3 3l14 14"/>'),
-  eye: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="1.9"/></svg>',
-  spin: '<svg class="bw-spin" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 2a6 6 0 1 1-6 6" /></svg>',
-  alert: '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v3.75M8 11.1v.15"/></svg>',
+  eye: svgIcon('<path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z"/><circle cx="8" cy="8" r="1.9"/>', { size: 14, stroke: 1.4 }),
+  spin: svgIcon('<path d="M8 2a6 6 0 1 1-6 6" />', { cls: 'bw-spin', size: 16, stroke: 1.6 }),
+  alert: svgIcon('<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75v3.75M8 11.1v.15"/>', { size: 16, stroke: 1.5 }),
 }
 // the markdown that embeds an uploaded file: a wikilink, or a relative link when the name can't be one
 const embedMd = raw => /[[\]|#^\n]/.test(raw) ? '![](<' + String(raw).replace(/[<>\n]/g, '') + '>)' : '![[' + raw + ']]'
@@ -289,12 +290,12 @@ function codeLabel(b) {
   if (l === 'dashboard') return 'Dashboard' + (b.arg ? ' · ' + b.arg : '')
   return HL?.langOf(l)?.label || l
 }
-const svg = d => `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const svg = d => svgIcon(d, { size: 14, stroke: 1.5 })
 const CODE_ICON = {
   copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/>'),
   done: svg('<path d="M3.5 8.5l3 3 6-7"/>'),
   wrap: svg('<path d="M2.5 4h11M2.5 8h9a2 2 0 0 1 0 4H8.5"/><path d="M10 10.5 8.5 12l1.5 1.5M2.5 12h3"/>'),
-  chev: '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>',
+  chev: svgIcon('<path d="M2.5 4.5 6 8l3.5-3.5"/>', { size: 10, stroke: 1.5, box: 12 }),
 }
 
 // ---- math: the text of an opened formula (line breaks as \n), and a light LaTeX highlight for $$ blocks
