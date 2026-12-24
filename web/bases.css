@@ -451,11 +451,14 @@
 .bv-dbtitle:hover, .bw-editor a.bv-dbtitle:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--faint); }
 
 /* a row's ⋯ beside its name: on hover (always on touch screens) */
-.bv-table td .bv-row-more { display: inline-grid; place-items: center; vertical-align: middle; width: 22px; height: 22px; margin: -2px -4px -2px 6px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--faint); opacity: 0; }
+/* the ⋯ sits beside the name, also when the name wraps, and never makes the row taller */
+.bv-table .bv-val:has(> .bv-row-more) { display: flex; align-items: flex-start; }
+.bv-table .bv-val > .bv-title { min-width: 0; }
+.bv-table td .bv-row-more { display: grid; flex: none; place-items: center; width: 22px; height: 22px; margin: 0 -4px -2px auto; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--faint); opacity: 0; }
 .bv-table tr:hover .bv-row-more, .bv-row-more[aria-expanded="true"], .bv-row-more:focus-visible { opacity: 1; }
 .bv-row-more:hover, .bv-row-more[aria-expanded="true"] { background: var(--hover); color: var(--fg); }
 .bv-row-more svg { width: 15px; height: 15px; }
-@media (hover: none) { .bv-table td .bv-row-more { opacity: .7; width: 32px; height: 32px; } }
+@media (hover: none) { .bv-table td .bv-row-more { opacity: .7; width: 32px; height: 32px; margin: -5px -8px -5px auto; } }
 .bv-mi.bv-danger { color: var(--danger); }
 /* the rollup form: name, relation, property, calculation */
 .bv-rollup { gap: 8px; padding: 6px 8px 8px; min-width: 260px; }
