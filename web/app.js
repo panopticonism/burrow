@@ -342,27 +342,21 @@ function buildShell() {
   U.pageBtn = iconBtn('more', 'Page options', e => pageMenu(e.currentTarget), '.page-btn');
   U.pageBtn.hidden = true;
   U.pageBtn.setAttribute('aria-haspopup', 'menu');
-  // the root's menu (new page, share and export all notes); a folder share's is its folder's
-  U.rootBtn = rootItems().length ? el('button.more.brand-more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + (share ? shareTitle() : 'all notes'), 'aria-haspopup': 'menu', html: I.more, onclick: e => openMenu(rootItems(), e.currentTarget) }) : null;
+  // everything for the whole tree but a new page; beside New page, or by the name for who can't make one
+  const makes = manageIn(S.home);
+  U.rootBtn = rootItems().length ? el('button' + (makes ? '.side-more' : '.icon-btn.brand-more'), { type: 'button', title: 'More', 'aria-label': 'More for ' + (share ? shareTitle() : 'all notes'), 'aria-haspopup': 'menu', html: I.more, onclick: e => openMenu(rootItems(), e.currentTarget) }) : null;
 
   const side = el('aside.side', {},
-    el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), U.rootBtn,
+    el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), !makes && U.rootBtn,
       iconBtn('sidebar', `Hide sidebar (${MOD}.)`, () => U.side.toggle(), '.more.side-hide')),
     S.remote && el('p.brand-from', { text: 'From ' + fromName(S.from) }),
     el('div.search-wrap', {}, U.search,
       manageIn(S.home) && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => pickUpload(S.home) })),
     // a user's New page / folder / Upload go into My notes (S.home); the owner's into the top level ('')
-    manageIn(S.home) && el('div.side-actions', {},
-      // New page, and at its end ▾ for the rest (its menu drops from the ▾)
+    makes && el('div.side-actions', {},
       el('div.side-split', {},
         el('button.side-new', { type: 'button', onclick: () => createNote(S.home) }, el('span', { html: I.plus }), 'New page'),
-        el('button.side-more', { type: 'button', title: 'New folder, database or journal', 'aria-label': 'New folder, database or journal', 'aria-haspopup': 'menu', html: I.chevDown,
-          onclick: e => {
-            const b = e.currentTarget;
-            if (pop && pop.anchor === b) return closePop();
-            openMenu([['Folder', () => createFolder(S.home)], ['Database', () => createDatabase(S.home)], ['Journal', () => createJournal(S.home)],
-              ...(account() ? [null, ['Link from another Burrow', addRemote]] : [])], b);
-          } }))),
+        U.rootBtn)),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
       U.inboxBtn = el('button.side-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: e => IB.toggle(e.currentTarget) }, el('span', { html: I.inbox }), 'Inbox',
@@ -1363,7 +1357,8 @@ function pageMenu(anchor) {
 }
 function rootItems() {
   const items = [];
-  if (manageIn(S.home)) items.push(['New page', () => createNote(S.home)], ['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['New journal', () => createJournal(S.home)], ['Upload files', () => pickUpload(S.home)], null);
+  if (manageIn(S.home)) items.push(['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['New journal', () => createJournal(S.home)], null);
+  if (account()) items.push(['Link from another Burrow', addRemote], null);
   if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
   return tidyItems(items);
 }
