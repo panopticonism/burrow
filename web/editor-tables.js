@@ -314,6 +314,8 @@ class TableMethods {
     } else if (e.key === 'Enter') {
       e.preventDefault()
       if (e.shiftKey || e.metaKey || e.ctrlKey) return
+      // a formula: Enter finishes it, showing its result, and the caret stays out of the cells below
+      if (isFormula(b.rows[r][c])) { t.blur(); getSelection().removeAllRanges(); return }
       if (r === nr - 1) addRow()
       go(r + 1, c)
     } else if (e.key === 'ArrowUp' && !e.shiftKey && onEdgeLine(t, true)) {

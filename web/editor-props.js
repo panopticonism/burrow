@@ -373,7 +373,7 @@ class PropsPanel {
   selValue(v, p, sel, all) {
     const key = p.key, chosen = (p.type === 'list' ? p.value : [p.value]).map(x => String(x ?? '').trim()).filter(Boolean)
     const colorOf = x => sel.options.find(o => o.value === x)?.color || optionColor(x)
-    const box = h(this.ro ? 'div' : 'button', 'bw-sel')
+    const box = h(this.ro ? 'div' : 'button', 'bw-psel')
     if (!this.ro) { box.type = 'button'; box.dataset.part = 'value'; box.setAttribute('aria-haspopup', 'dialog'); box.setAttribute('aria-label', key + (chosen.length ? ': ' + chosen.join(', ') : ': empty')) }
     if (chosen.length) for (const x of chosen) box.append(pill(x, colorOf(x)))
     v.append(box)
@@ -562,7 +562,7 @@ class PropsPanel {
       // a database's column already says which options there are; elsewhere the page keeps its own
       if (pick && !this.propFields.has(nk) && !all.some(x => x.key === nk + OPTS)) fm = fmAdd(fm, nk + OPTS, [], eol, { after: nk })
       this.propStep(fm, [nk, d.type === 'list' ? 'item' : 'value'])
-      if (pick) requestAnimationFrame(() => this.root.querySelector(`:scope > .bw-props .bw-prop[data-key="${CSS.escape(nk)}"] .bw-sel`)?.click())
+      if (pick) requestAnimationFrame(() => this.root.querySelector(`:scope > .bw-props .bw-prop[data-key="${CSS.escape(nk)}"] .bw-psel`)?.click())
       return true
     }
     ki.oninput = () => ki.setCustomValidity('')
