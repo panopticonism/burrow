@@ -79,6 +79,12 @@ test('the server answers with an error as edits are sent: they wait, and go thro
   await saved('E.md', 'original offline\n')
 })
 
+test('a restart doesn’t log anyone out', async () => {
+  await app.stop(); await app.start()
+  await app.load()
+  assert.equal(await app.ev(`!!document.querySelector('input[type=password]')`), false)
+})
+
 test('logged out meanwhile: the edit waits for the next login', async () => {
   await editOffline('F.md')
   await app.go('Other.md')
