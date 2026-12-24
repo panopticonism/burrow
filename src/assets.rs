@@ -45,7 +45,7 @@ fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: boo
     Asset { name, body: Bytes::from_static(body), ctype, gzip, etag: etag_of(body), gz }
 }
 
-static ASSETS: LazyLock<[Asset; 94]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 100]> = LazyLock::new(|| {
     [
         asset("app.js", include_bytes!("../web/app.js"), JS, false),
         asset("app.css", include_bytes!("../web/app.css"), CSS, false),
@@ -82,6 +82,12 @@ static ASSETS: LazyLock<[Asset; 94]> = LazyLock::new(|| {
         asset("links.js", include_bytes!("../web/links.js"), JS, false),
         asset("links.css", include_bytes!("../web/links.css"), CSS, false),
         asset("bases.js", include_bytes!("../web/bases.js"), JS, false),
+        asset("bases-pop.js", include_bytes!("../web/bases-pop.js"), JS, false),
+        asset("bases-columns.js", include_bytes!("../web/bases-columns.js"), JS, false),
+        asset("bases-tabs.js", include_bytes!("../web/bases-tabs.js"), JS, false),
+        asset("bases-cells.js", include_bytes!("../web/bases-cells.js"), JS, false),
+        asset("bases-layouts.js", include_bytes!("../web/bases-layouts.js"), JS, false),
+        asset("bases-shared.js", include_bytes!("../web/bases-shared.js"), JS, false),
         asset("bases-view.js", include_bytes!("../web/bases-view.js"), JS, false),
         asset("bases.css", include_bytes!("../web/bases.css"), CSS, false),
         asset("dashboards.js", include_bytes!("../web/dashboards.js"), JS, false),
