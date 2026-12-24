@@ -93,4 +93,15 @@ test('the trash has no Comments button either', async () => {
   assert.equal(await app.ev(`document.querySelector('.cm-btn').offsetParent`), null)
 })
 
+test('an open comments panel follows to the next page', async () => {
+  await app.go('Alpha.md')
+  await app.see(`document.querySelector('.cm-btn').offsetParent`)
+  await app.ev(`fetch('/api/comments', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: 'Folder/Beta.md', op: 'new', quote: 'lazy', prefix: 'a ', suffix: ' dog', text: 'Is it?' }) }).then(r => r.text())`)
+  await app.click('.cm-btn')
+  await app.see(`!!document.querySelector('.cm .cm-list')`)
+  await app.go('Folder/Beta.md')
+  await app.see(`document.querySelector('.cm')?.innerText.includes('Is it?')`)
+  await app.shot('comments')
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
