@@ -44,7 +44,7 @@ Type `/` to pick a block type from a menu, or type these at the start of a line:
 
 Inside a line, `**bold**`, `*italic*`, `` `code` ``, `~~struck~~`, `==highlighted==` and `[text](https://…)` turn into formatting as you finish typing them. ⌘/Ctrl+Z right after brings the symbols back.
 
-Keys: **Tab** / **Shift+Tab** indent and outdent. **⌘/Ctrl+B / I / E / K** make text bold, italic, inline code or a link; **⌘/Ctrl+Shift+S** strikes it through. **⌘/Ctrl+Enter** ticks a checkbox. **⌘/Ctrl+Z** undoes and **⌘/Ctrl+Shift+Z** redoes. **⌘/Ctrl+S** saves now. **⌘/Ctrl+P** opens the quick switcher and **⌘/Ctrl+Shift+F** search. In a table, **⌘/Ctrl+Shift+↑/↓** insert a row. Press `?` in the app for the full list. On a phone, a toolbar above the keyboard has indent, outdent, to-do, the block menu, link, undo, redo and Done.
+Keys: **Tab** / **Shift+Tab** indent and outdent. **⌘/Ctrl+B / I / E / K** make text bold, italic, inline code or a link; **⌘/Ctrl+Shift+S** strikes it through. **⌘/Ctrl+Enter** ticks a checkbox. **⌘/Ctrl+Z** undoes and **⌘/Ctrl+Shift+Z** redoes. **⌘/Ctrl+S** saves now. **⌘/Ctrl+P** opens the quick switcher and **⌘/Ctrl+Shift+F** search. In a table, **⌘/Ctrl+Shift+↑/↓** insert a row. **⌘/Ctrl+\\** hides the sidebar and shows it again; drag its edge to make it wider or narrower (double-click for the usual width). Press `?` in the app for the full list. On a phone, a toolbar above the keyboard has indent, outdent, to-do, the block menu, link, undo, redo and Done.
 
 ### Synced blocks
 

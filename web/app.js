@@ -5,6 +5,7 @@ import { safeFileName } from './print.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
 import { asSheet, swipeDrawer, coarse } from './touch.js';
+import { attachSidebar, isToggleKey } from './sidebar.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
 import { columns } from './dbcolumns.js';
@@ -61,6 +62,7 @@ const I = {
   more: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
   plus: svg('<path d="M8 3v10M3 8h10"/>'),
   newFolder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/><path d="M8 7.5v3.5M6.25 9.25h3.5"/>'),
+  sidebar: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.5"/><path d="M6.25 2.75v10.5"/>'),
   menu: svg('<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>'),
   search: svg('<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25L13.5 13.5"/>'),
   lock: svg('<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.25"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
@@ -751,7 +753,8 @@ function buildShell() {
   U.rootBtn = rootItems().length ? el('button.more.brand-more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + (share ? shareTitle() : 'all notes'), 'aria-haspopup': 'menu', html: I.more, onclick: e => openMenu(rootItems(), e.currentTarget) }) : null;
 
   const side = el('aside.side', {},
-    el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), U.rootBtn),
+    el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), U.rootBtn,
+      iconBtn('sidebar', `Hide sidebar (${MOD}\\)`, () => U.side.toggle(), '.more.side-hide')),
     S.remote && el('p.brand-from', { text: 'From ' + fromName(S.from) }),
     el('div.search-wrap', {}, U.search,
       manageIn(S.home) && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => pickUpload(S.home) })),
@@ -783,7 +786,7 @@ function buildShell() {
   U.helpBtn = iconBtn('help', 'Keyboard shortcuts', e => helpPop(e.currentTarget), '.help');
   U.helpBtn.textContent = '?';
   const top = el('header.top', {},
-    !S.fileShare && iconBtn('menu', 'Toggle sidebar', () => U.shell.classList.toggle('side-open'), '.menu-btn'),
+    !S.fileShare && iconBtn('menu', 'Show sidebar', () => U.side.toggle(), '.menu-btn'),
     U.crumbs, el('span.grow'), U.status, U.cmtBtn, U.histBtn, U.shareBtn, U.pageBtn, U.helpBtn);
 
   U.shareBar = el('div.sharebar');
@@ -799,6 +802,7 @@ function buildShell() {
 
   bindTree();
   bindTitle();
+  U.side = S.fileShare ? null : attachSidebar(U.shell, side, { get: lsGet, set: lsSet });
   if (!S.fileShare) swipeDrawer(U.shell, side, { open: () => U.shell.classList.add('side-open'), close: closeSide, isOpen: () => U.shell.classList.contains('side-open') });
 }
 
@@ -1981,7 +1985,7 @@ const KEYS = [
   ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],
 ];
 const NAV_KEYS = [
-  [MOD + 'P', 'Jump to a note'], [MOD + (isMac ? '⇧F' : 'Shift+F'), 'Search all notes'],
+  [MOD + 'P', 'Jump to a note'], [MOD + (isMac ? '⇧F' : 'Shift+F'), 'Search all notes'], [MOD + '\\', 'Hide or show the sidebar'],
 ];
 function helpPop(anchor) {
   if (pop && pop.anchor === anchor) return closePop();
@@ -3391,6 +3395,7 @@ function trashCrumbs(cs) {
 }
 // Show a restored folder in the sidebar.
 function revealFolder(path) {
+  U.side?.show();
   expandTo(path); toggleDir(path, true);
   if (matchMedia('(max-width: 759px)').matches) U.shell.classList.add('side-open');
   const r = rowFor(path);
@@ -3655,6 +3660,7 @@ window.addEventListener('keydown', e => {
 }, true);
 window.addEventListener('keydown', e => {
   if (!S.started) return;
+  if (U.side && isToggleKey(e, isMac)) { e.preventDefault(); return U.side.toggle(); }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
     e.preventDefault();
     if (cur && cur.dirty && !cur.conflict) flush(); else if (cur && !cur.file && !cur.conflict && editAt(cur.path)) setStatus('Saved');
