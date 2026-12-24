@@ -1,10 +1,10 @@
-// The sidebar on a wide screen: hidden with its button or ⌘\ (Ctrl+\), and resized by dragging its edge.
+// The sidebar on a wide screen: hidden with its button or ⌘. (Ctrl+.), and resized by dragging its edge.
 // Both are kept on this device. On a phone it's a drawer (touch.js swipeDrawer), and none of this applies.
 import { h } from './util.js'
 
 const MIN = 200, MAX = 480, STEP = 16
 export const clampWidth = w => Math.round(Math.min(MAX, Math.max(MIN, w)))
-export const isToggleKey = (e, mac) => (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && (e.key === '\\' || e.code === 'Backslash')
+export const isToggleKey = (e, mac) => (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.shiftKey && !e.altKey && e.key === '.'
 
 /** store: {get(key, default), set(key, value)} -> { toggle(), show() } */
 export function attachSidebar(shell, side, store) {

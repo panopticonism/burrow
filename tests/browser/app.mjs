@@ -27,7 +27,7 @@ export async function until(fn, what = String(fn), ms = 8000) {
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
 const exited = p => (p.exitCode !== null || p.signalCode ? Promise.resolve() : new Promise(r => p.once('exit', r)))
 
-const VK = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, '\\': 220 }
+const VK = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, '.': 190 }
 
 export async function open(files = {}, { mobile = false, dark = true, width = mobile ? 390 : 1400, height = mobile ? 844 : 900 } = {}) {
   if (!BIN) throw new Error('no burrow binary: run cargo build, or set BURROW_BIN')

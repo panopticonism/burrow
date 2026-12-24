@@ -20,9 +20,9 @@ test('the sidebar hides with its button and with the keyboard, and stays so afte
   await app.shot('side-hidden')
   await app.click('.menu-btn')
   assert.equal(await width(), 260)
-  await app.key('\\', app.mod)
+  await app.key('.', app.mod)
   assert.equal(await width(), 0)
-  await app.key('\\', app.mod)
+  await app.key('.', app.mod)
   assert.equal(await width(), 260)
 })
 
