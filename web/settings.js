@@ -188,11 +188,18 @@ function profile(ctx, panel) {
 
   panel.append(
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Profile' }), head, prof),
+    el('div.set-sec', {}, el('h2.set-h2', { text: 'Appearance' }),
+      el('div.set-card.set-row', {},
+        el('div.set-row-t', {}, el('strong', { text: 'Theme' }), el('span', { text: 'For this device.' })), themePick(ctx))),
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Password' }), pwHost),
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Session' }),
       el('div.set-card.set-row', {},
         el('div.set-row-t', {}, el('strong', { text: 'Log out' }), el('span', { text: 'End your session in this browser. Your notes stay where they are.' })),
         el('button.btn', { type: 'button', text: 'Log out', onclick: () => ctx.logout() }))))
+}
+function themePick({ el }) {
+  return el('div.set-seg', { role: 'radiogroup', 'aria-label': 'Theme' }, [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, text]) =>
+    el('label', {}, el('input', { type: 'radio', name: 'theme', value: v, checked: window.burrowTheme.get() === v, onchange: () => window.burrowTheme.set(v) }), el('span', { text }))))
 }
 const envSet = (s, key) => Array.isArray(s.env) && s.env.some(e => e && e.key === key && e.value != null && e.value !== '' && e.value !== false)
 
