@@ -1,16 +1,10 @@
 // node tests/users.test.mjs
-// Accounts: username and password rules (a marked pure section of web/app.js) and the Settings
+// Accounts: username and password rules (web/accounts.js) and the Settings
 // page's helpers (web/settings.js exports).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
+import * as P from '../web/accounts.js'
 import { genPassword, joined, loginText, freePeople } from '../web/settings.js'
-
-const src = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8')
-const a = src.indexOf('// ---------- accounts (pure'), b = src.indexOf('// ---------- end accounts ----------')
-assert.ok(a > 0 && b > a, 'pure section markers in app.js')
-const names = ['usernameError', 'usernameClean', 'usernameFrom', 'passwordError', 'displayName']
-const P = new Function(src.slice(a, b) + `\nreturn { ${names.join(', ')} }`)()
 
 test('usernames: 2–32 of a–z 0–9 . _ -, lowercase, not reserved', () => {
   for (const ok of ['maja', 'ma', 'maja.novak', 'm_j-2', 'a'.repeat(32)]) assert.equal(P.usernameError(ok), null, ok)

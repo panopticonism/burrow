@@ -1,7 +1,7 @@
 // Bases: renders a .base file's views (table, cards, list) from the notes' front matter.
 // renderBase(host, {text, path, thisPath, viewName, readOnly, embed, data}); `data` is the shell's
 // provider: props, paths, url, open, updateProp, createNote, rename, saveBase, subscribe, toast.
-import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, removeFormulaFromBase, propUses, makeResolver, optionColor, COLORS, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows, sheetToExpr, sheetOf, computedCols, SHEET_FUNCTIONS, SUMMARIES, summarize, evaluate } from './bases.js'
+import { parseBase, toNotes, runView, formatValue, newNoteProps, editBase, renamePropInBase, removePropFromBase, removeFormulaFromBase, propUses, makeResolver, optionColor, PROP_TYPES, normType, ROLLUPS, rollupFormula, rollupOf, relationRows, sheetToExpr, sheetOf, computedCols, SHEET_FUNCTIONS, SUMMARIES, summarize, evaluate } from './bases.js'
 import { fmParse, fmKeyOk } from './fm.js'
 import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'

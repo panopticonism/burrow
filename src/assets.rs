@@ -45,13 +45,25 @@ fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: boo
     Asset { name, body: Bytes::from_static(body), ctype, gzip, etag: etag_of(body), gz }
 }
 
-static ASSETS: LazyLock<[Asset; 82]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 94]> = LazyLock::new(|| {
     [
         asset("app.js", include_bytes!("../web/app.js"), JS, false),
         asset("app.css", include_bytes!("../web/app.css"), CSS, false),
         asset("md.js", include_bytes!("../web/md.js"), JS, false),
         asset("fm.js", include_bytes!("../web/fm.js"), JS, false),
         asset("marks.js", include_bytes!("../web/marks.js"), JS, false),
+        asset("state.js", include_bytes!("../web/state.js"), JS, false),
+        asset("dom.js", include_bytes!("../web/dom.js"), JS, false),
+        asset("paths.js", include_bytes!("../web/paths.js"), JS, false),
+        asset("pagelinks.js", include_bytes!("../web/pagelinks.js"), JS, false),
+        asset("accounts.js", include_bytes!("../web/accounts.js"), JS, false),
+        asset("access.js", include_bytes!("../web/access.js"), JS, false),
+        asset("api.js", include_bytes!("../web/api.js"), JS, false),
+        asset("menus.js", include_bytes!("../web/menus.js"), JS, false),
+        asset("offline.js", include_bytes!("../web/offline.js"), JS, false),
+        asset("synced.js", include_bytes!("../web/synced.js"), JS, false),
+        asset("databases.js", include_bytes!("../web/databases.js"), JS, false),
+        asset("signup.js", include_bytes!("../web/signup.js"), JS, false),
         asset("icons.js", include_bytes!("../web/icons.js"), JS, false),
         asset("sidebar.js", include_bytes!("../web/sidebar.js"), JS, false),
         asset("theme.js", include_bytes!("../web/theme.js"), JS, false),

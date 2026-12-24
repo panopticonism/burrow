@@ -1,305 +1,37 @@
 import { Editor } from './editor.js';
-import { parse, inlineToText, HEADINGS, partMarkdown, replacePart, headingRef, sameHeading, setPeople } from './md.js';
-import { splitFrontmatter, fmSet, fmAdd, fmParse, fmInner, fmRemove, renameFm, retypeFm, removeFm, orderFm } from './fm.js';
+import { partMarkdown, setPeople } from './md.js';
+import { splitFrontmatter, fmParse, fmSet, fmAdd, fmRemove } from './fm.js';
 import { safeFileName } from './print.js';
-import * as CM from './comments.js';
-import * as IB from './inbox.js';
-import { asSheet, swipeDrawer, coarse } from './touch.js';
+import { swipeDrawer, coarse } from './touch.js';
 import { attachSidebar, isToggleKey } from './sidebar.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf } from './util.js';
-import { columns } from './dbcolumns.js';
-import { ymd, DAY_RE, dayLabel, dayTitle, dayFromTitle, journalText, dayTemplate, fillTemplate, dayGroups } from './journal.js';
-import { svgIcon, DOTS, CHECK_PATH } from './icons.js';
+import { dayGroups, DAY_RE, journalText, ymd, dayTemplate, fillTemplate, dayLabel, dayTitle, dayFromTitle } from './journal.js';
+import { S, setPage, cur, editor, U, isMac, MOD, lsGet, lsSet, saveP, lsKey } from './state.js';
+import { el, LOGO, I, fill, edges } from './dom.js';
+import { shareTitle, stem, isNotePath, label, isNote, base, isLead, leadOf, nodeIcon, isFile, encPath, inside, join, cleanName, leadExt, remap, lockOf, apiPath, fmtSize, pageName, shown, fileUrl, fileKind, typeLabel, KIND_ICON } from './paths.js';
+import { linkScore, relHref, resolveHref, resolveWikilink, resolveAnyWikilink } from './pagelinks.js';
+import { sharedMap, bySharer, acctOf, grantFor, isAccount, isPerson, shareKind, sharesItems, suggestPeople, usernameClean, displayName, usernameError, usernameFrom, passwordError } from './accounts.js';
+import { canShareAt, manageIn, othersAt, inRel, editAt, fromAt, owner, alterAt, itemEdit, itemOf, moveOk, histAt } from './access.js';
+import { api, useInApi } from './api.js';
+import { closePop, ensureToasts, modal, field, askConfirm, toastErr, toast, openMenu, pop, tidyItems, placePop, avatar, copyText, dropdown } from './menus.js';
+import { offQueue, OFF_ME, offline, offFlush, offPrefetch, setOffline, offSet, offGet, offForget, offDone, offWaiting, offFlushing, offNote, offOn, useInOffline } from './offline.js';
+import { syncRef, headingsAfterSave, flushSynced, sendHeadRen, mountSynced, SYNCED, useInSynced } from './synced.js';
+import { baseText, templatesIn, propsChanged, refreshFields, fmHead, PROPS, computedForOpen, mountBase, showBase, useInDatabases } from './databases.js';
+import { showInvite, askClaim, joinFoot, useInSignup } from './signup.js';
+import * as CM from './comments.js';
+import * as IB from './inbox.js';
 
-// ---------- state ----------
-const tokenMatch = location.pathname.match(/^\/s\/([^/]+)\/?$/);
-// a share from a connected Burrow (/r/<id>): the app runs as on a share link, its API calls going
-// through this Burrow to the other one (remote.rs)
-const remoteMatch = location.pathname.match(/^\/r\/([0-9a-f]{4,32})\/?$/);
-const S = {
-  token: tokenMatch ? decodeURIComponent(tokenMatch[1]) : remoteMatch ? 'r-' + remoteMatch[1] : null,
-  remote: remoteMatch ? remoteMatch[1] : null, from: null, remotes: [],
-  info: null, started: false, tree: [], nodes: new Map(),
-  canEdit: true, canManage: true, canShare: true, fileShare: false, rootFile: false, person: false, items: [],
-  // the signed-in account (GET /api/me): owner or user; a user's tree is "My notes" (home) plus what's shared
-  me: null, user: false, home: '',
-  refs: { path: null, list: [], byRaw: new Map() }, refsApi: null,
-  moving: false, renaming: false, drag: null, pending: null, timers: [],
-};
-let U = {}, editor = null, cur = null, loading = false, saveTimer = 0, saveP = null, openSeq = 0;
-const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-const MOD = isMac ? '⌘' : 'Ctrl+';
-
-// ---------- small helpers ----------
-const lsKey = k => 'burrow:' + (S.token ? S.token.slice(0, 12) + ':' : S.user && S.me ? 'u:' + S.me.username + ':' : '') + k;
-function lsGet(k, d) { try { const v = localStorage.getItem(lsKey(k)); return v == null ? d : JSON.parse(v); } catch { return d; } }
-function lsSet(k, v) { try { localStorage.setItem(lsKey(k), JSON.stringify(v)); } catch {} }
-
-function el(tag, attrs, ...kids) {
-  const [t, ...cls] = tag.split('.');
-  const n = document.createElement(t || 'div');
-  if (cls.length) n.className = cls.join(' ');
-  for (const k in attrs || {}) {
-    const v = attrs[k];
-    if (v == null || v === false) continue;
-    if (k === 'text') n.textContent = v;
-    else if (k === 'html') n.innerHTML = v; // constant markup only (icons)
-    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
-    else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'readOnly') n[k] = v;
-    else n.setAttribute(k, v === true ? '' : v);
-  }
-  for (const c of kids.flat(9)) if (c != null && c !== false) n.append(c);
-  return n;
-}
-const fill = (n, ...kids) => n.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false));
-const svg = d => svgIcon(d);
-const I = {
-  page: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/>'),
-  cal: svg('<rect x="2.25" y="3" width="11.5" height="10.75" rx="1.5"/><path d="M2.25 6.5h11.5M5.5 1.75v2.5M10.5 1.75v2.5"/>'),
-  folder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/>'),
-  chev: svg('<path d="M6 4l4 4-4 4"/>'),
-  chevDown: svg('<path d="M4 6l4 4 4-4"/>'),
-  more: svgIcon(DOTS, { solid: true }),
-  plus: svg('<path d="M8 3v10M3 8h10"/>'),
-  newFolder: svg('<path d="M1.75 4.25a1 1 0 0 1 1-1h3.5l1.5 1.5h5.5a1 1 0 0 1 1 1v6.75a1 1 0 0 1-1 1h-10.5a1 1 0 0 1-1-1z"/><path d="M8 7.5v3.5M6.25 9.25h3.5"/>'),
-  sidebar: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.5"/><path d="M6.25 2.75v10.5"/>'),
-  menu: svg('<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>'),
-  search: svg('<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25L13.5 13.5"/>'),
-  lock: svg('<rect x="3.25" y="7" width="9.5" height="6.75" rx="1.25"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
-  // view only: a pencil, crossed out (the padlock is for password-locked folders)
-  noEdit: svg('<g transform="scale(.6667)" stroke-width="1.95"><path d="m10 10-6.157 6.162a2 2 0 0 0-.5.833l-1.322 4.36a.5.5 0 0 0 .622.624l4.358-1.323a2 2 0 0 0 .83-.5L14 13.982"/><path d="m12.829 7.172 4.359-4.346a1 1 0 1 1 3.986 3.986l-4.353 4.353"/><path d="m15 5 4 4"/><path d="m2 2 20 20"/></g>'),
-  close: svg('<path d="M4 4l8 8M12 4l-8 8"/>'),
-  clock: svg('<circle cx="8" cy="8" r="6"/><path d="M8 4.75V8l2.25 1.5"/>'),
-  comment: svg('<path d="M2.75 3.75a1 1 0 0 1 1-1h8.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.25a1 1 0 0 1-1-1z"/>'),
-  check: svg('<path d="M3.5 8.5l3 3 6-7"/>'),
-  undo: svg('<path d="M5.5 4.5L3 7l2.5 2.5"/><path d="M3 7h6.5a3 3 0 0 1 0 6H7"/>'),
-  prev: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
-  next: svg('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
-  back: svg('<path d="M10 4L6 8l4 4"/>'),
-  link: svg('<path d="M6.75 9.25a2.75 2.75 0 0 0 3.9 0l2-2a2.75 2.75 0 0 0-3.9-3.9l-.6.6"/><path d="M9.25 6.75a2.75 2.75 0 0 0-3.9 0l-2 2a2.75 2.75 0 0 0 3.9 3.9l.6-.6"/>'),
-  upload: svg('<path d="M8 10.5V2.75M4.75 6L8 2.75 11.25 6"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
-  inbox: svg('<path d="M2.25 9.25h3.25l1 1.75h3l1-1.75h3.25"/><path d="M2.25 9.25l1.6-5a1 1 0 0 1 .95-.75h6.4a1 1 0 0 1 .95.75l1.6 5v3.5a1 1 0 0 1-1 1H3.25a1 1 0 0 1-1-1z"/>'),
-  alarm: svg('<circle cx="8" cy="8.75" r="4.75"/><path d="M8 6.5v2.25l1.5 1M2.75 3.75l1.75-1.25M13.25 3.75L11.5 2.5"/>'),
-  trash: svg('<path d="M2.75 4.25h10.5"/><path d="M6.25 4.25v-1.5h3.5v1.5"/><path d="M4 4.25l.6 8.6a1 1 0 0 0 1 .9h4.8a1 1 0 0 0 1-.9l.6-8.6"/><path d="M6.75 7v4M9.25 7v4"/>'),
-  download: svg('<path d="M8 2.75v7.75M4.75 7.25L8 10.5l3.25-3.25"/><path d="M2.75 10.5v1.75a1 1 0 0 0 1 1h8.5a1 1 0 0 0 1-1V10.5"/>'),
-  // attachment types
-  image: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.25"/><circle cx="5.75" cy="6.25" r="1.1"/><path d="M2.5 12l3.75-3.5 2.5 2.25 1.75-1.5 3 2.5"/>'),
-  pdf: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/><path d="M6 8.5h4M6 11h2.5"/>'),
-  book: svg('<path d="M3.25 12.5V3.5a1.25 1.25 0 0 1 1.25-1.25h8.25v9H4.5a1.25 1.25 0 0 0-1.25 1.25 1.25 1.25 0 0 0 1.25 1.25h8.25"/><path d="M6.25 5h3.5"/>'),
-  base: svg('<rect x="2" y="2.75" width="12" height="10.5" rx="1.25"/><path d="M2 6.25h12M2 9.75h12M6.25 6.25v7"/>'),
-  audio: svg('<path d="M6 12.25V3.5l7-1.25v8.5"/><circle cx="4.5" cy="12.25" r="1.75"/><circle cx="11.5" cy="10.75" r="1.75"/>'),
-  video: svg('<rect x="1.75" y="3.5" width="9" height="9" rx="1.25"/><path d="M10.75 7l3.5-2v6l-3.5-2"/>'),
-  text: svg('<path d="M4 1.75h5.25L12.25 4.75v9.5h-8.25z"/><path d="M9 1.75v3.25h3.25"/><path d="M6 8h4M6 10.25h4"/>'),
-  offline: svg('<path d="M2.5 2.5l11 11"/><path d="M8 12.75h.01"/><path d="M6 10.4a3 3 0 0 1 3.6-.3"/><path d="M3.6 8a6.4 6.4 0 0 1 2.3-1.45M8.6 6.4a6.4 6.4 0 0 1 3.8 1.6"/><path d="M1.5 5.6a9.5 9.5 0 0 1 2.6-1.7M7 3.55a9.5 9.5 0 0 1 7.5 2.05"/>'),
-  sliders: svg('<path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"/><circle cx="10" cy="5" r="1.5"/><circle cx="6" cy="11" r="1.5"/>'),
-  user: svg('<circle cx="8" cy="5.75" r="2.75"/><path d="M2.75 13.75a5.25 5.25 0 0 1 10.5 0"/>'),
-  people: svg('<circle cx="6" cy="5.5" r="2.25"/><path d="M1.75 13a4.25 4.25 0 0 1 8.5 0"/><path d="M10.25 3.4a2.25 2.25 0 0 1 0 4.2M11.5 9.1a4.25 4.25 0 0 1 2.75 3.9"/>'),
-  file: svg('<path d="M10.5 5.5l-4.25 4.25a1.25 1.25 0 0 0 1.75 1.75l4.5-4.5a2.5 2.5 0 0 0-3.5-3.5l-4.5 4.5a3.75 3.75 0 0 0 5.3 5.3l3.7-3.7"/>'),
-};
-// The app icon's mark (web/icons/icon.svg, on a 32 grid), in the text colour.
-const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7.2" fill="currentColor"/><path d="M9 23.375v-6a7 7 0 0 1 14 0v6" fill="none" stroke="var(--bg)" stroke-width="3" stroke-linecap="round"/></svg>';
-
-// Room to keep popovers from the screen edges: 8px plus the safe-area inset (notch, home indicator).
-// env() can't be read from script, so a hidden probe carries it as padding.
-let edgesC = null;
-function edges() {
-  if (edgesC) return edgesC;
-  const p = document.createElement('div');
-  p.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:var(--sat) var(--sar) var(--sab) var(--sal)';
-  document.body.append(p);
-  const cs = getComputedStyle(p), v = k => 8 + (parseFloat(cs['padding' + k]) || 0);
-  edgesC = { t: v('Top'), r: v('Right'), b: v('Bottom'), l: v('Left') };
-  p.remove();
-  return edgesC;
-}
-addEventListener('resize', () => { edgesC = null; });
-
-const base = p => p.slice(p.lastIndexOf('/') + 1);
-const join = (d, n) => (d ? d + '/' + n : n);
-const stem = n => n.replace(/\.md$/i, '');
-// a page's title as shown: its name, or a readable date for a page named for a day (2026-12-13 -> 13 Dec 2026)
-const shown = name => dayTitle(name) || name;
-// A page's name: its file's, or for "Kickoff 7f3a.md" (a name taken in its folder, kept in its aliases) "Kickoff"
-const pageName = p => (S.nodes && S.nodes.get(p)?.title) || stem(base(p));
-const label = (path, dir) => (path === '' ? (S.info ? shareTitle() : 'All notes') : dir ? base(path) : shown(isNotePath(path) ? pageName(path) : stem(base(path))));
-const inside = (p, root) => p === root || p.startsWith(root + '/');
-const remap = (p, from, to) => (p === from ? to : p.startsWith(from + '/') ? to + p.slice(from.length) : p);
-const cleanName = v => v.trim().replace(/[/\\]/g, '-').replace(/^\.+/, '').replace(/\.md$/i, '').slice(0, 200).trim();
-const encPath = p => p.split('/').map(encodeURIComponent).join('/');
-const isNotePath = p => /\.md$/i.test(p);
-const isNote = n => !!n && !n.dir && isNotePath(n.path);
-const isFile = n => !!n && !n.dir && !isNotePath(n.path);
-const extOf = p => { const b = base(p), i = b.lastIndexOf('.'); return i > 0 ? b.slice(i + 1).toLowerCase() : ''; };
-
-// ---------- attachments: types ----------
-const TEXT_EXT = new Set(['txt', 'csv', 'tsv', 'json', 'base', 'yaml', 'yml', 'log', 'xml', 'ini', 'toml', 'canvas']);
-const EXT_KIND = {
-  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', avif: 'image', bmp: 'image',
-  pdf: 'pdf', epub: 'epub', base: 'base',
-  mp3: 'audio', m4a: 'audio', ogg: 'audio', wav: 'audio', flac: 'audio',
-  mp4: 'video', webm: 'video', mov: 'video', m4v: 'video',
-};
-// image | pdf | epub | base | audio | video | text | file
-function fileKind(name, mime) {
-  const e = extOf(name);
-  if (EXT_KIND[e]) return EXT_KIND[e];
-  if (TEXT_EXT.has(e)) return 'text';
-  if (mime) {
-    if (/^image\//.test(mime)) return 'image';
-    if (/^audio\//.test(mime)) return 'audio';
-    if (/^video\//.test(mime)) return 'video';
-    if (mime === 'application/pdf') return 'pdf';
-    if (/^text\/|json$/.test(mime)) return 'text';
-  }
-  return 'file';
-}
-const KIND_ICON = { image: 'image', pdf: 'pdf', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text', file: 'file' };
-const KIND_LABEL = { image: 'image', pdf: 'document', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text file', file: 'file' };
-const typeLabel = name => { const k = fileKind(name), e = extOf(name).toUpperCase(); return k === 'base' ? 'Base' : e ? e + ' ' + KIND_LABEL[k] : 'File'; };
-const nodeIcon = n => n.dir ? I.folder : isNotePath(n.path) ? I.page : I[KIND_ICON[fileKind(n.path, n.mime)]];
-// A folder holding a page or base with its own name (Ideas/Ideas.md, Projects/Projects.base) is one
-// item, like a Notion page with subpages or a database: its row opens that page, the arrow shows the rest.
-function leadOf(n) {
-  if (!n || !n.dir || !n.children) return null;
-  const b = base(n.path), md = join(n.path, b + '.md'), bs = join(n.path, b + '.base');
-  return n.children.find(c => !c.dir && c.path === md) || n.children.find(c => !c.dir && c.path === bs) || null;
-}
-const isLead = p => { const d = parentOf(p); return !!d && leadOf(S.nodes.get(d))?.path === p; };
-const leadExt = p => /\.base$/i.test(p) ? '.base' : '.md';
-function fmtSize(b) {
-  if (b == null || !isFinite(b)) return '';
-  if (b < 1024) return b + ' B';
-  const u = ['KB', 'MB', 'GB']; let i = -1;
-  do { b /= 1024; i++; } while (b >= 1024 && i < u.length - 1);
-  return (b < 10 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i];
-}
-// URL for <img>/<iframe>/<a> (share token in the query: those can't send headers).
-// on a share from another Burrow, the share's API is under /api/remote/<id>/ (the account's own
-// /api/remote list isn't)
-const OURS = /^\/api\/(remote|favorites)([/?-]|$)/;
-const apiPath = u => (S.remote && u.startsWith('/api/') && !OURS.test(u) ? '/api/remote/' + S.remote + u.slice(4) : u);
-const fileUrl = p => apiPath('/api/file?path=' + encodeURIComponent(p) + (S.token && !S.remote ? '&s=' + encodeURIComponent(S.token) : ''));
-
-// ---------- page links (pure; tested in isolation) ----------
-// Relative href from the page at `from` to the page at `to` (both tree paths).
-function relHref(from, to) {
-  const a = from.split('/').slice(0, -1), b = to.split('/');
-  let i = 0;
-  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
-  return [...a.slice(i).map(() => '..'), ...b.slice(i).map(encodeURIComponent)].join('/');
-}
-// Tree path an href written in the page at `from` points to; null if it isn't a
-// relative link or climbs above the root.
-function resolveHref(from, href) {
-  if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return null;
-  const h = href.replace(/[?#].*$/s, '');
-  if (!h) return null;
-  const parts = h.startsWith('/') ? [] : from.split('/').slice(0, -1);
-  for (const seg of h.split('/')) {
-    let d; try { d = decodeURIComponent(seg); } catch { d = seg; }
-    if (!d || d === '.') continue;
-    if (d === '..') { if (!parts.length) return null; parts.pop(); } else parts.push(d);
-  }
-  return parts.join('/') || null;
-}
-function linkScore(title, path, q) {
-  if (!q) return 0;
-  const t = title.toLowerCase(), p = path.toLowerCase();
-  if (t.startsWith(q)) return 0;
-  if (t.split(/[\s_.-]+/).some(w => w.startsWith(q))) return 1;
-  if (t.includes(q)) return 2;
-  if (p.includes(q)) return 3;
-  let i = 0; for (const c of t) if (c === q[i]) i++;
-  return i === q.length ? 4 : -1;
-}
-// Obsidian-style [[wikilink]] target -> page path among `paths` (all .md pages), or null.
-// Exact vault path first, then basename (or Folder/Name suffix) matches ranked by the
-// most folders shared with `from` (the linking file), then the shortest path.
-// Case-insensitive like Obsidian; "#heading" and "|alias" are ignored.
-function rankHits(hits, from) {
-  const fd = from ? String(from).split('/').slice(0, -1) : [];
-  const shared = p => { const d = p.split('/').slice(0, -1); let i = 0; while (i < d.length && i < fd.length && d[i] === fd[i]) i++; return i; };
-  return hits.sort((a, b) => shared(b) - shared(a) || a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
-}
-function matchPath(t, paths, from) {
-  const lt = t.toLowerCase(), low = paths.map(p => p.toLowerCase());
-  const exact = paths.indexOf(t) >= 0 ? t : paths[low.indexOf(lt)];
-  if (exact) return exact;
-  return rankHits(paths.filter((p, i) => low[i].endsWith('/' + lt)), from)[0] || null;
-}
-function resolveWikilink(target, paths, from) {
-  let t = target.split('|')[0].split('#')[0].trim().replace(/^\/+/, '');
-  if (!t) return null;
-  if (!/\.md$/i.test(t)) t += '.md';
-  return matchPath(t, paths, from);
-}
-// Embed target ![[x]] among all files and notes: the name as written first
-// (pic.png, Books.base), then as a note (x → x.md). Same match order as above.
-function resolveAnyWikilink(target, paths, from) {
-  const t = target.split('|')[0].split('#')[0].trim().replace(/^\/+/, '');
-  if (!t) return null;
-  return matchPath(t, paths, from) || (/\.md$/i.test(t) ? null : resolveWikilink(t, paths.filter(p => /\.md$/i.test(p)), from));
-}
-// ---------- end page links ----------
-
-// ---------- API ----------
-// noShare: as the signed-in account, not as the link this page is on (claiming it)
-async function api(method, url, body, { noShare = false } = {}) {
-  const headers = {};
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (S.token && !S.remote && !noShare) headers['X-Burrow-Share'] = S.token;
-  url = apiPath(url);
-  let r;
-  try {
-    r = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
-  } catch {
-    setOffline(true);
-    const e = new Error(navigator.onLine === false ? 'You’re offline' : 'Can’t reach the server'); e.status = 0; throw e;
-  }
-  let data = null;
-  try { data = await r.json(); } catch {}
-  // a reverse proxy whose Burrow is away (restarting, updating); Burrow's own errors are JSON
-  if (r.status >= 502 && !data) { setOffline(true); const e = new Error('Can’t reach the server'); e.status = 0; throw e; }
-  setOffline(false);
-  if (!r.ok) {
-    const e = new Error((data && data.error) || r.statusText || 'Request failed');
-    e.status = r.status;
-    if (r.status === 401 && S.started && !/\/(login|share-unlock)$/.test(url)) authLost(e.message);
-    // A share link revoked or expired mid-session answers 404 "share not found".
-    if (r.status === 404 && S.token && S.started && e.message === 'share not found') { teardown(); showInvalid(); }
-    throw e;
-  }
-  return data;
-}
-
-// ---------- toasts ----------
-// `action` ({label, run}) adds a button, e.g. "Open" after a restore.
-function toast(msg, kind, action) {
-  const t = el('div.toast' + (kind ? '.' + kind : '') + (action ? '.has-action' : ''), { role: 'status' },
-    action ? el('span.toast-msg', { text: msg }) : msg,
-    action && el('button.toast-act', { type: 'button', text: action.label, onclick: () => { t.remove(); action.run(); } }));
-  toastHost().append(t);
-  setTimeout(() => t.remove(), action ? 8000 : 4000);
-}
-// Everything outside an open modal dialog is inert, so a toast with a button (Undo) shown from a
-// dialog goes in that dialog's own stack.
-function toastHost() {
-  const d = [...document.querySelectorAll('dialog[open]')].pop();
-  if (!d) return U.toasts;
-  return d.querySelector(':scope > .toasts') || d.appendChild(el('div.toasts', { 'aria-live': 'polite' }));
-}
-function toastErr(e, msg) { if (e && e.status === 401) return; toast(msg || (e && e.message) || 'Something went wrong', 'err'); }
+let loading = false, saveTimer = 0, openSeq = 0;
 
 // ---------- screens ----------
 const app = document.getElementById('app');
-function ensureToasts() { if (!U.toasts || !U.toasts.isConnected) { U.toasts = el('div.toasts', { 'aria-live': 'polite' }); document.body.append(U.toasts); } }
 
 function teardown() {
   S.started = false;
   S.timers.forEach(clearInterval); S.timers = [];
   clearTimeout(saveTimer);
-  cur = null; editor = null; saveP = null;
+  setPage({ cur: null, editor: null, saveP: null });
   histCall('close');
   CM.pageOpened(CMT, null);
   closePop();
@@ -529,145 +261,6 @@ function userItems(me) {
   if (!it.some(i => i.own)) it.unshift({ label: 'My notes', is_dir: true, perm: 'edit', own: true });
   return it;
 }
-// ---------- share items (pure; tested in isolation by tests/people.test.mjs) ----------
-// A person share: one link, many items, each with its own permission. A visitor's tree has the
-// items at top level, named by `label` (client paths start with it); the root itself is read-only.
-// `items` is share-info's [{label, is_dir, perm}].
-function itemIn(items, p) {
-  if (p == null || p === '') return null;
-  const top = String(p).split('/')[0];
-  return items.find(i => i.label === top) || null;
-}
-// the text of a note may be edited: an edit folder item, or an edit page item (not a file)
-const itemEditable = it => !!it && it.perm === 'edit' && (!!it.is_dir || /\.md$/i.test(it.label));
-// create or upload inside `dir`: only inside an edit folder item (the item itself counts)
-const itemManage = (items, dir) => { const it = itemIn(items, dir); return !!it && !!it.is_dir && it.perm === 'edit'; };
-// rename, move or delete `p`: inside an edit folder item, never the item itself
-const itemAlter = (items, p) => itemManage(items, p) && p !== itemIn(items, p).label;
-// a move stays inside one edit folder item
-const itemMove = (items, from, toDir) => itemAlter(items, from) && itemManage(items, toDir) && itemIn(items, from) === itemIn(items, toDir);
-// a page item: today's page-share rules apply to it (embeds and bases through the page)
-const itemPage = (items, p) => { const it = itemIn(items, p); return !!it && !it.is_dir && it.label === p; };
-// Owner side. A share's items: person shares list them; a legacy share is its one path.
-const sharesItems = s => (Array.isArray(s.items) ? s.items : s.path != null ? [{ path: s.path, is_dir: !!s.is_dir, perm: s.perm }] : []);
-const underPath = (p, root) => root === '' || p === root || p.startsWith(root + '/');
-// the item of share `s` giving access to `path`: the path itself, else its deepest shared folder
-function grantFor(s, path) {
-  let best = null;
-  for (const it of sharesItems(s)) if ((it.path === path || (it.is_dir && underPath(path, it.path))) && (!best || it.path.length > best.path.length)) best = it;
-  return best;
-}
-// Three kinds of share: "account" (to another account, by username; never a link), "person" (one
-// link per person) and "link" (a one-off link). Servers from before accounts send no `kind`.
-const shareKind = s => (!s ? null : s.kind || (s.to ? 'account' : s.name ? 'person' : 'link'));
-const isAccount = s => shareKind(s) === 'account';
-const isPerson = s => shareKind(s) === 'person';
-// who an account share is to: { username, name } (the name falls back to the username)
-const acctOf = s => {
-  const to = (s && s.to) || {};
-  const username = to.username || '';
-  return { username, name: (s && s.name) || to.name || username };
-};
-// path -> { people: [{ name, perm }], links: [perm] }: who reaches each item you share
-function sharedMap(all) {
-  const m = new Map();
-  for (const s of all || []) for (const it of sharesItems(s)) {
-    if (it.path == null) continue;
-    const e = m.get(it.path) || { people: [], links: [] };
-    m.set(it.path, e);
-    if (isAccount(s)) e.people.push({ name: acctOf(s).name, perm: it.perm, account: true });
-    else if (isPerson(s)) e.people.push({ name: s.name, perm: it.perm });
-    else e.links.push(it.perm);
-  }
-  return m;
-}
-// Shared-with-you items grouped by who shared them ("From Maja"), in first-seen order of `nodes`.
-// `fromOf(node)` gives the sharer's name (or '' when unknown).
-function bySharer(nodes, fromOf) {
-  const groups = [];
-  for (const n of nodes) {
-    const f = fromOf(n) || '';
-    let g = groups.find(x => x.from === f);
-    if (!g) groups.push(g = { from: f, nodes: [] });
-    g.nodes.push(n);
-  }
-  // named sharers alphabetically, an unknown sharer last
-  return groups.sort((a, b) => (!a.from) - (!b.from) || a.from.localeCompare(b.from));
-}
-// Username suggestions: people shared with before, matching what's typed (start of username or
-// name), minus those in `skip` (usernames that already have access) and yourself.
-function suggestPeople(recent, q, skip = [], self = '') {
-  q = String(q || '').trim().toLowerCase().replace(/^@/, '');
-  const out = [];
-  for (const p of recent || []) {
-    if (!p || !p.username || p.username === self || skip.includes(p.username) || out.some(o => o.username === p.username)) continue;
-    const name = String(p.name || '').toLowerCase();
-    if (!q || p.username.startsWith(q) || name.startsWith(q) || name.split(/\s+/).some(w => w.startsWith(q))) out.push(p);
-  }
-  return out.slice(0, 6);
-}
-// Can the signed-in account share `p`? Only what it owns: the owner's vault (never what others
-// shared into `inRoot`), a user's My notes (`home`; its pages and folders, not the space itself).
-function ownsPath(p, { user, home, inRoot }) {
-  if (p == null) return false;
-  if (user) return !!home && p.startsWith(home + '/');
-  return !(inRoot && (p === inRoot || p.startsWith(inRoot + '/')));
-}
-// ---------- end share items ----------
-// ---------- accounts (pure; tested in isolation by tests/users.test.mjs) ----------
-// Usernames: 2–32 of a–z, 0–9, dot, dash and underscore, lowercase; a few are reserved.
-const RESERVED_NAMES = ['owner', 'admin', 'burrow'];
-function usernameError(u) {
-  u = String(u ?? '');
-  if (!u) return 'Pick a username.';
-  if (u.length < 2) return 'A username needs at least 2 characters.';
-  if (u.length > 32) return 'A username can have up to 32 characters.';
-  if (/[A-Z]/.test(u)) return 'Use lowercase letters.';
-  if (!/^[a-z0-9._-]+$/.test(u)) return 'Use only letters, numbers, dots, dashes and underscores.';
-  if (RESERVED_NAMES.includes(u)) return `“${u}” is reserved. Pick another username.`;
-  return null;
-}
-// Lowercase and drop what a username can't hold (as it's typed: spaces, accents, symbols).
-const usernameClean = v => String(v ?? '').toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32);
-// A suggestion from a display name: "Maja Novak" → "maja.novak".
-const usernameFrom = name => String(name ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
-  .replace(/\s+/g, '.').replace(/[^a-z0-9._-]/g, '').replace(/\.{2,}/g, '.').replace(/^[._-]+|[._-]+$/g, '').slice(0, 32);
-function passwordError(pw, again) {
-  if (!pw || pw.length < 8) return 'A password needs at least 8 characters.';
-  if (again != null && pw !== again) return 'The two passwords don’t match.';
-  return null;
-}
-// What the account button and avatar call someone.
-const displayName = me => (me && (me.name || (me.username ? '@' + me.username : ''))) || 'Your account';
-// ---------- end accounts ----------
-// The owner's incoming items: `p` relative to S.inRoot ('' for the section itself), else null.
-const inRel = p => (S.inRoot && p != null && (p === S.inRoot || String(p).startsWith(S.inRoot + '/')) ? String(p).slice(S.inRoot.length + 1) : null);
-// per-item rules: a person link or user (S.items), the owner's incoming items (S.inItems), else all
-const ruled = (p, f, all) => { if (S.person) return f(S.items, p); const r = inRel(p); return r != null ? f(S.inItems, r) : all; };
-const itemOf = p => ruled(p, itemIn, null);
-const itemEdit = itemEditable;
-// edit the text of the note (or .base) at p
-const editAt = p => ruled(p, (its, q) => itemEditable(itemIn(its, q)), S.canEdit);
-const manageIn = dir => ruled(dir, itemManage, S.canManage);
-const alterAt = p => ruled(p, itemAlter, S.canManage);
-// version history for p: the owner and edit folder items (like edit folder shares)
-const histAt = p => ruled(p, itemManage, S.canManage);
-const pageItem = p => ruled(p, itemPage, false);
-// a move: inside one edit folder item when per-item rules apply; never into or out of "Shared with you"
-function moveOk(from, dest) {
-  if (S.person) return itemMove(S.items, from, dest);
-  const a = inRel(from), b = inRel(dest);
-  if (a != null || b != null) return a != null && b != null && itemMove(S.inItems, a, b);
-  return manageIn(dest);
-}
-// someone else's item, shared with you (a user's or the owner's "Shared with you")
-const othersAt = p => (S.user ? !inside(p, S.home) : inRel(p) != null);
-// share `p`: only what you own (the owner's vault, a user's My notes); never on a share link
-const canShareAt = p => !S.token && ownsPath(p, { user: S.user, home: S.home, inRoot: S.inRoot });
-// who shared the item at `p` with you ('' when unknown)
-const fromAt = p => { const it = itemOf(p); return it && it.from && it.from !== 'you' ? it.from : ''; };
-// the owner's own app (not a share link, not a user account)
-const owner = () => !S.token && !S.user;
 
 // ---------- what you share (owner and users): a marker on shared rows in the tree and on the Share button ----------
 S.shared = new Map(); // path -> { people: [{ name, perm }], links: [perm] }
@@ -713,7 +306,6 @@ function updateShareBtn() {
   b.replaceChildren(...(all.length ? [el('span.sh-btn-ico', { html: all.some(x => x.e.people.length) ? I.people : I.link }), 'Shared'] : ['Share']));
   b.title = all.map(x => sharedText(x.e) + (x.path === cur.path ? '' : ' (through “' + label(x.path, true) + '”)')).join('\n');
 }
-const shareTitle = () => (S.info && S.info.kind === 'person' ? 'Shared with you' : S.info && S.info.kind === 'invite' ? 'An invite' : S.info.name);
 const NOT_YOURS = 'Only the owner can share this';
 
 
@@ -851,7 +443,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  editor = new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, syncRef, comment: () => CM.startFromSelection(), canComment: () => CM.available(), people: () => PEOPLE.list, mentioned: offerShare }, files: FILES });
+  setPage({ editor: new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, syncRef, comment: () => CM.startFromSelection(), canComment: () => CM.available(), people: () => PEOPLE.list, mentioned: offerShare }, files: FILES }) });
   U.host.addEventListener('click', e => CM.clicked(e));
   U.title.readOnly = !S.canManage || S.person;
   // Stay blank while the tree and the page load; showing the empty state
@@ -861,7 +453,7 @@ async function start() {
   try { await Promise.all([loadTree(), loadFavs()]); } catch (e) { toastErr(e); }
   loadRemotes();
   if (!offline) setTimeout(() => offFlush().then(() => offPrefetch()), 1500);
-  else { offline = false; setOffline(true); } // started without the server: say so
+  else { setOffline(false); setOffline(true); } // started without the server: say so
   const pend = S.pending; S.pending = null;
   const wantSet = settingsRoute(), wantTrash = owner() ? trashRoute() : null, hash = wantTrash || wantSet ? null : parseHash();
   const first = hash || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
@@ -1286,7 +878,6 @@ function bindTree() {
   t.addEventListener('dragend', () => { S.drag = null; mark(null); t.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging')); });
 }
 
-// ---------- item actions ----------
 // ---------- journals ----------
 // A journal is a database whose pages are days: a folder with a base of its own name that says
 // `journal: true` (Diary/Diary.base, Diary/2026-12-08.md). New › Journal makes one anywhere. Its New
@@ -1608,8 +1199,6 @@ async function del(n) {
 
 // ---------- password-locked folders (locks.rs): the tree marks them `lock: "locked" | "open"` ----------
 const lockedAt = e => (e && e.status === 423 && /^locked:/.test(e.message) ? e.message.slice(7) : null);
-const lockOf = p => { for (let q = p; q; q = parentOf(q)) { const n = S.nodes?.get(q); if (n && n.lock) return n; } return null; };
-const underLock = p => !!lockOf(p);
 function pwDialog(title, intro, fields, ok, run) {
   return new Promise(res => {
     const ins = fields.map(f => el('input', { type: 'password', placeholder: f, 'aria-label': f, autocomplete: 'off', required: true }));
@@ -1668,193 +1257,13 @@ function offDropUnder(dir) {
 
 function closeNote() {
   clearTimeout(saveTimer);
-  cur = null; openSeq++;
+  setPage({ cur: null }); openSeq++;
   if (U.histBtn) U.histBtn.hidden = true;
   histCall('close');
   CM.pageOpened(CMT, null);
   hideBanner();
   history.replaceState(null, '', location.pathname + location.search);
   showEmpty(); markActive();
-}
-
-// ---------- popovers / menus ----------
-// Dropdown in our menu style, replacing <select>: on macOS the native list is a system menu laid
-// over the field, which CSS can't align or style. Exposes .value and fires 'change' like a select.
-// The list lives inside the nearest <dialog> (a modal makes everything else inert) and is shown
-// with the popover API so it renders above the dialog.
-const CHECK = svgIcon(CHECK_PATH, { stroke: 1.8 });
-let ddSeq = 0;
-// Options are [value, text, hint?] (the hint in muted type after the text) or null (a separator).
-// With `placeholder`, nothing is picked at first and the button shows it (a combobox: "Add to…").
-function dropdown(options, { value, label, disabled, placeholder, cls } = {}) {
-  const opts = options.filter(Boolean);
-  if (value === undefined && !placeholder) value = opts[0][0];
-  let val = value ?? null, list = null;
-  const id = 'dd' + (++ddSeq), txt = el('span.dd-text');
-  const btn = el('button.dd' + (cls ? '.' + cls : ''), { type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-label': label, disabled: !!disabled }, txt);
-  const set = v => {
-    val = v;
-    const o = opts.find(x => x[0] === v);
-    txt.textContent = o ? o[1] : placeholder || opts[0][1];
-    btn.classList.toggle('dd-ph', !o && !!placeholder);
-  };
-  Object.defineProperty(btn, 'value', { get: () => val, set });
-  set(val);
-  const items = () => [...list.querySelectorAll('.dd-item')];
-  const outside = e => { if (list && !list.contains(e.target) && !btn.contains(e.target)) close(false); };
-  function close(focus) {
-    if (!list) return;
-    try { list.hidePopover?.(); } catch {}
-    list.remove(); list = null;
-    btn.setAttribute('aria-expanded', 'false'); btn.removeAttribute('aria-controls');
-    document.removeEventListener('pointerdown', outside, true);
-    if (focus) btn.focus();
-  }
-  function pick(v) {
-    const changed = v !== val;
-    set(v); close(true);
-    if (changed) btn.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-  function open() {
-    if (list) return close(true);
-    list = el('div.menu.dd-menu', { id, role: 'listbox', 'aria-label': label, popover: 'manual' },
-      ...options.map(o => !o ? el('hr') : el('button.menu-item.dd-item', { type: 'button', role: 'option', 'aria-selected': String(o[0] === val), tabindex: '-1', onclick: () => pick(o[0]) },
-        el('span.dd-l', {}, el('span', { text: o[1] }), o[2] && el('span.dd-hint', { text: o[2] })), el('span.dd-check', { html: o[0] === val ? CHECK : '' }))));
-    list.addEventListener('keydown', e => {
-      const all = items(), i = all.indexOf(document.activeElement);
-      const go = k => { e.preventDefault(); all[(k + all.length) % all.length].focus(); };
-      if (e.key === 'ArrowDown') go(i + 1);
-      else if (e.key === 'ArrowUp') go(i - 1);
-      else if (e.key === 'Home') go(0);
-      else if (e.key === 'End') go(all.length - 1);
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
-      else if (e.key === 'Tab') close(false);
-    });
-    (btn.closest('dialog') || document.body).append(list);
-    try { list.showPopover(); } catch {}
-    const r = btn.getBoundingClientRect(), h = list.offsetHeight;
-    list.style.minWidth = r.width + 'px';
-    const E = edges();
-    list.style.left = Math.max(E.l, Math.min(r.left, innerWidth - list.offsetWidth - E.r)) + 'px';
-    list.style.top = (r.bottom + 4 + h > innerHeight - E.b ? Math.max(E.t, r.top - h - 4) : r.bottom + 4) + 'px';
-    btn.setAttribute('aria-expanded', 'true'); btn.setAttribute('aria-controls', id);
-    document.addEventListener('pointerdown', outside, true);
-    (items().find(b => b.getAttribute('aria-selected') === 'true') || items()[0]).focus();
-  }
-  btn.addEventListener('click', open);
-  btn.addEventListener('keydown', e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!list) open(); } });
-  return btn;
-}
-
-let pop = null;
-// A popover's place: the body, or inside the open modal dialog it came from (everything outside a
-// modal is inert), shown in the top layer so it draws above the dialog.
-function inLayer(node, anchor) {
-  const d = anchor && anchor.closest && anchor.closest('dialog[open]');
-  if (!d) return document.body.append(node);
-  node.setAttribute('popover', 'manual'); node.classList.add('in-layer');
-  d.append(node);
-  try { node.showPopover(); } catch {}
-}
-function closePop() { if (pop) { closeSub(); pop.el.remove(); pop.anchor && pop.anchor.classList.remove('pressed'); pop = null; } }
-function placePop(node, anchor, at) {
-  node.style.visibility = 'hidden';
-  inLayer(node, anchor);
-  // `at` ({x, y}) opens the menu at a point, e.g. where the user right-clicked
-  const r = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y - 4 } : anchor.getBoundingClientRect(), w = node.offsetWidth, h = node.offsetHeight;
-  const E = edges();
-  let x = Math.min(r.left, innerWidth - w - E.r), y = r.bottom + 4;
-  if (y + h > innerHeight - E.b) y = Math.max(E.t, r.top - h - 4);
-  node.style.left = Math.max(E.l, x) + 'px'; node.style.top = y + 'px';
-  asSheet(node); // a phone: along the bottom edge instead
-  node.style.visibility = '';
-  anchor.classList.add('pressed');
-  pop = { el: node, anchor, sub: null, subItem: null };
-}
-document.addEventListener('mousedown', e => { if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target) && !(pop.sub && pop.sub.contains(e.target))) closePop(); });
-window.addEventListener('resize', closePop);
-
-// A menu at `anchor`, or at point `at`. Items: [label, run, 'danger'?], null (a separator), or
-// {label, sub: [items]}, which opens a submenu beside it (like the table menu's Format): on hover,
-// click, → or Enter; ← or Esc goes back. Separators at the ends or next to each other are dropped.
-function tidyItems(items) {
-  const out = [];
-  for (const it of items) if (it || (out.length && out[out.length - 1])) out.push(it);
-  while (out.length && !out[out.length - 1]) out.pop();
-  return out;
-}
-function openMenu(items, anchor, at, cls) {
-  if (pop && pop.anchor === anchor && !at) return closePop();
-  closePop();
-  items = tidyItems(items);
-  if (!items.length) return;
-  const m = buildMenu(items, anchor, null);
-  if (cls) m.classList.add(cls);
-  placePop(m, anchor, at);
-  m.querySelector('button').focus();
-}
-function buildMenu(items, anchor, parent) {
-  const m = el('div.menu' + (parent ? '.submenu' : ''), { role: 'menu' });
-  let hoverT = 0;
-  for (const it of items) {
-    if (!it) { m.append(el('hr')); continue; }
-    const o = Array.isArray(it) ? { label: it[0], run: it[1], cls: it[2] } : it;
-    const b = el('button.menu-item' + (o.cls ? '.' + o.cls : '') + (o.sub ? '.has-sub' : ''), {
-      type: 'button', role: 'menuitem', 'aria-haspopup': o.sub ? 'menu' : null, 'aria-expanded': o.sub ? 'false' : null,
-    }, o.sub ? [el('span.menu-l', { text: o.label }), el('span.menu-sub', { html: I.chev })] : o.label);
-    if (o.sub) {
-      b.addEventListener('click', () => { clearTimeout(hoverT); openSub(m, b, tidyItems(o.sub), true); });
-      b.addEventListener('pointerenter', () => { clearTimeout(hoverT); hoverT = setTimeout(() => openSub(m, b, tidyItems(o.sub), false), 120); });
-      b.addEventListener('pointerleave', () => clearTimeout(hoverT));
-    } else {
-      b.addEventListener('click', () => { closePop(); o.run(); });
-      // moving to another item closes an open submenu (after a pause, so a diagonal move to it survives)
-      if (!parent) b.addEventListener('pointerenter', () => { clearTimeout(hoverT); if (pop && pop.sub) hoverT = setTimeout(() => { if (pop && pop.sub && !pop.sub.matches(':hover')) closeSub(); }, 200); });
-    }
-    m.append(b);
-  }
-  m.addEventListener('keydown', e => {
-    const b = [...m.querySelectorAll(':scope > button')], i = b.indexOf(document.activeElement), a = document.activeElement;
-    if (e.key === 'ArrowDown') b[(i + 1) % b.length].focus();
-    else if (e.key === 'ArrowUp') b[(i - 1 + b.length) % b.length].focus();
-    else if (e.key === 'Home') b[0].focus();
-    else if (e.key === 'End') b[b.length - 1].focus();
-    else if (e.key === 'ArrowRight' && a && a.classList.contains('has-sub')) a.click();
-    else if (parent && (e.key === 'ArrowLeft' || e.key === 'Escape')) closeSub(true);
-    else if (e.key === 'Escape') { closePop(); anchor.focus(); }
-    else if (e.key === 'Tab') { closePop(); return; }
-    else return;
-    e.preventDefault(); e.stopPropagation();
-  });
-  return m;
-}
-function openSub(parentMenu, item, items, focus) {
-  if (!pop || !items.length) return;
-  if (pop.sub && pop.subItem === item) { if (focus) pop.sub.querySelector('button').focus(); return; }
-  closeSub();
-  const s = buildMenu(items, item, parentMenu);
-  s.style.visibility = 'hidden';
-  inLayer(s, item);
-  // beside the menu, level with the item: right if there's room, else left, else over it
-  const pr = parentMenu.getBoundingClientRect(), ir = item.getBoundingClientRect(), w = s.offsetWidth, h = s.offsetHeight;
-  const right = pr.right + 2, left = pr.left - 2 - w;
-  const E = edges();
-  s.style.left = (right + w <= innerWidth - E.r ? right : left >= E.l ? left : Math.max(E.l, innerWidth - w - E.r)) + 'px';
-  s.style.top = Math.max(E.t, Math.min(ir.top - 5, innerHeight - h - E.b)) + 'px';
-  // a phone: a sheet over its parent's, headed by the item it came from (a tap goes back to the parent)
-  if (asSheet(s)) s.prepend(el('button.menu-item.sheet-back', { type: 'button', role: 'menuitem', onclick: () => closeSub(true) },
-    el('span', { html: I.back }), el('span.menu-l', { text: item.textContent })));
-  s.style.visibility = '';
-  item.setAttribute('aria-expanded', 'true'); item.classList.add('open');
-  pop.sub = s; pop.subItem = item;
-  if (focus) s.querySelector('button').focus();
-}
-function closeSub(refocus) {
-  if (!pop || !pop.sub) return;
-  const item = pop.subItem;
-  pop.sub.remove(); pop.sub = pop.subItem = null;
-  item.setAttribute('aria-expanded', 'false'); item.classList.remove('open');
-  if (refocus) item.focus();
 }
 
 // ---------- print and export (export.js, loaded on first use) ----------
@@ -2003,58 +1412,6 @@ function helpPop(anchor) {
   p.style.left = Math.max(edges().l, Math.min(r.right - p.offsetWidth, innerWidth - p.offsetWidth - edges().r)) + 'px';
 }
 
-// ---------- dialogs ----------
-function modal(title, ...body) {
-  closePop();
-  const d = el('dialog.dlg', { 'aria-label': title, tabindex: '-1' },
-    el('header', {}, el('h2', { text: title }), el('button.icon-btn', { type: 'button', title: 'Close', 'aria-label': 'Close', html: I.close, onclick: () => d.close() })),
-    el('div.dlg-body', {}, ...body));
-  d.addEventListener('close', () => d.remove());
-  d.addEventListener('mousedown', e => { if (e.target === d) d.close(); });
-  document.body.append(d);
-  d.showModal(); d.focus();
-  return d;
-}
-
-// In-app confirm (instead of the browser's confirm()): says what the button does,
-// Enter confirms, Esc or Cancel declines. Resolves true/false.
-function askConfirm({ title, body, ok, cancel = 'Cancel', danger = false }) {
-  return new Promise(res => {
-    let yes = false;
-    const okBtn = el('button.btn' + (danger ? '.danger-solid' : '.primary'), { type: 'button', text: ok, onclick: () => { yes = true; d.close(); } });
-    const d = modal(title, el('p.confirm-text', { text: body }),
-      el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: cancel, onclick: () => d.close() }), okBtn));
-    d.classList.add('dlg-confirm');
-    d.addEventListener('close', () => res(yes));
-    okBtn.focus();
-  });
-}
-
-async function copyText(text) {
-  try {
-    if (!navigator.clipboard || !window.isSecureContext) throw 0;
-    await navigator.clipboard.writeText(text); return true;
-  } catch {
-    const t = el('textarea', { 'aria-hidden': 'true' }); t.value = text;
-    t.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-    (document.querySelector('dialog[open]') || document.body).append(t); t.select();
-    let ok = false; try { ok = document.execCommand('copy'); } catch {}
-    t.remove(); return ok;
-  }
-}
-const avatar = name => (String(name || '').trim()
-  ? el('span.avatar', { 'aria-hidden': 'true', text: [...String(name).trim()][0].toUpperCase() })
-  : el('span.avatar.anon', { 'aria-hidden': 'true', html: I.user }));
-// A labelled form field: the label above, an optional hint below (tied to the input for screen readers).
-let fldSeq = 0;
-// `wrap` (optional) holds the input with something beside it (a Generate button, say).
-function field(text, input, hint, wrap) {
-  const id = 'fld' + (++fldSeq);
-  input.id = input.id || id;
-  if (hint) input.setAttribute('aria-describedby', id + '-h');
-  return el('div.fld', {}, el('label.fld-l', { for: input.id, text }), wrap || input, hint && el('span.fld-h', { id: id + '-h', text: hint }));
-}
-
 // ---------- sharing (share.js, loaded on first open) ----------
 let shareP = null;
 const shareMod = () => (shareP ??= import('./share.js').catch(e => { shareP = null; throw e; }));
@@ -2191,7 +1548,7 @@ async function openNote(path, opt = {}) {
   // an edit made offline that isn't on the server yet: the page goes on from it, and saves it
   let mine = onDevice ? null : offWaiting(path);
   if (mine && mine.content === r.content) { offDone(path); mine = null; }
-  cur = { path, version: r.version, dirty: false, seq: 0, conflict: false, force: false, saved: '' };
+  setPage({ cur: { path, version: r.version, dirty: false, seq: 0, conflict: false, force: false, saved: '' } });
   leaveTrash();
   U.page.hidden = false; U.empty.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren();
   if (S.person || S.inRoot) applyPerms(path); // before load: the editor draws once, in the right mode
@@ -2269,7 +1626,7 @@ function onChange() {
 
 function save() {
   if (saveP) return saveP;
-  saveP = doSave().finally(() => { saveP = null; });
+  setPage({ saveP: doSave().finally(() => setPage({ saveP: null })) });
   return saveP;
 }
 
@@ -2496,169 +1853,6 @@ const FILES = {
   },
 };
 
-// ---------- synced blocks ----------
-// A synced block is a block written on one page and shown on others: the original gets an Obsidian block
-// id ("Anna Berg ^contact", or "^budget" on the line after a table), and other pages show it with
-// ![[Trip#^contact]] on a line of its own. A heading's section (![[Trip#Who to call]]) and a whole page
-// (![[Trip]]) work the same way. Each copy on screen is an editor of that block inside the page's
-// editor; what's typed there is put back into the original page, in place of that block only. Obsidian
-// shows the same embeds.
-const SYNCED = new Set(); // mounted: {host, path, sub, ed, ro, version, dirty, timer, saving, loaded}
-const SYNC_CACHE = new Map(); // path -> {content, version}: the page's last known text, so a re-render shows it at once
-const SYNC_Q = new Map(); // path -> the save to it in progress (saves to one page go one after another)
-const syncPart = (m, page) => (m.sub ? partMarkdown(page, m.sub) : page);
-// ![[Page#^id]] or ![[Page#Heading]] for a part of the open page ("Copy as synced block")
-const syncRef = sub => (cur && !cur.file ? '![[' + makePageLink({ path: cur.path }).wikilink + '#' + sub + ']]' : null);
-const lastHead = sub => String(sub).split('#').filter(s => s.trim()).pop() ?? '';
-const headsOf = md => parse(md).filter(b => HEADINGS.includes(b.type) && !(b.indent > 0)).map(b => inlineToText(b.text));
-
-// A heading renamed: links to it (![[Plan#Who to call]], [[Plan#Who to call]]) on other pages follow, as links do
-// when a page is renamed; copies on screen follow at once. Renames typed letter by letter go to the server as one.
-let headRen = null; // {path, from, to, timer}
-function headingRenamed(path, from, to) {
-  if (!to || sameHeading(from, to)) return;
-  for (const m of SYNCED) {
-    if (m.path !== path || !m.sub || m.sub[0] === '^' || !sameHeading(lastHead(m.sub), from)) continue;
-    const parts = m.sub.split('#'); parts[parts.length - 1] = to; m.sub = parts.join('#');
-    // the embed it's in is written anew in its page, the open one or a copy's
-    const x = m.host.closest('.md-embed'), root = x?.closest('.bw-editor');
-    const owner = root === editor?.root ? editor : [...SYNCED].find(o => o.ed?.root === root)?.ed;
-    const raw = x?.dataset.mdRaw || '', bar = raw.indexOf('|'), stop = bar >= 0 ? bar : raw.lastIndexOf(']]'), k = raw.lastIndexOf('#', stop);
-    if (owner && k > 0) owner.retarget(x, raw.slice(0, k + 1) + to + raw.slice(stop));
-  }
-  if (headRen && headRen.path === path && sameHeading(headRen.to, from)) headRen.to = to;
-  else { sendHeadRen(); headRen = { path, from, to }; }
-  clearTimeout(headRen.timer);
-  headRen.timer = setTimeout(sendHeadRen, 1500);
-}
-async function sendHeadRen() {
-  const r = headRen; headRen = null;
-  if (!r) return;
-  clearTimeout(r.timer);
-  if (sameHeading(r.from, r.to)) return;
-  try {
-    const res = await api('POST', '/api/heading-renamed', { path: r.path, from: r.from, to: r.to, skip: cur && !cur.file ? [cur.path] : [] });
-    for (const p of res.updated || []) SYNC_CACHE.delete(p);
-  } catch (e) { console.warn('heading rename', e); }
-}
-// the open page saved: a heading of it renamed? (one heading changed, the rest as they were; one emptied
-// on the way to its new name counts from its old one)
-let headHold = null; // {path, i, text}
-function headingsAfterSave(path, before, after) {
-  const a = headsOf(before), b = headsOf(after);
-  if (a.length !== b.length) { headHold = null; return; }
-  const diff = a.map((t, i) => i).filter(i => a[i] !== b[i]);
-  if (diff.length !== 1) return;
-  const i = diff[0], hold = headHold?.path === path && headHold.i === i ? headHold.text : null;
-  const from = hold ?? a[i];
-  if (!headingRef(b[i])) { headHold = { path, i, text: from }; return; }
-  headHold = null;
-  if (!headingRef(from) || b.some(t => sameHeading(t, from))) return;
-  headingRenamed(path, headingRef(from), headingRef(b[i]));
-}
-function sweepSynced() {
-  for (const m of SYNCED) if (!m.host.isConnected && !m.dirty && !m.saving) { clearTimeout(m.timer); m.ed?.destroy(); SYNCED.delete(m); }
-}
-async function flushSynced() {
-  for (const m of [...SYNCED]) { if (m.dirty) { clearTimeout(m.timer); await saveSynced(m); } else if (m.saving) await m.saving.catch(() => {}); }
-  sweepSynced();
-}
-function saveSynced(m) {
-  const prev = SYNC_Q.get(m.path) || Promise.resolve();
-  const run = prev.catch(() => {}).then(() => saveSyncedNow(m));
-  SYNC_Q.set(m.path, run);
-  m.saving = run.finally(() => { if (SYNC_Q.get(m.path) === run) SYNC_Q.delete(m.path); m.saving = null; });
-  return m.saving;
-}
-async function saveSyncedNow(m) {
-  if (!m.dirty) return;
-  const part = m.ed.markdown();
-  m.dirty = false;
-  try {
-    let saved = null;
-    if (!m.sub) {
-      const r = await api('PUT', '/api/note', { path: m.path, content: part, version: m.version });
-      saved = { content: part, version: r.version };
-    } else {
-      // the page as it is now, with only this block (or section) replaced: edits elsewhere on it (or to its
-      // other synced blocks) are kept; if it changes in between, again
-      let renamed = null;
-      for (let tries = 0; tries < 4 && !saved; tries++) {
-        const r = await api('GET', '/api/note?path=' + encodeURIComponent(m.path));
-        const rep = replacePart(r.content, m.sub, part);
-        if (rep == null) { toast('The original of this synced block is gone, so this change wasn’t saved.', 'err'); return; }
-        // a section's heading emptied on the way to a new name: saved with the next change
-        if (rep.heading != null && !headingRef(rep.heading)) { m.dirty = true; return; }
-        if (rep.heading != null && !sameHeading(rep.heading, lastHead(m.sub)) && !headsOf(rep.page).some(t => sameHeading(t, lastHead(m.sub)))) renamed = headingRef(rep.heading);
-        if (rep.page === r.content) { saved = { content: r.content, version: r.version }; break; }
-        try { const w = await api('PUT', '/api/note', { path: m.path, content: rep.page, version: r.version }); saved = { content: rep.page, version: w.version }; }
-        catch (e) { if (e.status !== 409) throw e; }
-      }
-      if (!saved) throw new Error('the page kept changing');
-      if (renamed) headingRenamed(m.path, lastHead(m.sub), renamed);
-    }
-    m.version = saved.version;
-    SYNC_CACHE.set(m.path, saved);
-    // the same block elsewhere on screen follows (unless it's being edited too)
-    for (const o of SYNCED) {
-      if (o === m || o.path !== m.path || !o.loaded || o.dirty || !o.host.isConnected) continue;
-      o.version = saved.version;
-      const t = syncPart(o, saved.content);
-      if (t != null && !o.host.contains(document.activeElement) && t !== o.ed.markdown()) o.ed.load(t);
-    }
-  } catch (e) {
-    if (e.status === 409 && !m.sub) {
-      toast('This synced page was changed somewhere else; it now shows that version.', 'err');
-      return reloadSynced(m);
-    }
-    m.dirty = true; // kept: tried again with the next change, or when leaving the page
-    toastErr(e, 'Couldn’t save the synced block.');
-  }
-}
-async function reloadSynced(m) {
-  const r = await api('GET', '/api/note?path=' + encodeURIComponent(m.path));
-  m.version = r.version; SYNC_CACHE.set(m.path, { content: r.content, version: r.version });
-  const t = syncPart(m, r.content);
-  if (m.host.isConnected && t != null) m.ed.load(t);
-}
-const syncNote = (host, text) => host.replaceChildren(el('p.bw-sync-note', { text }));
-function mountSynced(host, { path, sub = null, readOnly }) {
-  sweepSynced();
-  // a page shown inside itself (directly or through other synced blocks) would never end
-  const chain = [cur && !cur.file ? cur.path : null];
-  for (let p = host.parentElement; p; p = p.parentElement) if (p.dataset?.syncPath) chain.push(p.dataset.syncPath);
-  host.dataset.syncPath = path;
-  const here = cur && !cur.file && path === cur.path;
-  if (!sub && chain.includes(path)) return syncNote(host, 'This page is shown inside itself here, so it isn’t repeated.');
-  // a block of the open page itself: shown as it is (edit the original, above or below)
-  const ro = readOnly || here || chain.slice(1).includes(path) || !editAt(path);
-  const m = { host, path, sub, ro, ed: null, version: null, dirty: false, timer: 0, saving: null, loaded: false };
-  m.ed = new Editor(host, {
-    readOnly: ro, confirm: askConfirm, files: FILES,
-    links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink },
-    onChange: () => { if (!m.loaded || m.ro) return; m.dirty = true; clearTimeout(m.timer); m.timer = setTimeout(() => saveSynced(m), 600); },
-  });
-  SYNCED.add(m);
-  const show = page => {
-    const t = syncPart(m, page);
-    if (t == null) { m.loaded = false; syncNote(host, sub[0] === '^' ? 'The original of this synced block is gone: it was deleted, or its ' + sub + ' was removed.' : 'The section “' + lastHead(sub) + '” isn’t on that page any more.'); return false; }
-    if (!m.loaded || t !== m.ed.markdown()) m.ed.load(t);
-    m.loaded = true;
-    return true;
-  };
-  if (here) { show(editor.markdown()); return; }
-  const c = SYNC_CACHE.get(path);
-  if (c) { m.version = c.version; show(c.content); }
-  api('GET', '/api/note?path=' + encodeURIComponent(path)).then(r => {
-    SYNC_CACHE.set(path, { content: r.content, version: r.version });
-    if (m.dirty) return;
-    m.version = r.version;
-    show(r.content);
-  }, e => {
-    if (m.loaded) return;
-    syncNote(host, e.status === 404 || e.status === 403 ? 'This synced block isn’t available here.' : 'Couldn’t load this synced block.');
-  });
-}
 
 function openAttachment(path) {
   if (!path) return;
@@ -2696,7 +1890,7 @@ async function openFile(path, opt = {}) {
     return;
   }
   clearTimeout(saveTimer);
-  cur = { path, file: true, dirty: false, conflict: false };
+  setPage({ cur: { path, file: true, dirty: false, conflict: false } });
   leaveTrash();
   if (S.person || S.inRoot) applyPerms(path);
   U.page.hidden = true; U.empty.hidden = true; U.viewer.hidden = false;
@@ -2800,273 +1994,6 @@ function fileCard(f, msg) {
     el('p.fv-card-name', { text: f.name }),
     el('p.muted', { text: msg }),
     el('a.btn.primary', { href: f.url, download: f.name }, el('span', { html: I.download }), 'Download' + (f.size != null ? ' · ' + fmtSize(f.size) : '')));
-}
-
-// ---------- bases: data provider ----------
-// /api/props rows are cached (same array until something changes) and shared by every view.
-const PROPS = { p: null, at: 0, json: '', rows: null, subs: new Set() };
-const fmHead = t => (splitFrontmatter(t || '') || '');
-let basesP = null;
-const basesMod = () => (basesP ??= import('./bases-view.js'));
-function propsRows() {
-  if (S.fileShare) { const e = new Error('not available'); e.status = 403; return Promise.reject(e); }
-  if (!PROPS.p || Date.now() - PROPS.at > 15000) {
-    PROPS.at = Date.now();
-    const p = PROPS.p = api('GET', '/api/props').then(r => {
-      const j = JSON.stringify(r);
-      if (j !== PROPS.json || !PROPS.rows) { PROPS.json = j; PROPS.rows = Array.isArray(r) ? r : []; }
-      return PROPS.rows;
-    }, e => { if (PROPS.p === p) PROPS.p = null; throw e; });
-  }
-  return PROPS.p;
-}
-// something changed on disk: refetch on next use, and redraw the views showing now (notify)
-function propsChanged() {
-  PROPS.at = 0;
-  JOURNALS.clear(); // a base may have become (or stopped being) a journal
-  for (const f of [...PROPS.subs]) f();
-}
-const allPaths = () => S.paths || (S.paths = [...S.nodes.values()].filter(n => !n.dir).map(n => n.path));
-const textVer = new Map();
-async function baseText(path) {
-  const r = await api('GET', '/api/text?path=' + encodeURIComponent(path));
-  textVer.set(path, r.version);
-  return r.content;
-}
-async function updateProp(path, key, value) {
-  if (cur && !cur.file && cur.path === path) await flush();
-  for (let i = 0; ; i++) {
-    const r = await api('GET', '/api/note?path=' + encodeURIComponent(path));
-    const fm = splitFrontmatter(r.content), next = fm ? fmSet(fm, key, value) : fmAdd('', key, value);
-    if (next === fm || !next) throw new Error('This note’s properties use YAML that can’t be edited here.');
-    const content = next + (fm ? r.content.slice(fm.length) : r.content);
-    try { await api('PUT', '/api/note', { path, content, version: r.version }); break; }
-    catch (e) {
-      if (e.status === 409 && e.message !== 'deleted' && i < 2) continue; // changed meanwhile: redo on the new text
-      if (e.status === 409) e.message = e.message === 'deleted' ? 'That note was deleted or moved.' : 'That note keeps changing elsewhere. Try again.';
-      propsChanged(); throw e;
-    }
-  }
-  if (cur && !cur.file && cur.path === path && !cur.dirty) await reloadNote();
-  propsChanged();
-  // a cell edited in a table: that row's saved formulas follow
-  const d = dbOf(path);
-  if (d && editAt(d.bp)) COL.computeRows(d.bp, d.dir, [path]).catch(() => {});
-}
-// Row templates: the pages in a database's Templates folder (Trips/Templates/Packing.md). A new row
-// from one gets its text and properties, the view's own properties added where the template has none,
-// with {{title}}, {{date}} and {{time}} filled in.
-const templatesIn = dir => (S.nodes.get(join(dir, 'Templates'))?.children || []).filter(n => isNote(n)).map(n => ({ path: n.path, name: stem(base(n.path)) }));
-function withProps(text, props) {
-  const keys = Object.entries(props || {});
-  if (!keys.length) return text;
-  const m = /^---\r?\n([\s\S]*?)\r?\n?---(\r?\n|$)/.exec(text);
-  if (!m) return '---\n' + keys.map(([k, v]) => k + ': ' + v).join('\n') + '\n---\n' + text;
-  const have = new Set(m[1].split(/\r?\n/).map(l => (/^([^\s#:][^:]*):/.exec(l) || [])[1]?.trim()).filter(Boolean));
-  const add = keys.filter(([k]) => !have.has(k)).map(([k, v]) => k + ': ' + v);
-  const nl = text.indexOf('\n') + 1;
-  return add.length ? text.slice(0, nl) + add.join('\n') + '\n' + text.slice(nl) : text;
-}
-async function newTemplate(dir) {
-  try {
-    const t = join(dir, 'Templates');
-    if (!S.nodes.get(t)?.dir) await api('POST', '/api/folder', { path: t });
-    const r = await api('POST', '/api/note', { path: join(t, 'Untitled template.md'), unique: true });
-    await loadTree();
-    await openNote(r.path);
-    if (cur && cur.path === r.path) { U.title.focus(); U.title.select(); }
-  } catch (e) { toastErr(e); }
-}
-async function createBaseNote(folder, props, tpl) {
-  const r = await api('POST', '/api/note', { path: join(folder, 'Untitled.md'), unique: true });
-  const keys = Object.entries(props || {});
-  if (tpl) {
-    const t = await api('GET', '/api/note?path=' + encodeURIComponent(tpl));
-    await api('PUT', '/api/note', { path: r.path, content: withProps(fillTemplate(t.content, stem(base(r.path))), props), version: null });
-  } else if (keys.length) await api('PUT', '/api/note', { path: r.path, content: '---\n' + keys.map(([k, v]) => k + ': ' + v).join('\n') + '\n---\n', version: null });
-  try { await loadTree(); } catch {}
-  propsChanged();
-  return r.path;
-}
-// A page that's a row of a database (Projects/X.md, or Projects/X/X.md, with Projects/Projects.base)
-// shows the database's select and multi-select columns as such in its properties.
-let fieldsSeq = 0;
-async function dbFields(path) {
-  const d = dbOf(path);
-  if (!d) return new Map();
-  const { bp, dir } = d;
-  const [B, text, rows] = await Promise.all([import('./bases.js'), baseText(bp), propsRows()]);
-  const config = B.parseBase(text || '').config || {};
-  const notes = B.toNotes(rows.filter(r => r.path?.startsWith(dir + '/') && B.dbRow(bp, r.path)));
-  const keys = new Set(notes.flatMap(n => Object.keys(n.props || {})));
-  for (const id of Object.keys(config.properties || {})) if (/^note\./.test(id) || !/^(file|formula)\./.test(id)) keys.add(id.replace(/^note\./, ''));
-  const out = new Map();
-  for (const k of keys) {
-    const f = B.propertyField(config, notes, 'note.' + k);
-    if (f.type === 'date' || f.type === 'number') (out.hints ||= new Map()).set(k, f.type);
-    if (f.type === 'select' || f.type === 'multiselect') out.set(k, { type: f.type, options: f.options.map(o => ({ value: o.value, color: o.color })) });
-  }
-  for (const c of B.computedCols(config)) out.set(c.key, { type: 'computed', computed: c.sheet || c.expr });
-  return out;
-}
-// A page in a database with saved formulas: after its properties change, the formulas' values in
-// it are worked out again and put in the editor (and saved with it). Not while a property is being typed.
-async function computedForOpen(c) {
-  const d = dbOf(c.path);
-  if (!d || !editAt(c.path)) return;
-  const [B, text, rows] = await Promise.all([import('./bases.js'), baseText(d.bp), propsRows()]);
-  const config = B.parseBase(text || '').config || {};
-  if (!B.computedCols(config).length || c !== cur || !editor || editor.propEditing || editor.propDraft) return;
-  const fm = editor.doc.frontmatter || '', res = B.makeResolver(allPaths());
-  const all = B.toNotes(rows.filter(r => r.path !== c.path).concat({ ...(rows.find(r => r.path === c.path) || {}), path: c.path, fm: fmInner(fm) }), res);
-  const me = all.filter(n => n.path === c.path);
-  const ups = B.computeUpdates(config, me, { notes: all, resolve: res, thisPath: d.bp, basePath: d.bp, now: new Date() });
-  if (!ups.length || c !== cur || editor.doc.frontmatter !== (fm || null) && editor.doc.frontmatter !== fm) return;
-  let next = fm;
-  for (const [k, v] of Object.entries(ups[0].set)) next = fm ? fmSet(next, k, v) : fmAdd(next, k, v);
-  editor.propStep(next);
-}
-// the database a page is a row of: its .base path and folder, or null
-function dbOf(path) {
-  if (S.fileShare || !/\.md$/i.test(path)) return null;
-  let dir = parentOf(path);
-  if (isLead(path)) dir = parentOf(dir);
-  const bp = dir && join(dir, base(dir) + '.base');
-  return bp && S.nodes.get(bp) ? { bp, dir } : null;
-}
-// a page's property type changed: so does its database's column (the other pages keep their values)
-// one edit of a .base file, from its latest text (retried when it changed meanwhile)
-async function editBaseFile(bp, make) {
-  for (let i = 0; ; i++) {
-    const text = await baseText(bp), next = make(text);
-    if (next === text) return;
-    try { const r = await api('PUT', '/api/text', { path: bp, content: next, version: textVer.get(bp) ?? null }); textVer.set(bp, r.version); return; }
-    catch (e) { if (e.status !== 409 || i >= 2) throw e; }
-  }
-}
-const COL = columns({ page: () => cur, allPaths, fmAdd, fmSet, api, askConfirm, base, baseText, editBaseFile, flush, orderFm, propsChanged, propsRows, reloadNote, removeFm, renameFm, retypeFm, splitFrontmatter, templatesIn, toast, toastErr });
-
-async function refreshFields() {
-  const seq = ++fieldsSeq, path = cur && !cur.file ? cur.path : null;
-  if (!path || !editor) return;
-  let m = new Map();
-  try { m = await dbFields(path); } catch {}
-  const d = dbOf(path);
-  const db = d && {
-    name: base(d.dir),
-    setType: editAt(d.bp) ? (k, t) => COL.setColumnType(d.bp, d.dir, k, t, path) : null,
-    rename: editAt(d.bp) ? (k, to) => COL.renameColumn(d.bp, d.dir, k, to, path) : null,
-    remove: editAt(d.bp) ? k => COL.removeColumn(d.bp, d.dir, k, path) : null,
-    reorder: keys => COL.reorderColumns(d.bp, d.dir, keys, path),
-  };
-  if (seq === fieldsSeq && cur && cur.path === path && editor) editor.setPropFields(m, db);
-}
-PROPS.subs.add(() => { if (cur && !cur.file) refreshFields(); });
-const BASE_DATA = {
-  props: propsRows,
-  paths: allPaths,
-  url: p => fileUrl(p),
-  open: p => setHash(p),
-  updateProp,
-  toast: e => toastErr(e),
-  notify: m => toast(m),
-  subscribe(f) { PROPS.subs.add(f); return () => PROPS.subs.delete(f); },
-};
-const ownDb = path => { const d = parentOf(path); return !!d && base(path).replace(/\.base$/i, '') === base(d); };
-function baseData(path) {
-  return {
-    ...BASE_DATA,
-    createNote: manageIn(parentOf(path)) ? (folder, props, tpl) => { if (!manageIn(folder)) throw new Error('You can’t add pages there.'); return createBaseNote(folder, props, tpl); } : null,
-    templates: () => templatesIn(parentOf(path)),
-    // a column renamed or retyped from the table: every row the base sees, and its templates
-    renameRows: editAt(path) ? (paths, from, to) => COL.renameRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), from, to) : null,
-    retypeRows: editAt(path) ? (paths, key, type) => COL.retypeRows(paths.concat(templatesIn(parentOf(path)).map(t => t.path)), key, type) : null,
-    // a property column deleted from the table: asks, then out of every row (and template)
-    removeRows: editAt(path) ? async (paths, key, used) => {
-      const all = paths.concat(ownDb(path) ? await COL.dbRowPaths(path, parentOf(path)) : templatesIn(parentOf(path)).map(t => t.path));
-      if (!await COL.confirmRemove(key, base(path).replace(/\.base$/i, ''), Math.max(await COL.countWith(all, key), 1), used)) return false;
-      return () => COL.removeRows(all, key);
-    } : null,
-    confirmDelete: name => askConfirm({ title: `Delete “${name}”?`, body: 'The formula is deleted from this table and all its views. No page changes.', ok: 'Delete column', danger: true }),
-    // saved formulas: worked out and written into the rows that differ (`only`: some paths)
-    // (a folder's own database only: another base's rows are whatever its filters find)
-    computeRows: editAt(path) && ownDb(path) ? (only, say) => COL.computeRows(path, parentOf(path), only, say) : null,
-    // a new column, put in every row's page
-    addRows: editAt(path) && ownDb(path) ? (key, type) => COL.addRows(path, parentOf(path), key, type) : null,
-    newDay: manageIn(parentOf(path)) ? tpl => newDay(parentOf(path), tpl) : null,
-    deleteRow: S.canManage ? p => deleteRow(p) : null,
-    duplicateRow: S.canManage ? p => duplicateNote(p, false) : null,
-    newTemplate: manageIn(parentOf(path)) ? () => newTemplate(parentOf(path)) : null,
-    rename: S.person ? null : S.canManage ? async (from, to) => { if (!(await move(from, to))) throw new Error('Couldn’t rename that note.'); } : null,
-    // a row renamed: its name may be taken in the folder (renamePage gives it an id then)
-    renamePage: S.person ? null : S.canManage ? async (path, name) => { if (!(await renamePage(path, name))) throw new Error('Couldn’t rename that note.'); } : null,
-    title: p => S.nodes.get(p)?.title || null,
-    saveBase: editAt(path) ? async text => {
-      try { const r = await api('PUT', '/api/text', { path, content: text, version: textVer.get(path) ?? null }); textVer.set(path, r.version); }
-      catch (e) { if (e.status === 409) e.message = 'This base changed somewhere else. Reopen it and try again.'; throw e; }
-    } : null,
-  };
-}
-// Shared pages: each embedded view's rows come from /api/base-rows, filtered on the server, with
-// only the keys the view shows and no paths. The first answer also carries the .base text.
-const pageShare = () => (S.fileShare && !S.rootFile) || (!!cur && !cur.file && pageItem(cur.path));
-// a person share can hold several pages: say which one embeds the base
-const pageQ = () => ((S.person || inRel(cur && cur.path) != null) && cur && !cur.file ? '&page=' + encodeURIComponent(cur.path) : '');
-function shareBaseData(ref, first) {
-  const cache = new Map([[first.key, Promise.resolve(first.r)]]);
-  const get = view => {
-    if (!cache.has(view)) {
-      const p = api('GET', '/api/base-rows?ref=' + encodeURIComponent(ref) + '&view=' + encodeURIComponent(view) + pageQ());
-      cache.set(view, p); p.catch(() => cache.delete(view));
-    }
-    return cache.get(view);
-  };
-  return { viewRows: get, paths: () => [], url: () => null, toast: e => toastErr(e) };
-}
-function baseUnavailable(host, o, msg) {
-  host.classList.add('bv');
-  host.replaceChildren(el('div.bv-unavail', {}, el('span.bv-state-ic', { html: I.base }),
-    el('span.bv-unavail-tx', {}, el('span.bv-unavail-name', { text: stem(base(String(o.path || o.ref || ''))).replace(/\.base$/i, '') || 'Base' }), el('span.bv-state-m', { text: msg }))));
-}
-// a base view, in the file viewer or in place of an ![[x.base]] embed
-async function mountBase(host, o) {
-  if (pageShare() && o.embed && o.ref) return mountSharedBase(host, o);
-  // other shared links: a base lists other notes, so it shows as a card (without loading the bases code)
-  if (S.fileShare) {
-    host.classList.add('bv');
-    return host.replaceChildren(el('div.bv-unavail', {}, el('span.bv-state-ic', { html: I.base }),
-      el('span.bv-unavail-tx', {}, el('span.bv-unavail-name', { text: stem(base(String(o.path || ''))).replace(/\.base$/i, '') || 'Base' }), el('span.bv-state-m', { text: 'Bases aren’t shown in shared links.' }))));
-  }
-  // the same bars bases-view draws, shown while its code loads
-  if (!host.firstChild) host.replaceChildren(el('div.bv-skel', { 'aria-busy': 'true', 'aria-label': 'Loading' }, el('span'), el('span'), el('span'), el('span')));
-  const m = await basesMod().catch(e => { host.textContent = 'Couldn’t load bases: ' + e.message; });
-  if (!m) return;
-  let text;
-  try { text = await baseText(o.path); }
-  catch (e) { host.classList.add('bv'); host.replaceChildren(el('p.bv-state.bv-loading', { text: e.status === 404 ? 'This base doesn’t exist anymore.' : 'Couldn’t load this base: ' + e.message })); return; }
-  m.renderBase(host, { ...o, text, readOnly: !editAt(o.path), data: baseData(o.path) });
-}
-async function mountSharedBase(host, o) {
-  const ref = String(o.ref).split('|')[0].split('#')[0].trim(), view = o.viewName || '0';
-  if (!host.firstChild) host.replaceChildren(el('div.bv-skel', { 'aria-busy': 'true', 'aria-label': 'Loading' }, el('span'), el('span'), el('span'), el('span')));
-  let r, m;
-  try { [r, m] = await Promise.all([api('GET', '/api/base-rows?ref=' + encodeURIComponent(ref) + '&view=' + encodeURIComponent(view) + pageQ()), basesMod()]); }
-  catch (e) {
-    if (e.status === 422 || e.status === 404 || e.status === 403) return baseUnavailable(host, { ...o, ref }, 'This database view can’t be shown on a shared page.');
-    host.classList.add('bv'); return host.replaceChildren(el('p.bv-state.bv-loading', { text: 'Couldn’t load this view: ' + e.message }));
-  }
-  // the view asked for by name or index answers for that view's key, as the view module asks for it
-  const parsed = (await import('./bases.js')).parseBase(r.base || '').config || {};
-  const vs = Array.isArray(parsed.views) ? parsed.views : [];
-  let i = vs.findIndex(x => x && String(x.name) === String(o.viewName)); if (i < 0) i = 0;
-  const key = vs[i] && vs[i].name != null ? String(vs[i].name) : i;
-  m.renderBase(host, { ...o, path: o.path || ref, ref, text: r.base || '', readOnly: true, data: shareBaseData(ref, { key, r }) });
-}
-function showBase(body, f, source) {
-  if (!source) return mountBase(body, { path: f.path, thisPath: f.path, embed: false });
-  const pre = el('pre.fv-text', {}, el('span.muted', { text: 'Loading…' }));
-  body.classList.remove('bv'); body.replaceChildren(pre);
-  baseText(f.path).then(t => { pre.textContent = t || ''; if (!t) pre.replaceChildren(el('span.muted', { text: 'This file is empty.' })); }, e => pre.replaceWith(fileCard(f, e.message)));
 }
 
 // ---------- uploads ----------
@@ -3361,7 +2288,7 @@ async function openTrash(route) {
   catch (e) { toastErr(e, 'Couldn’t open the trash.'); if (cur) setHash(cur.path, true); return; }
   if (seq !== openSeq || !S.started) return;
   clearTimeout(saveTimer);
-  cur = null;
+  setPage({ cur: null });
   leaveSettings(); // Trash replaces Settings (Settings already closes Trash when it opens)
   histCall('close'); CM.pageOpened(CMT, null); hideBanner(); setStatus('');
   U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
@@ -3442,7 +2369,7 @@ async function openSettings(tab, fromRoute) {
   if (seq !== openSeq || !S.started) return;
   clearTimeout(saveTimer);
   leaveTrash();
-  cur = null;
+  setPage({ cur: null });
   histCall('close'); CM.pageOpened(CMT, null); hideBanner(); setStatus('');
   U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
   if (U.shareBtn) U.shareBtn.hidden = true;
@@ -3482,115 +2409,6 @@ const SET_CTX = {
   scroller: () => U.scroll,
   hashFor: tab => '#/' + SETTINGS + (tab && tab !== 'profile' ? '/' + tab : ''),
 };
-
-// ---------- claiming a link ----------
-// The page a signed-in account sees on someone else's link. Add: it becomes a share with that
-// account (in its sidebar, under Shared with you) and the link opens nothing for anyone else.
-// View only: the link opens as it would for anyone. Resolves true once it has moved on.
-function askClaim(name) {
-  return new Promise(done => {
-    const add = el('button.btn.primary.wide', { type: 'button', text: 'Add to my space' });
-    const look = el('button.btn.wide', { type: 'button', text: 'View only', onclick: () => done(false) });
-    const err = el('p.err', { role: 'alert' });
-    add.onclick = async () => {
-      add.disabled = true; look.disabled = true; err.textContent = '';
-      try { await api('POST', '/api/links/claim', { token: S.token }, { noShare: true }); }
-      catch (e) { add.disabled = false; look.disabled = false; err.textContent = e.message; return; }
-      done(true); location.replace('/');
-    };
-    card(`Add “${name}” to your space?`, 'It shows up in your sidebar, under Shared with you. After that, this link doesn’t open for anyone else.', el('div.stack', {}, add, look, err));
-  });
-}
-
-// ---------- invites ----------
-// "Anna invited you": accept it signed in (it becomes a share with your account, the invite is
-// used up), or make an account with it, or log in first. It opens nothing by itself.
-function showInvite() {
-  const i = S.info, names = (i.items || []).map(x => x.is_dir ? x.label : x.label.replace(/\.md$/i, ''));
-  const what = names.length ? (names.length < 3 ? names.join(' and ') : names.slice(0, 2).join(', ') + ` and ${names.length - 2} more`) : 'some of their notes';
-  const title = `${i.from} invited you`;
-  if (i.mine) return card(title, 'This is your own invite. Send it to the person you made it for; it works once.', el('a.btn.wide', { href: '/', text: 'Back to my notes' }));
-  if (i.claim) {
-    const ok = el('button.btn.primary.wide', { type: 'button', text: 'Accept' });
-    const err = el('p.err', { role: 'alert' });
-    ok.onclick = async () => {
-      ok.disabled = true; err.textContent = '';
-      try { await api('POST', '/api/links/claim', { token: S.token }, { noShare: true }); }
-      catch (e) { ok.disabled = false; err.textContent = e.message; return; }
-      location.replace('/');
-    };
-    return card(title, `To ${what}. Accept it and it shows up in your sidebar, under Shared with you.`, el('div.stack', {}, ok, el('a.btn.wide', { href: '/', text: 'Not now' }), err));
-  }
-  if (i.signed_in) return card(title, 'This invite is for someone else.', el('a.btn.wide', { href: '/', text: 'Back to my notes' }));
-  const login = pwForm('Log in and accept', async (pw, username) => {
-    await api('POST', '/api/login', username ? { username, password: pw } : { password: pw }, { noShare: true });
-    await boot();
-  }, { user: true });
-  card(title, `To ${what}. ${i.signup ? 'Make an account to accept it, or log in if you have one.' : 'Log in to accept it.'}`,
-    i.signup && el('div.stack', {}, el('button.btn.primary.wide', { type: 'button', text: 'Create account', onclick: signupDialog })),
-    i.signup && el('p.sub.invite-or', { text: 'Already have an account?' }),
-    login);
-}
-
-// ---------- sign-up from a person link ----------
-// A visitor on a person link (when the owner allows it) can turn the link into an account with a space of their own.
-function joinFoot() {
-  if (!S.info) return null;
-  if (S.info.account) return el('div.side-foot.join', {},
-    el('p.join-text', { text: 'This link belongs to an account. Log in to see your own notes.' }),
-    el('a.btn.small.join-btn', { href: '/' }, 'Log in to your space'));
-  if (!S.info.signup) return null;
-  return el('div.side-foot.join', {},
-    el('strong.join-title', { text: 'Create your own space' }),
-    el('p.join-text', { text: 'Keep notes of your own here, next to what’s shared with you.' }),
-    el('button.btn.small.primary.join-btn', { type: 'button', text: 'Create account', onclick: signupDialog }));
-}
-function signupDialog() {
-  closeSide();
-  const name = el('input', { type: 'text', maxlength: '60', autocomplete: 'name', spellcheck: 'false' });
-  const un = el('input', { type: 'text', maxlength: '32', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false' });
-  const pw = el('input', { type: 'password', autocomplete: 'new-password' });
-  const pw2 = el('input', { type: 'password', autocomplete: 'new-password' });
-  // the username follows the name until it's typed in
-  let own = false;
-  name.addEventListener('input', () => { if (!own) un.value = usernameFrom(name.value); });
-  un.addEventListener('input', () => { own = !!un.value; const c = usernameClean(un.value); if (c !== un.value) un.value = c; });
-  const err = el('p.err.fld-err', { role: 'alert' });
-  const ok = el('button.btn.primary', { type: 'submit', text: 'Create account' });
-  const bad = (msg, inp) => { err.textContent = msg; inp.focus(); if (inp.select) inp.select(); };
-  const f = el('form.fields', {
-    onsubmit: async e => {
-      e.preventDefault();
-      const u = un.value.trim(), uErr = usernameError(u), pErr = passwordError(pw.value, pw2.value);
-      if (uErr) return bad(uErr, un);
-      if (pErr) return bad(pErr, pw.value.length < 8 ? pw : pw2);
-      ok.disabled = true; err.textContent = '';
-      try {
-        await api('POST', '/api/signup', { username: u, password: pw.value, ...(name.value.trim() ? { name: name.value.trim() } : {}) });
-      } catch (x) {
-        ok.disabled = false;
-        if (x.status === 409 && /taken|exists|in use/i.test(x.message)) return bad('That username is taken. Pick another one.', un);
-        if (x.status === 409 || x.status === 410) return bad('This link has already been claimed. Log in instead.', un);
-        if (x.status === 403) return bad('Accounts can’t be created from this link right now.', un);
-        if (x.status === 429) return bad('Too many tries. Wait a minute, then try again.', un);
-        return bad(x.message, un);
-      }
-      try { sessionStorage.setItem('burrow:welcome', '1'); } catch {}
-      toast('Account created. Opening your space…');
-      setTimeout(() => location.assign('/'), 600);
-    },
-  },
-  field('Your name', name, 'Optional. Shown next to your edits.'),
-  field('Username', un, 'You log in with it: lowercase letters, numbers, dots, dashes or underscores.'),
-  field('Password', pw, 'At least 8 characters.'),
-  field('Repeat password', pw2),
-  err,
-  el('div.confirm-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: () => d.close() }), ok));
-  const d = modal('Create your own space',
-    el('p.confirm-text.dlg-lead', { text: 'You get My notes for pages of your own. Only you can see them. What was shared with you shows up in the sidebar.' }), f);
-  d.classList.add('dlg-form');
-  setTimeout(() => name.focus());
-}
 
 // ---------- quick switcher and search (switcher.js / search.js + .css, preloaded on idle) ----------
 let swP = null, swM = null, sxP = null, sxM = null;
@@ -3684,118 +2502,7 @@ window.addEventListener('hashchange', () => {
   if (p && (!cur || p !== cur.path)) openPath(p, { replace: true }).then(() => restorePos(p, LEFT.get(p)));
   else if (!p && (S.inSettings || S.inTrash)) showEmpty();
 });
-// ---------- offline ----------
-// A quiet pill above the toasts while the network or the server is gone; saves keep retrying
-// (doSave) and go through once a request succeeds again.
-let offline = false;
 // ---------- offline: keep working on this device while the server can't be reached ----------
-// Accounts only (never a share link). In this browser's storage: the account (OFF_ME), the sidebar
-// tree, favorites, copies of the pages opened here (the latest OFF_N, plus favorites and recent pages
-// fetched in the background) and saves made offline (off:q, path -> {content, base version}). Back
-// online, the saves are sent; a page changed elsewhere in the meantime keeps both versions, the offline
-// one beside it as "Name (offline copy)". Logging out wipes it all.
-const OFF_ME = 'burrow:off:me', OFF_N = 80;
-const offOn = () => !S.token && !!S.me;
-const offGet = (k, d) => (offOn() ? lsGet('off:' + k, d) : d);
-// -> whether it's stored (this browser's storage can be full or switched off)
-function offSet(k, v) {
-  if (!offOn()) return false;
-  const put = () => { localStorage.setItem(lsKey('off:' + k), JSON.stringify(v)); return true; };
-  try { return put(); } catch { offTrim(); try { return put(); } catch { return false; } }
-}
-const offDrop = k => { try { localStorage.removeItem(lsKey('off:' + k)); } catch {} };
-function offNote(path, content, version) {
-  if (!offOn() || underLock(path)) return;
-  const idx = offGet('idx', []).filter(p => p !== path);
-  idx.unshift(path);
-  for (const p of idx.splice(OFF_N)) if (!offGet('q', {})[p]) offDrop('n:' + p);
-  offSet('n:' + path, { content, version });
-  offSet('idx', idx);
-}
-// storage full: let go of the older half of the page copies (never one with an unsent save)
-function offTrim() {
-  const idx = offGet('idx', []), q = offGet('q', {});
-  for (const p of idx.splice(Math.ceil(idx.length / 2))) if (!q[p]) offDrop('n:' + p);
-  try { localStorage.setItem(lsKey('off:idx'), JSON.stringify(idx)); } catch {}
-}
-function offQueue(path, content, base) {
-  if (!offOn()) return false;
-  const q = offGet('q', {});
-  q[path] = { content, base: q[path] ? q[path].base : base };
-  const kept = offSet('q', q);
-  offNote(path, content, base);
-  return kept;
-}
-const offWaiting = path => offGet('q', {})[path] || null;
-function offDone(path) { const q = offGet('q', {}); if (q[path]) { delete q[path]; offSet('q', q); } }
-let offFlushing = null;
-function offFlush() {
-  if (!offOn() || offline) return Promise.resolve();
-  return (offFlushing ??= (async () => {
-    const q = offGet('q', {});
-    let sent = 0;
-    for (const [path, it] of Object.entries(q)) {
-      if (cur && cur.path === path && (cur.dirty || saveP)) continue; // the open page's own save sends it
-      try {
-        const r = await api('PUT', '/api/note', { path, content: it.content, version: it.base });
-        offDone(path); offNote(path, it.content, r.version); sent++;
-        if (cur && cur.path === path) { cur.version = r.version; cur.saved = it.content; if (!cur.dirty) setStatus('Saved'); }
-      } catch (e) {
-        // no answer, logged out or a server in trouble: everything waits for the next try
-        if (e.status === 0 || e.status === 401 || e.status === 429 || e.status >= 500) break;
-        if (e.status === 409) {
-          // it may have arrived after all (a save sent as the connection dropped, its answer lost)
-          try { const n = await api('GET', '/api/note?path=' + encodeURIComponent(path)); if (n.content === it.content) { offDone(path); offNote(path, n.content, n.version); if (cur && cur.path === path) cur.version = n.version; continue; } } catch {}
-        }
-        if (e.status === 409 || e.status === 404) {
-          // changed or deleted elsewhere meanwhile: keep the offline version beside it
-          const name = stem(base(path)) + ' (offline copy).md';
-          const make = dir => api('POST', '/api/note', { path: join(dir, name), unique: true });
-          try {
-            const c = await make(parentOf(path)).catch(x => { if (x.status >= 400 && x.status < 500 && x.status !== 401) return make(S.home); throw x; });
-            await api('PUT', '/api/note', { path: c.path, content: it.content, version: null });
-            offDone(path);
-            toast(`“${stem(base(path))}” changed while you were offline. Your version is in “${stem(base(c.path))}”.`);
-          } catch {}
-        }
-        // anything else (view only now, a locked folder, too large) stays until its page is opened
-      }
-    }
-    if (sent) { toast(`Sent ${sent} change${sent === 1 ? '' : 's'} made offline`); propsChanged(); loadTree().catch(() => {}); }
-  })().finally(() => { offFlushing = null; }));
-}
-// a copy of your favorites and recent pages, fetched quietly, so they open offline
-async function offPrefetch() {
-  if (!offOn() || offline || !S.nodes) return;
-  const favs = (S.favs || []).map(p => { const n = S.nodes.get(p), l = leadOf(n); return l ? l.path : p; });
-  const want = [...new Set([...favs, ...lsGet('recent', [])])].filter(p => isNotePath(p) && S.nodes.has(p) && !offGet('n:' + p, null)).slice(0, 25);
-  for (const p of want) {
-    try { const r = await api('GET', '/api/note?path=' + encodeURIComponent(p)); offNote(p, r.content, r.version); } catch { return; }
-    await new Promise(res => setTimeout(res, 150));
-  }
-}
-function offForget() {
-  try {
-    const pre = lsKey('off:');
-    for (const k of Object.keys(localStorage)) if (k.startsWith(pre) || k === OFF_ME) localStorage.removeItem(k);
-  } catch {}
-}
-
-function setOffline(on) {
-  if (on === offline) return;
-  offline = on;
-  document.documentElement.classList.toggle('offline', on);
-  if (on) {
-    if (!S.started) return;
-    ensureToasts();
-    U.offline = el('div.offline-pill', { role: 'status' }, el('span', { html: I.offline }),
-      el('span', { text: navigator.onLine === false ? (S.canEdit ? 'You’re offline. Changes are kept on this device.' : 'You’re offline.') : 'Can’t reach the server. Changes are kept on this device.' }));
-    U.toasts.prepend(U.offline);
-  } else {
-    if (U.offline) { U.offline.remove(); U.offline = null; }
-    if (S.started) setTimeout(offFlush, 500); // the server is back, perhaps without an 'online' event
-  }
-}
 addEventListener('offline', () => setOffline(true));
 addEventListener('online', () => {
   if (!S.started) { if (app.querySelector('.card') && !app.querySelector('form')) boot(); return; }
@@ -3822,4 +2529,9 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { savePos(); flush(); } else poll();
 });
 
+useInApi({ authLost, teardown, showInvalid });
+useInOffline({ setStatus, loadTree });
+useInSynced({ makePageLink, FILES, linkSearch, followLink, followWiki });
+useInDatabases({ JOURNALS, flush, reloadNote, loadTree, openNote, setHash, newDay, deleteRow, duplicateNote, move, renamePage, fileCard });
+useInSignup({ card, pwForm, boot, closeSide });
 boot();
