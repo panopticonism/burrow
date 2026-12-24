@@ -128,7 +128,7 @@ A database's **New ▾** lists the pages in its `Templates` folder. A new row st
 
 ### Journals
 
-A journal is a database whose pages are days, newest first. **Journal** in the sidebar's New menu, or a folder's **⋯**, makes one anywhere.
+A journal is a database whose pages are days, newest first. **New journal** in the **⋯** beside **New page**, or in a folder's **⋯**, makes one anywhere.
 
 - Its **New** makes a page named for today from the journal's template; rename it for another day. A day's page steps to the days before and after it.
 - Files are named by date (`Diary/2026-12-08.md`) and shown as "8 Dec 2026", day first, everywhere a page's title appears.
@@ -240,7 +240,7 @@ If a Burrow gets a new address, its owner clicks **Did this Burrow move to a new
 
 Then you can share with someone who has an account on the other Burrow: in **Share**, type their username and press Enter. Burrow asks the connected Burrows too, and shows who it found and where ("@bo · Bo's Burrow"); if the username is taken here as well, you pick which one. What you share shows up in their sidebar under **From other Burrows** and in their **Inbox** ("Anna shared Rome with you"). There's no link to send, and none that opens in a browser. Sharing more with them adds to it, and **Remove** in your Sharing list takes it out of their sidebar.
 
-Links work too: anyone with an account on one can open what the other shares with them: make a link there as usual (**Anyone with the link** or an invite) and send it. In your Burrow, **New page ▾ → Link from another Burrow** adds it. That claims it for you: it becomes a share with your account, the same as if they had shared with you by username. It shows in your sidebar under **From other Burrows** (with anything else they share with you), opens in your own Burrow, and can be edited when the link allows it. A password link asks for its password once, and becomes yours once it's unlocked. Whoever shared it sees you under People in their **Sharing** list ("@bo · Bo's Burrow"), and the link opens nothing anywhere else from then on ("This link has already been claimed"). Links added by an older Burrow are claimed for that Burrow instead ("Added to Bo's Burrow"); removing one of those from your sidebar frees it.
+Links work too: anyone with an account on one can open what the other shares with them: make a link there as usual (**Anyone with the link** or an invite) and send it. In your Burrow, **⋯ → Link from another Burrow** adds it. That claims it for you: it becomes a share with your account, the same as if they had shared with you by username. It shows in your sidebar under **From other Burrows** (with anything else they share with you), opens in your own Burrow, and can be edited when the link allows it. A password link asks for its password once, and becomes yours once it's unlocked. Whoever shared it sees you under People in their **Sharing** list ("@bo · Bo's Burrow"), and the link opens nothing anywhere else from then on ("This link has already been claimed"). Links added by an older Burrow are claimed for that Burrow instead ("Added to Bo's Burrow"); removing one of those from your sidebar frees it.
 
 How it's kept safe:
 - **Connections:** a Burrow only connects to addresses its owner approved, checks them on every request, follows no redirects, and reads only answers sealed with the key the two Burrows agreed on when they connected (XChaCha20-Poly1305; the invite's secret never crosses the network). Old or repeated requests are refused.
@@ -283,7 +283,7 @@ The **⋯** button in the page's top bar has **Print** and **Export › Markdown
 - **Print** and **PDF** wait for images, diagrams, formulas, dashboards and base views to finish, then open the print dialog (for a PDF, choose *Save as PDF*). On paper the page is light even in dark mode, the app around it is hidden, collapsed toggles and folded callouts print open, properties print as a list, wide tables shrink to the paper and code wraps.
 - **Markdown** downloads the note's file exactly as stored.
 - **HTML** saves one file that looks like the read-only page: styles inline, images embedded (up to 10 MB in total), diagrams as SVG, math fonts only when the page has math, no scripts. Links to other notes become plain text.
-- **Export folder (.zip)** in a folder's **⋯** menu (or **Export all notes** in the **⋯** next to the name at the top) downloads the folder with its notes and attachments, without `.burrow` and other hidden files. A folder link can export its folder; a page link can't.
+- **Export folder (.zip)** in a folder's **⋯** menu (or **Export all notes** in the **⋯** beside **New page**) downloads the folder with its notes and attachments, without `.burrow` and other hidden files. A folder link can export its folder; a page link can't.
 
 ## Tables
 

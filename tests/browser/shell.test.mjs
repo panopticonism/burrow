@@ -125,4 +125,12 @@ test('hovering a block scrolled under the top bar puts nothing on the bar', asyn
   await app.see(`!document.querySelector('.bw-handle').hidden`)
 })
 
+test('one ⋯ in the sidebar has everything that isn’t a new page', async () => {
+  assert.equal(await app.ev(`document.querySelectorAll('.brand .brand-more').length`), 0)
+  await app.click('.side-more')
+  assert.equal(await app.ev(`[...document.querySelectorAll('.menu .menu-item')].map(n => n.textContent).join(', ')`), 'New folder, New database, New journal, Link from another Burrow, Export all notes (.zip)')
+  await app.shot('side-menu')
+  await app.key('Escape')
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
