@@ -51,6 +51,9 @@ export function attachHandle(ed) {
       const box = a.classList.contains('bw-cell') ? a.closest('.bw-table-box') : el.querySelector('.bv')
       if (box) left = box.getBoundingClientRect().left
     } else top = r.top + (parseFloat(cs.paddingTop) || 0)
+    // its spot is scrolled away, under the top bar or below the window: nothing to show
+    const view = root.closest('.scroll')?.getBoundingClientRect()
+    if (view && (top < view.top || top + 24 > view.bottom)) return hide()
     hd.style.left = Math.round(Math.max(area().left + 2, left - 26)) + 'px'
     hd.style.top = Math.round(top) + 'px'
     hd.hidden = false
