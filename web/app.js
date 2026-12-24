@@ -363,7 +363,10 @@ function showInvalid() {
 
 function authLost() {
   if (!S.started) return;
-  if (cur && cur.dirty && editor) S.pending = { path: cur.path, content: editor.markdown(), version: cur.version };
+  if (cur && cur.dirty && editor) {
+    S.pending = { path: cur.path, content: editor.markdown(), version: cur.version };
+    if (!cur.conflict) offQueue(cur.path, S.pending.content, cur.version); // also if this tab is closed now
+  }
   if (S.token) { teardown(); shareInfo().then(i => { S.info = i; showUnlock('Your access expired. Enter the password again to keep working.'); }, showInvalid); }
   else showLogin('Your session ended. Log in again to keep working.' + (S.pending ? ' Unsaved changes will be restored.' : ''));
 }
@@ -872,6 +875,7 @@ async function start() {
   // The switcher and search should open instantly the first time: fetch them when idle.
   (window.requestIdleCallback || (f => setTimeout(f, 1500)))(() => { if (S.started) { switcherMod().catch(() => {}); searchMod().catch(() => {}); } });
   S.timers.push(setInterval(poll, 10000), setInterval(() => {
+    offFlush();
     if (document.visibilityState === 'visible' && !S.renaming && !S.drag && !S.moving) { refreshInfo().then(() => loadTree()).catch(() => {}); trashCount(); }
   }, 30000));
 }
@@ -2053,6 +2057,9 @@ function sharedLinks() { shareMod().then(m => m.openSharedLinks(SHARE_CTX), e =>
 
 async function logout() {
   await flush();
+  await offFlush();
+  const n = Object.keys(offGet('q', {})).length;
+  if (n && !await askConfirm({ title: 'Log out and lose changes?', body: `Changes to ${n === 1 ? 'a page' : n + ' pages'} are only on this device and haven’t reached the server. Logging out deletes them.`, ok: 'Log out anyway', danger: true })) return;
   try { await api('POST', '/api/logout'); } catch {}
   offForget();
   showLogin('You’re logged out.');
@@ -2288,14 +2295,13 @@ async function doSave() {
       setStatus('Locked · not saved', 'err');
       if (!S.unlocking) { S.unlocking = true; const ok = await askUnlock(lockedAt(e)); S.unlocking = false; if (ok && c === cur) { clearTimeout(saveTimer); saveTimer = setTimeout(save, 0); } }
     }
-    else if (e.status === 0 && offOn()) {
+    else if (e.status === 0 && offQueue(c.path, content, c.version)) {
       // offline: kept on this device (surviving a closed app) and sent when the server is back
-      offQueue(c.path, content, c.version);
       c.saved = content;
       if (c.seq === seq) { c.dirty = false; setStatus('Saved on this device'); }
       else { clearTimeout(saveTimer); saveTimer = setTimeout(save, 700); }
     }
-    else { setStatus('Save failed · retrying', 'err'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 5000); }
+    else { offQueue(c.path, content, c.version); setStatus('Save failed · retrying', 'err'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 5000); }
   }
 }
 
@@ -3682,10 +3688,11 @@ let offline = false;
 const OFF_ME = 'burrow:off:me', OFF_N = 80;
 const offOn = () => !S.token && !!S.me;
 const offGet = (k, d) => (offOn() ? lsGet('off:' + k, d) : d);
+// -> whether it's stored (this browser's storage can be full or switched off)
 function offSet(k, v) {
-  if (!offOn()) return;
-  try { localStorage.setItem(lsKey('off:' + k), JSON.stringify(v)); }
-  catch { offTrim(); try { localStorage.setItem(lsKey('off:' + k), JSON.stringify(v)); } catch {} }
+  if (!offOn()) return false;
+  const put = () => { localStorage.setItem(lsKey('off:' + k), JSON.stringify(v)); return true; };
+  try { return put(); } catch { offTrim(); try { return put(); } catch { return false; } }
 }
 const offDrop = k => { try { localStorage.removeItem(lsKey('off:' + k)); } catch {} };
 function offNote(path, content, version) {
@@ -3703,10 +3710,12 @@ function offTrim() {
   try { localStorage.setItem(lsKey('off:idx'), JSON.stringify(idx)); } catch {}
 }
 function offQueue(path, content, base) {
+  if (!offOn()) return false;
   const q = offGet('q', {});
   q[path] = { content, base: q[path] ? q[path].base : base };
-  offSet('q', q);
+  const kept = offSet('q', q);
   offNote(path, content, base);
+  return kept;
 }
 const offWaiting = path => offGet('q', {})[path] || null;
 function offDone(path) { const q = offGet('q', {}); if (q[path]) { delete q[path]; offSet('q', q); } }
@@ -3723,7 +3732,8 @@ function offFlush() {
         offDone(path); offNote(path, it.content, r.version); sent++;
         if (cur && cur.path === path) { cur.version = r.version; cur.saved = it.content; if (!cur.dirty) setStatus('Saved'); }
       } catch (e) {
-        if (e.status === 0) break;
+        // no answer, logged out or a server in trouble: everything waits for the next try
+        if (e.status === 0 || e.status === 401 || e.status === 429 || e.status >= 500) break;
         if (e.status === 409) {
           // it may have arrived after all (a save sent as the connection dropped, its answer lost)
           try { const n = await api('GET', '/api/note?path=' + encodeURIComponent(path)); if (n.content === it.content) { offDone(path); offNote(path, n.content, n.version); if (cur && cur.path === path) cur.version = n.version; continue; } } catch {}
@@ -3731,13 +3741,15 @@ function offFlush() {
         if (e.status === 409 || e.status === 404) {
           // changed or deleted elsewhere meanwhile: keep the offline version beside it
           const name = stem(base(path)) + ' (offline copy).md';
+          const make = dir => api('POST', '/api/note', { path: join(dir, name), unique: true });
           try {
-            const c = await api('POST', '/api/note', { path: join(parentOf(path), name), unique: true });
+            const c = await make(parentOf(path)).catch(x => { if (x.status >= 400 && x.status < 500 && x.status !== 401) return make(S.home); throw x; });
             await api('PUT', '/api/note', { path: c.path, content: it.content, version: null });
             offDone(path);
             toast(`“${stem(base(path))}” changed while you were offline. Your version is in “${stem(base(c.path))}”.`);
           } catch {}
-        } else offDone(path); // not allowed any more: nothing to do with it
+        }
+        // anything else (view only now, a locked folder, too large) stays until its page is opened
       }
     }
     if (sent) { toast(`Sent ${sent} change${sent === 1 ? '' : 's'} made offline`); propsChanged(); loadTree().catch(() => {}); }
@@ -3770,7 +3782,10 @@ function setOffline(on) {
     U.offline = el('div.offline-pill', { role: 'status' }, el('span', { html: I.offline }),
       el('span', { text: navigator.onLine === false ? (S.canEdit ? 'You’re offline. Changes are kept on this device.' : 'You’re offline.') : 'Can’t reach the server. Changes are kept on this device.' }));
     U.toasts.prepend(U.offline);
-  } else if (U.offline) { U.offline.remove(); U.offline = null; }
+  } else {
+    if (U.offline) { U.offline.remove(); U.offline = null; }
+    if (S.started) setTimeout(offFlush, 500); // the server is back, perhaps without an 'online' event
+  }
 }
 addEventListener('offline', () => setOffline(true));
 addEventListener('online', () => {

@@ -67,4 +67,53 @@ test('changed on the server meanwhile, page not open: both versions are kept', a
   assert.equal(app.read('D.md'), 'from the phone\n')
 })
 
+test('the server answers with an error as edits are sent: they wait, and go through later', async () => {
+  await editOffline('E.md')
+  await app.go('Other.md')
+  await app.start(); await app.login()
+  await app.ev(`window.realFetch = fetch; window.fetch = (u, o) => o?.method === 'PUT' ? Promise.resolve(new Response('{"error":"internal error"}', { status: 500 })) : realFetch(u, o)`)
+  await back(); await sleep(800)
+  assert.ok((await queue())['E.md'], 'still waiting')
+  await app.ev(`window.fetch = realFetch`)
+  await back()
+  await saved('E.md', 'original offline\n')
+})
+
+test('logged out meanwhile: the edit waits for the next login', async () => {
+  await editOffline('F.md')
+  await app.go('Other.md')
+  await app.send('Network.clearBrowserCookies')
+  await app.start(); await back()
+  await app.see(`!!document.querySelector('input[type=password]')`)
+  assert.ok((await queue())['F.md'], 'still waiting')
+  await app.ev(`document.querySelector('input[type=password]').focus()`)
+  await app.type('test-pass-1\n')
+  await saved('F.md', 'original offline\n')
+})
+
+test('the login ends while typing, and the tab is closed at the login screen: the edit is kept', async () => {
+  app.write('G.md', TEXT)
+  await app.go('G.md', { fresh: true })
+  await app.send('Network.clearBrowserCookies')
+  await edit('original', ' typed')
+  await app.see(`!!document.querySelector('input[type=password]')`)
+  await app.load(); await app.login()
+  await app.go('G.md', { fresh: true })
+  await saved('G.md', 'original typed\n')
+})
+
+test('logging out with edits that can’t be sent asks first', async () => {
+  await editOffline('H.md')
+  await app.go('Other.md')
+  await app.ev(`document.querySelector('.side-foot button[title=Settings], button[title=Settings]').click()`)
+  await app.see(`[...document.querySelectorAll('button')].some(b => b.textContent === 'Log out')`)
+  await app.ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Log out').click()`)
+  await app.see(`!!document.querySelector('dialog[open]')`)
+  await app.shot('logout-ask')
+  await app.key('Escape'); await sleep(200)
+  assert.ok((await queue())['H.md'], 'still waiting')
+  await app.start(); await app.login(); await back()
+  await saved('H.md', 'original offline\n')
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
