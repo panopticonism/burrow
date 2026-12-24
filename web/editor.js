@@ -13,6 +13,7 @@ import { attachLinks } from './links.js'
 import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
 import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, numInfo, sheetText, tableIndex } from './formulas.js'
 import { editTable } from './tables.js'
+import { closedMark } from './marks.js'
 import { asSheet, coarse } from './touch.js'
 import { attachKeyBar } from './kbbar.js'
 import { attachFmtBar } from './fmtbar.js'
@@ -2556,6 +2557,7 @@ export class Editor {
     if (this.ro) return e.preventDefault()
     if (it === 'historyUndo' || it === 'historyRedo') { e.preventDefault(); return it === 'historyUndo' ? this.undo() : this.redo() }
     if (it === 'insertFromDrop' || it === 'deleteByDrag') return e.preventDefault()
+    if (this.typeAfterMark(e)) return
     const tg = e.target
     if (tg !== this.root) {
       // textarea, language input, table cell: native editing, recorded as typing
@@ -2593,10 +2595,14 @@ export class Editor {
 
   oncompositionend() {
     this.composing = false
+    this.composedAfterMark(this.composeMark)
+    this.composeMark = null
     if (this.refreshAfterIme) { this.refreshAfterIme = false; setTimeout(() => this.refreshEmbeds()) }
   }
   oncompositionstart() {
     this.composing = true
+    this.composeMark = this.atMarkEnd()
+    this.markEnd = null
     const R = !this.ro && this.selRange()
     if (R && !R.native && !R.collapsed) this.replaceSel(R, 'delete')
   }
@@ -2619,6 +2625,7 @@ export class Editor {
       this.stale(b)
       markEmpty(t)
       this.afterInput()
+      if (this.markTyped(e, t)) return
       if ((b.type === 'p' || b.type === 'toggle') && this.shortcut(b, t)) return
       this.root.classList.remove('bw-blank')
       return this.changed()
@@ -2627,7 +2634,8 @@ export class Editor {
     if (!c) return
     const { b } = c
     this.stale(b)
-    if ((tg.classList.contains('bw-cell') && tg.textContent[0] !== '=') || tg.classList.contains('bw-co-title')) this.mathTyped(e, tg)
+    const prose = (tg.classList.contains('bw-cell') && tg.textContent[0] !== '=') || tg.classList.contains('bw-co-title')
+    if (prose) this.mathTyped(e, tg)
     if (tg.classList.contains('bw-cell')) {
       const v = b.rows[+tg.dataset.r][+tg.dataset.c] = this.cellText(tg)
       if (this.cellCheckTyped(tg, b, v)) return this.changed()
@@ -2653,7 +2661,70 @@ export class Editor {
       }
     } else return
     this.afterInput()
+    if (prose && this.markTyped(e, tg)) return
     this.changed()
+  }
+
+  // ---- inline Markdown as it's typed (marks.js): **bold** turns bold at its last *. Its own undo step, so
+  // ⌘Z brings the marks back. What's typed next goes after it, not in it (`markEnd`, until the caret moves).
+  markTyped(e, H) {
+    if (this.composing || e.inputType !== 'insertText' || !collapsed()) return false
+    const at = caretOffset(H), r0 = rangeIn(H, 0, at), box = h('div')
+    box.append(r0.cloneContents())
+    // one character each, as in caretOffset
+    for (const x of box.querySelectorAll('br, .md-embed, .md-math, .md-chip')) if (box.contains(x)) x.replaceWith('\n')
+    const before = box.textContent, m = before.length === at && closedMark(before)
+    if (!m) return false
+    const r = rangeIn(H, m.from, at)
+    const inCode = n => elOf(n).closest('code, a, .md-math-src')
+    if (inCode(r.startContainer) || inCode(r.endContainer)) return false
+    this.changed()
+    this.record()
+    const got = r.extractContents(), d = h('div'), el = tmpDiv(inlineToHtml(m.md)).firstChild
+    d.append(got)
+    rangeIn(d, plainLen(d, false) - m.close).deleteContents()
+    rangeIn(d, 0, m.open).deleteContents()
+    let deep = el
+    while (deep.firstElementChild) deep = deep.firstElementChild
+    if (el.nodeName === 'CODE') el.textContent = d.textContent; else deep.replaceChildren(...d.childNodes)
+    r.insertNode(el)
+    H.normalize()
+    this.markEnd = { el, len: plainLen(el, false) }
+    const end = document.createRange()
+    end.setStartAfter(el)
+    sel().setBaseAndExtent(end.startContainer, end.startOffset, end.startContainer, end.startOffset)
+    this.group = null
+    this.sync(H)
+    return true
+  }
+  // the caret is right after the formatting just typed, where the browser would go on inside it
+  atMarkEnd() {
+    const x = this.markEnd, s = sel()
+    if (!x?.el.isConnected || !s.rangeCount || !s.isCollapsed) return null
+    const H = x.el.closest('.bw-cell, .bw-co-title, .bw-t')
+    if (!H?.contains(s.focusNode)) return null
+    return caretOffset(H) === offsetIn(H, x.el, x.el.childNodes.length) ? x : null
+  }
+  typeAfterMark(e) {
+    const x = e.inputType === 'insertText' && e.data && this.atMarkEnd()
+    this.markEnd = null
+    if (!x) return false
+    e.preventDefault()
+    this.typing(e.inputType, e.data)
+    const n = document.createTextNode(e.data)
+    x.el.after(n)
+    sel().setBaseAndExtent(n, n.length, n, n.length)
+    e.target.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: e.data, bubbles: true }))
+    return true
+  }
+  // an input method (Android's keyboard, Japanese…) writes into the formatting and can't be stopped: move it out
+  composedAfterMark(x) {
+    if (!x?.el.isConnected || plainLen(x.el, false) <= x.len) return
+    const r = rangeIn(x.el, x.len), n = document.createTextNode(r.toString())
+    r.deleteContents()
+    x.el.after(n)
+    sel().setBaseAndExtent(n, n.length, n, n.length)
+    this.sync(x.el.closest('.bw-cell, .bw-co-title, .bw-t'))
   }
 
   shortcut(b, t) {

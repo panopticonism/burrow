@@ -35,6 +35,44 @@ test('typing saves by itself, and undo and redo reach the file', async () => {
   await saved('Start.md', 'first line and more\n\nsecond line\n')
 })
 
+test('inline Markdown turns into formatting as it’s typed, and typing goes on outside it', async () => {
+  app.write('Marks.md', 'start\n\nlast\n')
+  await app.go('Marks.md', { fresh: true })
+  await app.caretAfter('start')
+  await app.type(' **bold** *it*, `co*d*e` ~~gone~~ ==lit== [docs](https://a.example/x) 2*3*4 end')
+  assert.deepEqual(await app.ev(`[...document.querySelectorAll('.bw-t strong, .bw-t em, .bw-t code, .bw-t s, .bw-t mark, .bw-t a')].map(x => x.nodeName + ':' + x.textContent)`),
+    ['STRONG:bold', 'EM:it', 'CODE:co*d*e', 'S:gone', 'MARK:lit', 'A:docs'])
+  await app.shot('marks')
+  await until(() => app.read('Marks.md').startsWith('start **bold** *it*, `co*d*e` ~~gone~~ ==lit== [docs](https://a.example/x) 2'))
+  assert.match(await app.text(), /2\*3\*4 end/)
+  // at the very start of a block, straight on without a space, and undone
+  await app.caretAfter('last')
+  await app.type('\n**a**b')
+  await until(() => app.read('Marks.md').endsWith('\n**a**b\n'))
+  await app.type('\n**c**')
+  await app.see(`[...document.querySelectorAll('.bw-t strong')].some(x => x.textContent === 'c')`)
+  await app.key('z', app.mod)
+  assert.match(await app.text(), /\*\*c\*\*/)
+  await app.key('z', app.mod + ' shift')
+  assert.doesNotMatch(await app.text(), /\*\*c\*\*/)
+})
+
+test('formatting typed in a list item, a table cell and with an input method', async () => {
+  app.write('Marks 2.md', '- item\n\n| A | B |\n| --- | --- |\n| x | y |\n')
+  await app.go('Marks 2.md', { fresh: true })
+  await app.caretAfter('item')
+  await app.type(' **b** c')
+  await app.caretAfter('x')
+  await app.type(' *i* j')
+  await until(() => /- item \*\*b\*\* c\n/.test(app.read('Marks 2.md')) && app.read('Marks 2.md').includes('| x *i* j | y |'))
+  await app.caretAfter('item b c')
+    .catch(() => app.caretAfter(' c'))
+  await app.type(' **d**')
+  await app.send('Input.imeSetComposition', { text: 'ef', selectionStart: 2, selectionEnd: 2 })
+  await app.send('Input.insertText', { text: 'ef' })
+  await until(() => /c \*\*d\*\*ef\n/.test(app.read('Marks 2.md')), 'the composed text is outside the bold').catch(e => { throw new Error(e.message + JSON.stringify(app.read('Marks 2.md'))) })
+})
+
 test('the slash menu inserts a block', async () => {
   await app.go('Start.md')
   await app.caretAfter('second line')
