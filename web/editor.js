@@ -2031,6 +2031,16 @@ export class Editor {
     }
     this.fxLive()
   }
+  // In a table with formulas or number formats, a typed number stands to the right like the results do.
+  // The cell being typed in waits until it's left, so nothing moves under the caret.
+  numShow(b, el = this.els.get(b.id)) {
+    const sheet = b.fmt?.some(fmtSpec) || b.rows.some(r => r.some(isFormula))
+    for (const td of el?.querySelectorAll('.bw-cell:not(.bw-fx, .bw-nf)') || []) {
+      if (td === document.activeElement) continue
+      const r = +td.dataset.r, c = +td.dataset.c
+      td.classList.toggle('bw-fx-num', !!(sheet && r && !b.align?.[c] && numInfo(inlineToText(b.rows[r]?.[c] ?? ''))))
+    }
+  }
   // recompute every formula on the page and refresh what they show
   fxLive() {
     this.fxCalc()
@@ -2038,6 +2048,7 @@ export class Editor {
       const el = this.els.get(t.id), b = this.get(t.id)
       if (el && b) for (const td of el.querySelectorAll('.bw-fx:not(.bw-fx-edit)')) this.fxShow(td, b)
       if (el && b?.fmt) for (const td of el.querySelectorAll('.bw-nf')) this.nfShow(td, b)
+      if (el && b) this.numShow(b, el)
     }
     this.fxMarks()
   }
@@ -3597,6 +3608,7 @@ export class Editor {
     if (e.target === this.fxCell) this.fxLeave()
     if (e.target === this.nfCell) this.nfLeave()
     const c = this.ctx(e)
+    if (c?.b.type === 'table') this.numShow(c.b)
     if ((c?.b.type === 'code' || c?.b.type === 'math') && !c.w.contains(e.relatedTarget)) c.w.classList.remove('bw-editing')
   }
 }

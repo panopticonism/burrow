@@ -116,4 +116,19 @@ test('dragging over cells selects them and shows their sum; a click outside lets
   assert.equal(await app.ev(`document.querySelectorAll('.bw-csel').length`), 0)
 })
 
+test('numbers stand to the right in a table with formulas, once their cell is left; not in a plain table', async () => {
+  app.write('Align.md', '| Item | Qty | Total |\n| --- | --- | --- |\n| Milk | 2 | =B2*2 |\n| Bread |  |  |\n\n| No | Name |\n| --- | --- |\n| 1 | Anna |\n')
+  await app.go('Align.md', { fresh: true })
+  const align = (t, r, c) => app.ev(`getComputedStyle(document.querySelectorAll('.bw-table')[${t}].querySelector('${cell(r, c)}')).textAlign`)
+  assert.deepEqual([await align(0, 1, 0), await align(0, 1, 1), await align(0, 1, 2)], ['left', 'right', 'right'])
+  assert.equal(await align(1, 1, 0), 'left')
+  await app.click(cell(2, 1))
+  await app.type('12')
+  assert.equal(await align(0, 2, 1), 'left', 'still being typed')
+  await app.key('Tab')
+  assert.equal(await align(0, 2, 1), 'right')
+  await app.shot('align')
+  await until(() => app.read('Align.md').includes('| Bread | 12 |  |'))
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))

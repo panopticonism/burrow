@@ -97,6 +97,7 @@ class TableMethods {
     box.append(wrap)
     inner.append(box)
     w.append(inner)
+    this.numShow(b, w)
     w.classList.toggle('bw-wide', b.wide === true)
     w.classList.toggle('bw-xwide', b.wide === 'extra')
     if (!this.ro) {
