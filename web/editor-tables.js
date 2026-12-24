@@ -1,8 +1,8 @@
 // Tables in the editor: drawing them, the + to add rows and columns, cell keys, the table menu and its
 // Format submenu. Their methods join the Editor's (installTables); `this` is the editor.
-import { asSheet } from './touch.js'
+import { asSheet, coarse } from './touch.js'
 import { colName, formatAs, isFormula, pageStyle, pageTables, renameTable, sheetText } from './formulas.js'
-import { editTable, tableCan, widthOf } from './tables.js'
+import { editTable, fillCells, fillDownEnd, tableCan, widthOf } from './tables.js'
 import { fmtSpec, htmlToInline, inlineToHtml, inlineToText, mk, normFmt, tableNameOk } from './md.js'
 import { h, scrollParent } from './util.js'
 
@@ -22,6 +22,7 @@ export const TM_IC = {
   more: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
   plus: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>',
   name: tmSvg('<path d="M2.5 3.5h6.75l4.25 4.5-4.25 4.5H2.5z"/><circle cx="5.5" cy="8" r=".9"/>'),
+  fill: tmSvg('<rect x="3" y="2.5" width="10" height="4" rx="1"/><path d="M8 8.5v5M5.75 11.25 8 13.5l2.25-2.25"/>'),
   rowAbove: tmSvg('<rect x="2.5" y="8.5" width="11" height="5" rx="1"/><path d="M8 2.25v4.5M5.75 4.5h4.5"/>'),
   rowBelow: tmSvg('<rect x="2.5" y="2.5" width="11" height="5" rx="1"/><path d="M8 9.25v4.5M5.75 11.5h4.5"/>'),
   delRow: tmSvg('<rect x="2.5" y="5.5" width="11" height="5" rx="1"/><path d="M6.75 6.75l2.5 2.5M9.25 6.75l-2.5 2.5"/>'),
@@ -124,7 +125,20 @@ class TableMethods {
       }
       const insR = plus('bw-tins bw-tins-row', 'ins-row', 'Insert a row here'), insC = plus('bw-tins bw-tins-col', 'ins-col', 'Insert a column here')
       box.append(plus('bw-tadd-row', 'end-row', 'Add a row'), plus('bw-tadd-col', 'end-col', 'Add a column'), insR, insC)
+      // the fill handle: a square on the corner of the cell with the caret, dragged over the cells to fill
+      if (!coarse()) {
+        const fh = h('button', 'bw-fill')
+        fh.type = 'button'
+        fh.tabIndex = -1
+        fh.contentEditable = 'false'
+        fh.title = 'Drag to fill'
+        fh.setAttribute('aria-hidden', 'true')
+        fh.addEventListener('pointerdown', e => this.fillDrag(e, fh))
+        box.append(fh)
+        wrap.addEventListener('scroll', () => this.fillAt(this.fillTd), { passive: true })
+      }
       box.addEventListener('mousemove', e => this.tableHover(box, t, insR, insC, e))
+      if (this.cs?.id === b.id) queueMicrotask(() => this.csPaint())
       box.addEventListener('mouseleave', () => box.classList.remove('bw-tins-r', 'bw-tins-c'))
     }
   }
@@ -149,6 +163,59 @@ class TableMethods {
     insC.dataset.at = ci
     insC.dataset.r = r
     insC.style.left = ((ci < nc ? head[ci].getBoundingClientRect().left : head[nc - 1].getBoundingClientRect().right) - br.left) + 'px'
+  }
+
+  // the fill handle on the corner of data cell td (none: hide it)
+  fillAt(td) {
+    if (this.fillTd && this.fillTd !== td) this.fillTd.closest('.bw-table-box')?.querySelector(':scope > .bw-fill')?.classList.remove('bw-on')
+    this.fillTd = null
+    const box = td?.isConnected && +td.dataset.r > 0 && td.closest('.bw-table-box'), fh = box && box.querySelector(':scope > .bw-fill')
+    if (!fh) return
+    const br = box.getBoundingClientRect(), r = td.getBoundingClientRect(), wr = box.querySelector('.bw-table-wrap').getBoundingClientRect()
+    // scrolled out of the table's frame: no handle
+    if (r.right < wr.left + 4 || r.right > wr.right + 1) return fh.classList.remove('bw-on')
+    this.fillTd = td
+    fh.style.left = r.right - br.left + 'px'
+    fh.style.top = r.bottom - br.top + 'px'
+    fh.classList.add('bw-on')
+  }
+  fillDrag(e, fh) {
+    const td = this.fillTd
+    if (e.button !== 0 || !td?.isConnected || this.ro) return
+    e.preventDefault()
+    const w = td.closest('.bw-b'), id = w.dataset.id, t = w.querySelector('table')
+    const from = { r: +td.dataset.r, c: +td.dataset.c }
+    let to = from
+    fh.setPointerCapture?.(e.pointerId)
+    document.body.classList.add('bw-filling')
+    // the cell nearest the pointer, then the longer way from the start: down/up its column, or along its row
+    const near = (els, v, side) => { let k = 0; els.forEach((x, j) => { const q = x.getBoundingClientRect(); if (v >= q[side[0]]) k = j }); return k }
+    const mark = () => {
+      for (const x of t.querySelectorAll('.bw-fill-tgt')) x.classList.remove('bw-fill-tgt')
+      for (const x of t.querySelectorAll('.bw-cell')) {
+        const r = +x.dataset.r, c = +x.dataset.c
+        const on = to.c === from.c ? c === from.c && r >= Math.min(from.r, to.r) && r <= Math.max(from.r, to.r) : r === from.r && c >= Math.min(from.c, to.c) && c <= Math.max(from.c, to.c)
+        if (on && (r !== from.r || c !== from.c)) x.classList.add('bw-fill-tgt')
+      }
+    }
+    const move = ev => {
+      const r = Math.max(1, near([...t.rows], ev.clientY, ['top'])), c = near([...t.rows[0].cells], ev.clientX, ['left'])
+      const tall = Math.abs(ev.clientY - td.getBoundingClientRect().top) / td.offsetHeight, wide = Math.abs(ev.clientX - td.getBoundingClientRect().left) / td.offsetWidth
+      to = tall >= wide ? { r, c: from.c } : { r: from.r, c }
+      mark()
+    }
+    const end = ev => {
+      fh.removeEventListener('pointermove', move); fh.removeEventListener('pointerup', end); fh.removeEventListener('pointercancel', end)
+      document.body.classList.remove('bw-filling')
+      for (const x of t.querySelectorAll('.bw-fill-tgt')) x.classList.remove('bw-fill-tgt')
+      const b = this.get(id)
+      if (ev.type !== 'pointerup' || !b || (to.r === from.r && to.c === from.c)) return
+      this.record()
+      if (!fillCells(b, from, to)) { this.pending = null; return }
+      this.render({ id, at: from })
+      this.changed()
+    }
+    fh.addEventListener('pointermove', move); fh.addEventListener('pointerup', end); fh.addEventListener('pointercancel', end)
   }
 
   tableAdd(b, btn) {
@@ -222,6 +289,7 @@ class TableMethods {
 
   keyCell(e, { b, i, t }) {
     if (t.classList.contains('bw-fx-edit') ? this.fxKey(e, t) : this.keyFormat(e, t)) return
+    if (this.csKey(e, b, t)) return
     const r = +t.dataset.r, c = +t.dataset.c, nr = b.rows.length, nc = b.rows[0].length
     // the table menu, and its row shortcuts (⌘⇧↑ / ⌘⇧↓, Ctrl+Shift elsewhere: insert a row above / below)
     if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey)) {
@@ -343,6 +411,7 @@ class TableMethods {
         return x
       }
       const hr = () => menu.append(h('hr'))
+      if (r) { const end = fillDownEnd(t, at); item({ label: end > r ? 'Fill down to row ' + (end + 1) : 'Fill down', icon: TM_IC.fill, act: 'fillDown', why: 'Fills the empty cells below this one' }); hr() }
       item({ label: 'Insert row above', icon: TM_IC.rowAbove, act: 'rowAbove', key: ROW_KEYS.up, why: 'The header stays the first row' })
       item({ label: 'Insert row below', icon: TM_IC.rowBelow, act: 'rowBelow', key: ROW_KEYS.down })
       item({ label: r ? 'Delete row ' + (r + 1) : 'Delete header row', icon: TM_IC.delRow, act: 'delRow', why: 'A table keeps at least one row. Use Delete table.' })

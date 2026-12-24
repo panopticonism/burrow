@@ -16,6 +16,7 @@ export function tableCan(b, act, { r, c }) {
     case 'delCol': return nc > 1
     case 'moveLeft': return c > 0
     case 'moveRight': return c < nc - 1
+    case 'fillDown': return fillDownEnd(b, { r, c }) > r
     default: return true
   }
 }
@@ -31,6 +32,36 @@ function fillRow(rows, at) {
     const f = shiftFormula(v, at - src, 0)
     if (!f.includes('#REF!')) rows[at][k] = f
   })
+}
+
+const blank = v => !String(v ?? '').trim()
+/** Fill down from data cell {r, c}: the last row of the empty cells right below it (r when there are none) */
+export function fillDownEnd(b, { r, c }) {
+  if (r < 1 || blank(b.rows[r]?.[c])) return r
+  let k = r
+  while (k + 1 < b.rows.length && blank(b.rows[k + 1][c])) k++
+  return k
+}
+
+/**
+ * The fill handle: data cell `from` is copied over the cells up to `to`, along its column (never into
+ * the header row) or along its row, as a spreadsheet does. A formula's relative references move with
+ * each cell (=B2*C2 is =B3*C3 a row down; $ parts stay); other text is copied as it is. In place.
+ * -> how many cells it filled.
+ */
+export function fillCells(b, from, to) {
+  const src = b.rows[from.r]?.[from.c]
+  if (src == null || from.r < 1) return 0
+  const put = (r, c) => { b.rows[r][c] = isFormula(src) ? shiftFormula(src, r - from.r, c - from.c) : src; return 1 }
+  let n = 0
+  if (to.c === from.c) {
+    const lo = Math.max(1, Math.min(from.r, to.r)), hi = Math.min(b.rows.length - 1, Math.max(from.r, to.r))
+    for (let r = lo; r <= hi; r++) if (r !== from.r) n += put(r, from.c)
+  } else if (to.r === from.r) {
+    const nc = b.rows[0].length, lo = Math.max(0, Math.min(from.c, to.c)), hi = Math.min(nc - 1, Math.max(from.c, to.c))
+    for (let c = lo; c <= hi; c++) if (c !== from.c) n += put(from.r, c)
+  }
+  return n
 }
 
 /**
@@ -87,6 +118,7 @@ export function editTable(blocks, b, act, at) {
       c = d
       break
     }
+    case 'fillDown': fillCells(b, { r, c }, { r: fillDownEnd(b, { r, c }), c }); break
     case 'fit': case 'full': case 'extra': {
       if (widthOf(b) === act) return null
       if (act === 'fit') { delete b.wide; delete b.wideSep } else b.wide = act === 'full' ? true : 'extra'

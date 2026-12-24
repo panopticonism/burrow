@@ -320,6 +320,21 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
   .bw-tadd-col { width: 30px; }
 }
 @media (prefers-reduced-motion: reduce) { .bw-tadd, .bw-tins::after { transition: none; } }
+/* the fill handle (editor-tables.js fillAt): a square on the bottom-right corner of the cell with the caret */
+.bw-fill { position: absolute; display: none; width: 9px; height: 9px; margin: -5px 0 0 -5px; padding: 0; border: 1.5px solid var(--bg); border-radius: 2px;
+  background: var(--accent); cursor: crosshair; z-index: 3; touch-action: none; }
+.bw-fill.bw-on { display: block; }
+.bw-fill::before { content: ''; position: absolute; inset: -3px; } /* a little bigger to grab than it looks */
+.bw-cell.bw-fill-tgt { background: var(--accent-tint, color-mix(in srgb, var(--accent) 12%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
+body.bw-filling, body.bw-filling * { cursor: crosshair !important; }
+/* selected cells (editor-cellsel.js); the caret stays hidden in the cell the selection started from */
+.bw-cell.bw-csel { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.bw-csel-on .bw-cell { caret-color: transparent; }
+.bw-csel-on .bw-cell::selection, .bw-csel-on .bw-cell ::selection { background: transparent; }
+/* sum, average and count of the selection, just above the table's top-left corner */
+.bw-cstat { position: absolute; left: 0; bottom: calc(100% + 4px); display: flex; gap: 12px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg); color: var(--muted); font-size: 12px; white-space: nowrap; z-index: 3; pointer-events: none; font-variant-numeric: tabular-nums; }
+.bw-cstat b { color: var(--fg); font-weight: 600; }
 /* the cell the menu acts on, when the caret is elsewhere */
 .bw-cell.bw-cell-doomed { background: var(--danger-tint); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent); }
 .bw-cell.bw-cell-target { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }

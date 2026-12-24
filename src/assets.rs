@@ -45,7 +45,7 @@ fn asset(name: &'static str, body: &'static [u8], ctype: &'static str, gzip: boo
     Asset { name, body: Bytes::from_static(body), ctype, gzip, etag: etag_of(body), gz }
 }
 
-static ASSETS: LazyLock<[Asset; 77]> = LazyLock::new(|| {
+static ASSETS: LazyLock<[Asset; 78]> = LazyLock::new(|| {
     [
         asset("app.js", include_bytes!("../web/app.js"), JS, false),
         asset("app.css", include_bytes!("../web/app.css"), CSS, false),
@@ -59,6 +59,7 @@ static ASSETS: LazyLock<[Asset; 77]> = LazyLock::new(|| {
         asset("editor.js", include_bytes!("../web/editor.js"), JS, false),
         asset("editor-props.js", include_bytes!("../web/editor-props.js"), JS, false),
         asset("editor-tables.js", include_bytes!("../web/editor-tables.js"), JS, false),
+        asset("editor-cellsel.js", include_bytes!("../web/editor-cellsel.js"), JS, false),
         asset("editor.css", include_bytes!("../web/editor.css"), CSS, false),
         asset("slash.js", include_bytes!("../web/slash.js"), JS, false),
         asset("slash.css", include_bytes!("../web/slash.css"), CSS, false),
