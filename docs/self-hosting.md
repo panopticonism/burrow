@@ -57,7 +57,7 @@ BURROW_PASSWORD=change-me ./target/release/burrow
 | `BURROW_FED_LOOPBACK` | `0` | Testing only: `1` lets two Burrows on the same machine connect to each other (see [Between Burrows](guide.md#between-burrows)). Real connections never go to this machine's own address. |
 | `TZ` | `UTC` | Time zone for reminders of someone whose browser hasn't told Burrow theirs yet (for example `Europe/Oslo`). Everyone else's reminders follow the time zone of the browser they use Burrow in. |
 
-Logins last 30 days, but sessions live in the server's memory: restarting or updating the server logs everyone out.
+Logins last 30 days, also across restarts and updates. Changing a password ends that account's other logins; to end everyone's, stop Burrow and delete `notes/.burrow/sessions.json`.
 
 ## Storage layout
 
@@ -73,6 +73,7 @@ notes/
     ├── spaces-trash/<user id>/# what a user deleted from their own notes
     ├── shares.json            # account shares, invites and links (passwords as salted hashes)
     ├── users.json             # accounts, your profile and the sign-up switch
+    ├── sessions.json          # logins (tokens as SHA-256 hashes)
     ├── mcp.json               # Claude connections (tokens as SHA-256 hashes)
     ├── peers.json             # connected Burrows and open invites
     ├── remote-shares.json     # links from connected Burrows added here

@@ -185,7 +185,7 @@ fn build_state() -> AppState {
         limiter: users::Limiter::new(10, 60),
         trust_proxy: env::var("BURROW_TRUST_PROXY").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes")),
         secure,
-        sessions: Mutex::new(HashMap::new()),
+        sessions: Mutex::new(auth::load_sessions(&state_dir)),
         shares: Mutex::new(shares),
         grants_file,
         grants: Mutex::new(grants),

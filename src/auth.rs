@@ -1,5 +1,7 @@
 //! Sessions, cookies, password hashing and access resolution.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::HeaderMap;
@@ -115,28 +117,95 @@ pub fn share_cookie_name(token: &str) -> String {
     format!("bs_{token}")
 }
 
+/// `.burrow/sessions.json`: account logins, so a restart doesn't end them. Only hashes of the tokens.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedSession {
+    key: String,
+    /// The user's id; none for the owner.
+    user: Option<String>,
+    expires: u64,
+}
+
+fn sessions_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("sessions.json")
+}
+
+pub fn load_sessions(state_dir: &Path) -> HashMap<String, Session> {
+    let Ok(bytes) = std::fs::read(sessions_file(state_dir)) else { return HashMap::new() };
+    let list: Vec<SavedSession> = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        eprintln!("burrow: sessions.json can't be read, everyone logs in again: {e}");
+        Vec::new()
+    });
+    let t = now();
+    list.into_iter()
+        .filter(|s| s.expires > t)
+        .map(|s| (s.key, Session { kind: s.user.map_or(SessionKind::Owner, SessionKind::User), expires: s.expires }))
+        .collect()
+}
+
 impl AppState {
+    /// What a session is stored under. The owner's takes in the password, so one changed in the
+    /// environment ends the owner's logins even though they outlive the restart.
+    fn session_key(&self, token: &str, owner: bool) -> String {
+        let h = Sha256::new().chain_update(token);
+        let h = if owner { h.chain_update(*self.pw_digest.lock().unwrap()) } else { h };
+        hex(&h.finalize())
+    }
+
+    fn save_sessions(&self, s: &HashMap<String, Session>) {
+        let list: Vec<SavedSession> = s
+            .iter()
+            .filter_map(|(key, v)| {
+                let user = match &v.kind {
+                    SessionKind::Owner => None,
+                    SessionKind::User(id) => Some(id.clone()),
+                    // an unlocked link asks for its password again after a restart
+                    SessionKind::Share(_) => return None,
+                };
+                Some(SavedSession { key: key.clone(), user, expires: v.expires })
+            })
+            .collect();
+        let res = serde_json::to_vec(&list).map_err(std::io::Error::other).and_then(|b| crate::users::write_private(&sessions_file(&self.root.join(".burrow")), &b));
+        if let Err(e) = res {
+            eprintln!("burrow: saving sessions: {e:?}");
+        }
+    }
+
     pub fn new_session(&self, kind: SessionKind) -> String {
         let token = new_token();
+        let key = self.session_key(&token, kind == SessionKind::Owner);
         let t = now();
         let mut s = self.sessions.lock().unwrap();
         s.retain(|_, v| v.expires > t);
-        s.insert(token.clone(), Session { kind, expires: t + SESSION_SECS });
+        s.insert(key, Session { kind, expires: t + SESSION_SECS });
+        self.save_sessions(&s);
         token
     }
 
     pub fn session(&self, token: &str) -> Option<SessionKind> {
+        let (plain, owner) = (self.session_key(token, false), self.session_key(token, true));
         let s = self.sessions.lock().unwrap();
-        s.get(token).filter(|v| v.expires > now()).map(|v| v.kind.clone())
+        s.get(&plain).or_else(|| s.get(&owner)).filter(|v| v.expires > now()).map(|v| v.kind.clone())
     }
 
     pub fn end_session(&self, token: &str) {
-        self.sessions.lock().unwrap().remove(token);
+        let (plain, owner) = (self.session_key(token, false), self.session_key(token, true));
+        let mut s = self.sessions.lock().unwrap();
+        s.remove(&plain);
+        s.remove(&owner);
+        self.save_sessions(&s);
     }
 
-    /// End every session of `kind` except the one with token `keep`.
+    /// End every session of `kind` except the one with token `keep` (called after the password
+    /// changed, so an owner's kept session moves to its new key).
     pub fn end_sessions_of(&self, kind: &SessionKind, keep: Option<&str>) {
-        self.sessions.lock().unwrap().retain(|t, s| &s.kind != kind || Some(t.as_str()) == keep);
+        let keep = keep.map(|t| self.session_key(t, *kind == SessionKind::Owner));
+        let mut s = self.sessions.lock().unwrap();
+        s.retain(|_, v| &v.kind != kind);
+        if let Some(k) = keep {
+            s.insert(k, Session { kind: kind.clone(), expires: now() + SESSION_SECS });
+        }
+        self.save_sessions(&s);
     }
 
     /// The kind of the request's `burrow_session` cookie, if live.
@@ -327,6 +396,40 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_outlive_a_restart_but_not_a_new_password() {
+        let dir = std::env::temp_dir().join(format!("burrow-sessions-{}", random_hex(6)));
+        let restart = || {
+            let mut st = crate::test_state(&dir);
+            st.sessions = std::sync::Mutex::new(load_sessions(&dir.join(".burrow")));
+            st
+        };
+        let st = restart();
+        let (owner, user, share) = (st.new_session(SessionKind::Owner), st.new_session(SessionKind::User("u1".into())), st.new_session(SessionKind::Share("tok".into())));
+        let out = st.new_session(SessionKind::Owner);
+        st.end_session(&out);
+        let saved = std::fs::read_to_string(dir.join(".burrow/sessions.json")).unwrap();
+        assert!(!saved.contains(&owner) && !saved.contains(&user), "only hashes are stored");
+
+        let st = restart();
+        assert_eq!(st.session(&owner), Some(SessionKind::Owner));
+        assert_eq!(st.session(&user), Some(SessionKind::User("u1".into())));
+        assert_eq!(st.session(&share), None);
+        assert_eq!(st.session(&out), None, "logged out stays logged out");
+
+        // changed in Settings: the browser it was changed in stays, also after a restart
+        let other = st.new_session(SessionKind::Owner);
+        *st.pw_digest.lock().unwrap() = digest("new");
+        st.end_sessions_of(&SessionKind::Owner, Some(&owner));
+        assert_eq!((st.session(&owner), st.session(&other)), (Some(SessionKind::Owner), None));
+
+        // changed in the environment (test_state is back to the first password)
+        let st = restart();
+        assert_eq!(st.session(&owner), None);
+        assert_eq!(st.session(&user), Some(SessionKind::User("u1".into())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn tokens() {
