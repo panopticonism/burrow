@@ -1,16 +1,8 @@
 // node tests/people.test.mjs
 // Per-person sharing: the visitor's per-item rules and the owner's "who has access" lookup.
-// They live in a marked pure section of web/app.js (the app itself needs a DOM).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-
-const src = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8')
-const a = src.indexOf('// ---------- share items (pure'), b = src.indexOf('// ---------- end share items ----------')
-assert.ok(a > 0 && b > a, 'pure section markers in app.js')
-const names = ['itemIn', 'itemEditable', 'itemManage', 'itemAlter', 'itemMove', 'itemPage', 'sharesItems', 'grantFor',
-  'shareKind', 'isAccount', 'isPerson', 'acctOf', 'sharedMap', 'bySharer', 'suggestPeople', 'ownsPath']
-const P = new Function(src.slice(a, b) + `\nreturn { ${names.join(', ')} }`)()
+import * as P from '../web/accounts.js'
 
 const items = [
   { label: 'Recipes', is_dir: true, perm: 'edit' },
