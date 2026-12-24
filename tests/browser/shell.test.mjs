@@ -1,0 +1,65 @@
+// node tests/browser/shell.test.mjs: around the page: the sidebar, the theme, search and the switcher
+import test, { after, before } from 'node:test'
+import assert from 'node:assert/strict'
+import { open, sleep, until } from './app.mjs'
+
+let app
+before(async () => {
+  app = await open({ 'Alpha.md': 'the quick fox\n', 'Folder/Beta.md': 'a lazy dog\n' })
+  await app.go('Alpha.md')
+})
+after(() => app?.close())
+
+const width = () => app.ev(`document.querySelector('.side').getBoundingClientRect().width`)
+
+test('the sidebar hides with its button and with the keyboard, and stays so after a reload', async () => {
+  await app.click('.side-hide')
+  assert.equal(await width(), 0)
+  await app.load('#/Alpha.md'); await app.see(`!!document.querySelector('.bw-editor')`)
+  assert.equal(await width(), 0)
+  await app.shot('side-hidden')
+  await app.click('.menu-btn')
+  assert.equal(await width(), 260)
+  await app.key('\\', app.mod)
+  assert.equal(await width(), 0)
+  await app.key('\\', app.mod)
+  assert.equal(await width(), 260)
+})
+
+test('its edge drags wider, within limits, and is remembered; a double-click resets it', async () => {
+  const drag = async by => {
+    const g = await app.box('.side-grip'), x = g.x + g.w / 2
+    await app.mouse('mouseMoved', x, 400, { buttons: 0 }); await app.mouse('mousePressed', x, 400)
+    for (let i = 1; i <= 5; i++) await app.mouse('mouseMoved', x + by * i / 5, 400)
+    await app.mouse('mouseReleased', x + by, 400); await sleep(50)
+  }
+  await drag(80)
+  assert.equal(await width(), 340)
+  await app.shot('side-wide')
+  await app.load('#/Alpha.md'); await app.see(`!!document.querySelector('.bw-editor')`)
+  assert.equal(await width(), 340)
+  await drag(900)
+  assert.equal(await width(), 480)
+  const g = await app.box('.side-grip')
+  for (const n of [1, 2]) for (const t of ['mousePressed', 'mouseReleased']) await app.mouse(t, g.x + 3, 400, { clickCount: n })
+  await until(async () => await width() === 260)
+})
+
+test('search finds text in a page and opens it', async () => {
+  await app.click('.search-btn')
+  await app.see(`document.activeElement.matches('dialog input')`)
+  await app.type('lazy')
+  await app.see(`document.querySelector('dialog[open]').innerText.includes('Beta')`)
+  await app.key('Enter')
+  await app.see(`location.hash.startsWith('#/Folder/Beta.md')`)
+})
+
+test('the switcher jumps to a page by a few of its letters', async () => {
+  await app.key('p', app.mod)
+  await app.see(`document.activeElement.matches('dialog input')`)
+  await app.type('alp'); await sleep(200)
+  await app.key('Enter')
+  await app.see(`location.hash === '#/Alpha.md'`)
+})
+
+test('nothing threw in the page', () => assert.deepEqual(app.errors, []))

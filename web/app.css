@@ -172,6 +172,9 @@ input::placeholder { color: var(--faint); }
 .brand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand-more { margin-left: auto; margin-right: -6px; }
 .brand:hover .brand-more, .brand-more:focus-visible { opacity: 1; }
+.side-hide { margin-left: auto; margin-right: -6px; }
+.brand-more + .side-hide { margin-left: -4px; }
+.side:hover .side-hide, .side-hide:focus-visible { opacity: 1; }
 .search-wrap { display: flex; gap: 4px; margin: 4px 10px 8px; }
 .search-wrap .search-btn { flex: 1; min-width: 0; }
 .search-side { flex: none; display: grid; place-items: center; width: 32px; padding: 0; border: 0; border-radius: var(--radius); background: none; color: var(--muted); }
@@ -267,7 +270,14 @@ a.side-btn, a.btn { text-decoration: none; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; padding-right: var(--sar); }
 .shell.no-side .main { padding-left: var(--sal); }
 .top { display: flex; align-items: center; gap: 8px; height: calc(48px + var(--sat)); padding: var(--sat) 12px 0 16px; flex: none; }
-.menu-btn { display: none; }
+.menu-btn, .side-hidden .side { display: none; }
+.side-hidden .menu-btn { display: inline-grid; margin-left: -6px; }
+.side-hidden .main { padding-left: var(--sal); }
+.side { position: relative; }
+.side-grip { position: absolute; z-index: 5; top: 0; bottom: 0; right: -4px; width: 7px; cursor: col-resize; touch-action: none; outline: none; }
+.side-grip::after { content: ""; position: absolute; inset: 0 2px; background: var(--accent); opacity: 0; transition: opacity .12s ease-out; }
+.side-grip:hover::after, .side-grip:focus-visible::after, .side-sizing .side-grip::after { opacity: .7; }
+.side-sizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
 .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 14px; color: var(--muted); overflow: hidden; }
 .crumb { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
 .crumb.last { color: var(--fg); flex-shrink: 1; }
@@ -620,6 +630,8 @@ a.side-btn, a.btn { text-decoration: none; }
   .scrim { position: fixed; inset: 0; z-index: 30; background: rgba(20, 16, 8, .3); }
   .side-open .scrim { display: block; }
   .menu-btn { display: inline-grid; margin-left: -6px; }
+  .side-hidden .side { display: flex; }
+  .side-grip, .more.side-hide { display: none; }
   .main { padding-left: var(--sal); }
   .top { padding: var(--sat) 10px 0 16px; gap: 6px; }
   .crumb:not(.last), .sep { display: none; }
