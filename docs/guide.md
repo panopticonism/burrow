@@ -16,7 +16,7 @@ A page is made of blocks. Type `/` to pick one from a menu, or use a [Markdown s
 - code blocks with highlighting, [tables](#tables), and [dashboards](#dashboards) computed from them;
 - [mermaid](https://mermaid.js.org) diagrams, and LaTeX math (`$…$`, `$$…$$`) rendered with [KaTeX](https://katex.org).
 
-**Moving and changing blocks.** Hover a block for **⋮⋮** at its left. Drag it to move the block with what's nested under it, or click it to turn it into another kind of block, duplicate it or delete it. You can also select across blocks, copy them as Markdown, and undo or redo every change.
+**Moving and changing blocks.** Hover a block for **⋮⋮** at its left. Drag it to move the block with what's nested under it, or click it to turn it into another kind of block, duplicate it or delete it. To move several blocks at once, select across them and drag the **⋮⋮** of any of them; Duplicate and Delete in its menu work on the whole selection too. You can also copy a selection as Markdown, and undo or redo every change.
 
 **Formatting.** Text can be **bold**, *italic*, ~~struck through~~, `code`, coloured or highlighted, from the bar over selected text (⌘⇧H highlights). Colours and highlights are written as Obsidian reads them: `==text==` and `<span style="color: …">`.
 
