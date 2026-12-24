@@ -1,5 +1,6 @@
 // burrow block handle: hover a block and a ⋮⋮ shows at its left. Drag it to move the block, with
-// whatever is nested under it; click it for Turn into, Duplicate, Copy as synced block and Delete. Pointers with hover only:
+// whatever is nested under it; click it for Turn into, Duplicate, Copy as synced block and Delete.
+// A block inside a selection across blocks moves, duplicates and deletes the whole selection. Pointers with hover only:
 // a touch screen has no hover to show it. Talks to the editor through its block list and render.
 import { mk, TEXT, ID_TYPES, ID_AFTER, HEADINGS, inlineToText } from './md.js'
 import { filterItems } from './slash.js'
@@ -19,15 +20,19 @@ export function attachHandle(ed) {
 
   const off = () => ed.ro || coarse() || !root.isConnected
   const hide = () => { if (!busy && !menu) { hd.hidden = true; cur = null } }
-  const blockAt = (x, y) => {
-    const r = root.getBoundingClientRect()
-    if (y < r.top || y > r.bottom || x < r.left - 48 || x > r.right) return null
-    // the gutter left of the text counts too: look at the same height inside the editor
-    const hit = document.elementFromPoint(Math.max(x, r.left + 4), y)
+  // the page's scrolling area: wide tables and databases reach past the text column into it
+  const area = () => (root.closest('.scroll') || root).getBoundingClientRect()
+  const own = hit => {
     // inside a synced block: its own editor's handle, not this one's
     if (hit?.closest?.('.bw-editor') && hit.closest('.bw-editor') !== root) return null
     const el = hit?.closest?.('.bw-b')
     return el && root.contains(el) && !el.hidden ? el : null
+  }
+  const blockAt = (x, y) => {
+    const r = root.getBoundingClientRect(), a = area()
+    if (y < r.top || y > r.bottom || x < a.left || x > a.right) return null
+    // what's under the pointer, else the same height inside the editor (the margins count too)
+    return own(document.elementFromPoint(x, y)) || own(document.elementFromPoint(r.left + 4, y))
   }
   // the handle sits level with the top of what the block shows first: its first line of text, a
   // callout's title, a table's header row, a diagram or image's top edge. Parts that only show on hover
@@ -41,10 +46,11 @@ export function attachHandle(ed) {
       const ar = a.getBoundingClientRect(), lh = parseFloat(getComputedStyle(a).lineHeight) || 24
       // text: centred on its first line; anything else: level with its top edge
       top = a.classList.contains('bw-t') || a.classList.contains('bw-co-head') ? ar.top + Math.min(lh, ar.height) / 2 - 12 : ar.top + (a.classList.contains('bw-cell') ? Math.max(0, (ar.height - 24) / 2) : 2)
-      // a centred (fit-to-content) table: next to the table itself
-      if (a.classList.contains('bw-cell')) left = Math.max(left, (a.closest('.bw-table-box') || a).getBoundingClientRect().left)
+      // a table or database: next to it, whether it's centred in the column or wider than it
+      const box = a.classList.contains('bw-cell') ? a.closest('.bw-table-box') : el.querySelector('.bv')
+      if (box) left = box.getBoundingClientRect().left
     } else top = r.top + (parseFloat(cs.paddingTop) || 0)
-    hd.style.left = Math.round(left - 26) + 'px'
+    hd.style.left = Math.round(Math.max(area().left + 2, left - 26)) + 'px'
     hd.style.top = Math.round(top) + 'px'
     hd.hidden = false
   }
@@ -67,7 +73,16 @@ export function attachHandle(ed) {
   addEventListener('scroll', onScroll, true)
 
   // ---- the block (and its nested lines) as a slice of the editor's flat block list
-  const span = id => { const b = ed.get(id), i = b ? ed.blocks.indexOf(b) : -1; return i < 0 ? null : { i, end: ed.subtreeEnd(i) } }
+  // (or the selected blocks, when it's one of them)
+  const span = id => {
+    const b = ed.get(id), i = b ? ed.blocks.indexOf(b) : -1
+    if (i < 0) return null
+    const R = ed.selRange?.()
+    if (!R?.cross || R.native || i < R.s.i || i > R.e.i) return { i, end: ed.subtreeEnd(i) }
+    let end = R.e.i + 1
+    for (let k = R.s.i; k <= R.e.i; k++) end = Math.max(end, ed.subtreeEnd(k))
+    return { i: R.s.i, end }
+  }
 
   // ---- drag: a line shows where it lands; dropping takes the indent of the line it lands above
   let line = null
