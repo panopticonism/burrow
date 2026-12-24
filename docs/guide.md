@@ -295,6 +295,7 @@ Cells that start with `=` are formulas: `=B2*C2`, `=SUM(D2:D9)`, `=IF(D7>300, "O
 **Selecting and filling cells**, as in a spreadsheet:
 - **Select** by dragging across cells, Shift+clicking another cell, or Shift+arrow keys. A bar above the table shows the selection's **Sum**, **Average** and **Count**.
 - **Copy** gives tab-separated values that paste into Excel, Numbers or Google Sheets. **Pasting** a block of cells fills them in from the selected corner, adding rows and columns as needed; one value pasted over a selection goes into every cell. **Delete** empties the selection.
+- **Pick cells for a formula:** while writing one, click a cell to put its reference in at the cursor (`B2`), drag for a range (`B2:E2`), or click a cell in another table for `Name!B2`. Clicking again right away swaps the reference; after you type, a click moves to that cell as usual.
 - **Fill:** drag the small square on the corner of the cell you're in over the cells to fill, or press ⌘D (fill down) / ⌘R (fill right) with cells selected; Ctrl on Windows and Linux. Formulas move with each cell (`=B2*C2` becomes `=B3*C3`); `$` keeps a part fixed. On a phone, **Fill down** in the cell's menu fills the empty cells below.
 
 Table settings are kept in hidden HTML comments on their own line right above the table, so other markdown viewers ignore them:
