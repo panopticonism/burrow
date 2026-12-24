@@ -171,7 +171,9 @@ class TableMethods {
     this.fillTd = null
     const box = td?.isConnected && +td.dataset.r > 0 && td.closest('.bw-table-box'), fh = box && box.querySelector(':scope > .bw-fill')
     if (!fh) return
-    const br = box.getBoundingClientRect(), r = td.getBoundingClientRect(), wr = box.querySelector('.bw-table-wrap').getBoundingClientRect()
+    const br = box.getBoundingClientRect(), wr = box.querySelector('.bw-table-wrap').getBoundingClientRect()
+    const q = td.getBoundingClientRect(), dx = parseFloat(td.style.left) || 0 // moved left over its neighbours while edited
+    const r = { right: q.right - dx, bottom: q.bottom }
     // scrolled out of the table's frame: no handle
     if (r.right < wr.left + 4 || r.right > wr.right + 1) return fh.classList.remove('bw-on')
     this.fillTd = td
@@ -311,6 +313,9 @@ class TableMethods {
         if (c > 0) go(r, c - 1); else if (r > 0) go(r - 1, nc - 1); else this.focusIdx(this.prevVisible(i), 'end')
       } else if (c < nc - 1) go(r, c + 1)
       else { if (r === nr - 1) addRow(); go(r + 1, 0) }
+    } else if (e.key === 'Escape' && t.classList.contains('bw-fx-edit')) {
+      e.preventDefault()
+      t.blur(); getSelection().removeAllRanges()
     } else if (e.key === 'Enter') {
       e.preventDefault()
       if (e.shiftKey || e.metaKey || e.ctrlKey) return

@@ -369,6 +369,12 @@ body.bw-filling, body.bw-filling * { cursor: crosshair !important; }
 .bw-cell.bw-fx:not(.bw-fx-edit):hover::after { opacity: .75; }
 .bw-cell.bw-fx-err { color: color-mix(in srgb, var(--danger) 78%, var(--muted)); cursor: help; }
 .bw-cell.bw-fx-edit { font-family: var(--mono); font-size: .88em; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bw-table-wrap { position: relative; }
+.bw-table-wrap.bw-open { overflow: visible; }
+.bw-table .bw-cell.bw-over { white-space: pre; overflow-wrap: normal; position: relative; z-index: 3; box-shadow: none; }
+/* overflow-anchor: the browser would follow the edited cell and its box to the next row and scroll the page */
+.bw-cell.bw-over, .bw-cell.bw-over * { overflow-anchor: none; }
+.bw-over-box { overflow-anchor: none; position: absolute; z-index: 2; background: var(--bg); box-shadow: inset 0 0 0 2px var(--accent), 0 2px 8px rgb(0 0 0 / .25); border-radius: 2px; pointer-events: none; }
 .bw-fx-ref { color: var(--fx-c); font-weight: 600; }
 .bw-cell.bw-fx-hl { background-color: color-mix(in srgb, var(--fx-c) 11%, transparent) !important; }
 .bw-fx-guide { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
