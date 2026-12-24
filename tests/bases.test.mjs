@@ -1058,3 +1058,14 @@ test('deleting a property from a base', () => {
   assert.equal(removePropFromBase(base, 'nope'), base)
   assert.ok(out.startsWith('filters:\n  and:\n    - file.inFolder("P")\nformulas:\n  Late: '))
 })
+
+// ------------------------------------------------------------ the server's port
+test('filters give the rows the server gives (src/bases/tests.rs runs the same cases)', () => {
+  const { notes, cases } = JSON.parse(fs.readFileSync(new URL('./base-filters.json', import.meta.url), 'utf8'))
+  const paths = Object.keys(notes), resolvePath = makeResolver(paths)
+  const all = toNotes(paths.map(p => row(p, /^---\n([\s\S]*?\n)---/.exec(notes[p])?.[1] ?? null)), resolvePath)
+  for (const { filter, this: self = 'a.md', rows } of cases) {
+    const r = runView({ filters: filter, views: [{ type: 'table', name: 'V' }] }, all, { resolve: resolvePath, basePath: 'x.base', thisPath: self })
+    assert.deepEqual(r.view.groups.flatMap(g => g.rows.map(x => x.path)).sort(), rows, filter)
+  }
+})

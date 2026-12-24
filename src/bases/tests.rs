@@ -117,103 +117,37 @@ fn matching(files: &[(&str, &str)], this: &str, base: &str, expr: &str) -> Unsup
     res
 }
 
-const NOTES: &[(&str, &str)] = &[
-    ("a.md", "---\nstatus: done\nprio: 3\nflag: true\ntags: [work, project/alpha]\ntitle: \"Hello World\"\ndue: 2024-05-01\nempty:\n---\nbody"),
-    ("b.md", "---\nStatus: todo\nprio: \"10\"\nflag: false\ntags:\n  - '#Home'\nlist: [x, y]\ntitle: hello\ndue: 2024-06-01T10:00\n---\n"),
-    ("Sub/c.md", "---\nprio: 1.5\nlink: \"[[a]]\"\nrefs: [\"[[b]]\", plain]\nmy key: v\n---\n"),
-    ("Sub/Deep/d.md", "no front matter"),
-    ("e.md", "---\nnested:\n  x: 1\nprio: 7\ntags: work\n---\n"),
-];
+/// The same cases run against `web/bases.js` (tests/bases.test.mjs): one filter, the same rows in both.
+#[derive(serde::Deserialize)]
+struct Shared {
+    notes: std::collections::BTreeMap<String, String>,
+    cases: Vec<Case>,
+}
 
-fn m(expr: &str) -> Vec<String> {
-    matching(NOTES, "a.md", "x.base", expr).unwrap_or_else(|e| panic!("{expr}: {e}"))
+#[derive(serde::Deserialize)]
+struct Case {
+    filter: String,
+    this: Option<String>,
+    rows: Vec<String>,
+}
+
+fn shared() -> Shared {
+    serde_json::from_str(include_str!("../../tests/base-filters.json")).unwrap()
+}
+
+fn matching_shared(this: &str, expr: &str) -> Unsup<Vec<String>> {
+    let s = shared();
+    let files: Vec<(&str, &str)> = s.notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    matching(&files, this, "x.base", expr)
 }
 
 #[test]
-fn comparisons_and_literals() {
-    assert_eq!(m("status == \"done\""), ["a.md"]);
-    // Bare names and note.x are case-insensitive fallbacks (b has `Status`).
-    assert_eq!(m("note.status != \"done\""), ["Sub/Deep/d.md", "Sub/c.md", "b.md", "e.md"]);
-    assert_eq!(m("status == \"todo\""), ["b.md"]);
-    // Numbers and numeric strings compare as numbers; null comparisons are false.
-    assert_eq!(m("prio > 2"), ["a.md", "b.md", "e.md"]);
-    assert_eq!(m("prio <= 3"), ["Sub/c.md", "a.md"]);
-    assert_eq!(m("prio >= 10"), ["b.md"]);
-    assert_eq!(m("prio < 2"), ["Sub/c.md"]);
-    assert_eq!(m("prio == \"3\""), ["a.md"]);
-    assert_eq!(m("missing < 1 || missing > 1 || missing == 0"), Vec::<String>::new());
-    assert_eq!(m("missing == null").len(), 5);
-    assert_eq!(m("empty == null && file.hasProperty(\"empty\")"), ["a.md"]);
-    // Booleans, &&, ||, !, parentheses.
-    assert_eq!(m("flag == true"), ["a.md"]);
-    assert_eq!(m("!flag && prio"), ["Sub/c.md", "b.md", "e.md"]);
-    assert_eq!(m("(flag || prio == 7) && !(status == \"done\")"), ["e.md"]);
-    assert_eq!(m("note[\"my key\"] == \"v\""), ["Sub/c.md"]);
-    assert_eq!(m("true"), ["Sub/Deep/d.md", "Sub/c.md", "a.md", "b.md", "e.md"]);
-    assert_eq!(m("null"), Vec::<String>::new());
-    // Strings order with the collator (case-insensitive).
-    assert_eq!(m("title > \"Hello\""), ["a.md"]);
-    assert_eq!(m("title >= \"HELLO\""), ["a.md", "b.md"]);
-    // Dates: local vs local compares; strings in DATE_RE form parse.
-    assert_eq!(m("due > \"2024-05-15\""), ["b.md"]);
-    assert_eq!(m("due == \"2024-05-01\""), ["a.md"]);
-    // Arithmetic on numbers.
-    assert_eq!(m("prio * 2 == 14 || prio + 1 == 2.5"), ["Sub/c.md", "e.md"]);
-    assert_eq!(m("[1, 2].contains(prio - 1)"), ["a.md"]);
-}
-
-#[test]
-fn file_fields_and_methods() {
-    assert_eq!(m("file.name == \"c.md\""), ["Sub/c.md"]);
-    assert_eq!(m("file.basename == \"d\" && file.ext == \"md\""), ["Sub/Deep/d.md"]);
-    assert_eq!(m("file.folder == \"Sub\""), ["Sub/c.md"]);
-    assert_eq!(m("file.path == \"Sub/Deep/d.md\""), ["Sub/Deep/d.md"]);
-    assert_eq!(m("file.inFolder(\"Sub\")"), ["Sub/Deep/d.md", "Sub/c.md"]);
-    assert_eq!(m("file.inFolder(\"/Sub/Deep/\")"), ["Sub/Deep/d.md"]);
-    assert_eq!(m("file.inFolder(\"Su\")"), Vec::<String>::new());
-    // Tags: lists or a string, `#` dropped, case-insensitive, subtags count.
-    assert_eq!(m("file.hasTag(\"work\")"), ["a.md", "e.md"]);
-    assert_eq!(m("file.hasTag(\"project\")"), ["a.md"]);
-    assert_eq!(m("file.hasTag(\"#home\", \"nope\")"), ["b.md"]);
-    assert_eq!(m("file.hasTag(\"proj\")"), Vec::<String>::new());
-    assert_eq!(m("file.hasProperty(\"list\")"), ["b.md"]);
-    assert_eq!(m("file.hasProperty(\"STATUS\")"), ["a.md", "b.md"]);
-    // Strings and lists.
-    assert_eq!(m("title.contains(\"World\")"), ["a.md"]);
-    assert_eq!(m("title.startsWith(\"hel\")"), ["b.md"]);
-    assert_eq!(m("title.lower().startsWith(\"hel\")"), ["a.md", "b.md"]);
-    assert_eq!(m("title.endsWith(\"World\")"), ["a.md"]);
-    assert_eq!(m("list.contains(\"y\")"), ["b.md"]);
-    // A list contains an item; a string (e's `tags: work`) contains a substring.
-    assert_eq!(m("tags.contains(\"work\")"), ["a.md", "e.md"]);
-    assert_eq!(m("refs.contains(\"plain\")"), ["Sub/c.md"]);
-    assert_eq!(m("title.length == 5"), ["b.md"]);
-    // isEmpty: null, "" and [] are empty; methods on null are null.
-    assert_eq!(m("file.hasProperty(\"empty\") && empty.isEmpty() && missing.isEmpty()"), ["a.md"]);
-    assert_eq!(m("title.isEmpty()"), ["Sub/Deep/d.md", "Sub/c.md", "e.md"]);
-    assert_eq!(m("!tags.isEmpty()"), ["a.md", "b.md", "e.md"]);
-    assert_eq!(m("missing.contains(\"x\") == null"), ["Sub/Deep/d.md", "Sub/c.md", "a.md", "b.md", "e.md"]);
-    // Unknown properties are null, not errors.
-    assert_eq!(m("file.nope == null && nested.x == 1"), ["e.md"]);
-    assert_eq!(m("if(flag, prio == 3, prio == 7)"), ["a.md", "e.md"]);
-    assert_eq!(m("number(prio) == 10"), ["b.md"]);
-}
-
-#[test]
-fn links_and_this() {
-    // A link property equals link("a") and the note's own asLink().
-    assert_eq!(m("link == link(\"a\")"), ["Sub/c.md"]);
-    assert_eq!(m("link == link(\"a.md\")"), ["Sub/c.md"]);
-    assert_eq!(m("link == \"[[a]]\""), ["Sub/c.md"]);
-    assert_eq!(m("refs.contains(link(\"b\"))"), ["Sub/c.md"]);
-    assert_eq!(m("file.hasLink(\"b\")"), ["Sub/c.md"]);
-    assert_eq!(m("link == this.file.asLink()"), ["Sub/c.md"]);
-    // this: the embedding note (a.md).
-    assert_eq!(m("prio == this.prio"), ["a.md"]);
-    assert_eq!(m("this.file.name == \"a.md\" && file.name == this.file.name"), ["a.md"]);
-    assert_eq!(m("this.note.status == status"), ["a.md"]);
-    let other = matching(NOTES, "Sub/c.md", "x.base", "file.folder == this.file.folder").unwrap();
-    assert_eq!(other, ["Sub/c.md"]);
+fn filters_match_the_app() {
+    for c in shared().cases {
+        let mut got = matching_shared(c.this.as_deref().unwrap_or("a.md"), &c.filter).unwrap_or_else(|e| panic!("{}: {e}", c.filter));
+        got.sort();
+        assert_eq!(got, c.rows, "{}", c.filter);
+    }
 }
 
 #[test]
@@ -226,15 +160,15 @@ fn unsupported_is_reported() {
         "due.format(\"YYYY\") == \"2024\"",
         "title.reverse()",
     ] {
-        let r = matching(NOTES, "a.md", "x.base", e);
+        let r = matching_shared("a.md", e);
         assert!(r.is_err(), "{e} should be unsupported, got {r:?}");
     }
     // Data-dependent: date arithmetic, local vs absolute dates, date members.
     for e in ["due + \"1d\" > due", "due < file.mtime", "due.year == 2024"] {
-        assert!(matching(NOTES, "a.md", "x.base", e).is_err(), "{e}");
+        assert!(matching_shared("a.md", e).is_err(), "{e}");
     }
     // Short-circuit: never evaluated, so fine (as in JS).
-    assert_eq!(m("false && due.year == 2024"), Vec::<String>::new());
+    assert_eq!(matching_shared("a.md", "false && due.year == 2024").unwrap(), Vec::<String>::new());
 }
 
 // ---------------------------------------------------------------- the endpoint
