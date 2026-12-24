@@ -347,7 +347,7 @@ function buildShell() {
 
   const side = el('aside.side', {},
     el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), U.rootBtn,
-      iconBtn('sidebar', `Hide sidebar (${MOD}\\)`, () => U.side.toggle(), '.more.side-hide')),
+      iconBtn('sidebar', `Hide sidebar (${MOD}.)`, () => U.side.toggle(), '.more.side-hide')),
     S.remote && el('p.brand-from', { text: 'From ' + fromName(S.from) }),
     el('div.search-wrap', {}, U.search,
       manageIn(S.home) && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => pickUpload(S.home) })),
@@ -1395,7 +1395,7 @@ const KEYS = [
   ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],
 ];
 const NAV_KEYS = [
-  [MOD + 'P', 'Jump to a note'], [MOD + (isMac ? '⇧F' : 'Shift+F'), 'Search all notes'], [MOD + '\\', 'Hide or show the sidebar'],
+  [MOD + 'P', 'Jump to a note'], [MOD + (isMac ? '⇧F' : 'Shift+F'), 'Search all notes'], [MOD + '.', 'Hide or show the sidebar'],
 ];
 function helpPop(anchor) {
   if (pop && pop.anchor === anchor) return closePop();
