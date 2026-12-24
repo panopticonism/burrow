@@ -104,4 +104,25 @@ test('an open comments panel follows to the next page', async () => {
   await app.shot('comments')
 })
 
+test('hovering a block scrolled under the top bar puts nothing on the bar', async () => {
+  const long = '\n' + 'line\n\n'.repeat(40)
+  app.write('Long.md', 'First words\n' + long + '| a | b |\n| - | - |\n' + '| 1 | 2 |\n'.repeat(12) + long + '```js\n' + 'x = 1\n'.repeat(12) + '```\n' + long + '> [!note] Title\n> ' + 'text '.repeat(400) + '\n' + long)
+  await app.load('#/Long.md'); await app.see(`!!document.querySelector('.bw-table-box')`)
+  const bar = await app.box('.top')
+  const onBar = () => app.ev(`[...Array(140).keys()].flatMap(i => [4, 14, 24, 34, 44].map(y => document.elementFromPoint(${bar.x} + i * ${bar.w} / 140, y))).filter(n => n && !n.closest('.top, .side')).map(n => n.className).join()`)
+  for (const sel of ['.bw-table-box', '.bw-code-body', '.bw-co-head']) {
+    await app.ev(`(() => { const s = document.querySelector('.scroll'), b = document.querySelector('${sel}').getBoundingClientRect(); s.scrollTop += b.top - s.getBoundingClientRect().top + 24 })()`)
+    await sleep(100)
+    for (const y of [4, 20, 60]) {
+      await app.mouse('mouseMoved', bar.x + bar.w / 2, bar.y + bar.h + y + 1, { buttons: 0 }); await app.mouse('mouseMoved', bar.x + bar.w / 2 - 30, bar.y + bar.h + y, { buttons: 0 }); await sleep(250)
+      assert.equal(await onBar(), '', sel + ' ' + y)
+    }
+    await app.shot('bar' + sel)
+  }
+  await app.ev(`document.querySelector('.scroll').scrollTop = 0`); await sleep(100)
+  const p = await app.box('.bw-t')
+  await app.mouse('mouseMoved', p.x + 20, p.y + 10, { buttons: 0 })
+  await app.see(`!document.querySelector('.bw-handle').hidden`)
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
