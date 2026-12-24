@@ -3362,7 +3362,7 @@ async function openTrash(route) {
   clearTimeout(saveTimer);
   cur = null;
   leaveSettings(); // Trash replaces Settings (Settings already closes Trash when it opens)
-  histCall('close'); hideBanner(); setStatus('');
+  histCall('close'); CM.pageOpened(CMT, null); hideBanner(); setStatus('');
   U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
   if (U.shareBtn) U.shareBtn.hidden = true; // nothing to share on the Trash page
   if (U.histBtn) U.histBtn.hidden = true;
@@ -3442,7 +3442,7 @@ async function openSettings(tab, fromRoute) {
   clearTimeout(saveTimer);
   leaveTrash();
   cur = null;
-  histCall('close'); hideBanner(); setStatus('');
+  histCall('close'); CM.pageOpened(CMT, null); hideBanner(); setStatus('');
   U.page.hidden = true; U.viewer.hidden = true; U.viewer.replaceChildren(); U.empty.hidden = true;
   if (U.shareBtn) U.shareBtn.hidden = true;
   if (U.histBtn) U.histBtn.hidden = true;

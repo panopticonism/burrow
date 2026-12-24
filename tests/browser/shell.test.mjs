@@ -68,6 +68,7 @@ test('a theme picked in Settings wins over the system’s, also after a reload a
   assert.equal(await bg('body'), DARK)
   await app.click('.acct-btn')
   await app.see(`!!document.querySelector('.set-seg')`)
+  assert.equal(await app.ev(`document.querySelector('.cm-btn').offsetParent`), null, 'no Comments button in Settings')
   await app.click('.set-seg input[value=light]')
   assert.equal(await bg('body'), LIGHT)
   await app.shot('theme-light')
@@ -83,6 +84,13 @@ test('a theme picked in Settings wins over the system’s, also after a reload a
   assert.equal(await bg('body'), LIGHT)
   await app.scheme('dark')
   await until(async () => await bg('body') === DARK)
+})
+
+test('the trash has no Comments button either', async () => {
+  await app.go('Alpha.md')
+  await app.ev(`[...document.querySelectorAll('.side-btn')].find(b => b.textContent.startsWith('Trash')).click()`)
+  await app.see(`!document.querySelector('.trash-host').hidden`)
+  assert.equal(await app.ev(`document.querySelector('.cm-btn').offsetParent`), null)
 })
 
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
