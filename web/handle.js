@@ -5,9 +5,10 @@
 import { mk, TEXT, ID_TYPES, ID_AFTER, HEADINGS, inlineToText } from './md.js'
 import { filterItems } from './slash.js'
 import { coarse } from './touch.js'
+import { svgIcon } from './icons.js'
 
-const GRIP = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="5.75" cy="3.5" r="1.15"/><circle cx="10.25" cy="3.5" r="1.15"/><circle cx="5.75" cy="8" r="1.15"/><circle cx="10.25" cy="8" r="1.15"/><circle cx="5.75" cy="12.5" r="1.15"/><circle cx="10.25" cy="12.5" r="1.15"/></svg>'
-const CHEV = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>'
+const GRIP = svgIcon('<circle cx="5.75" cy="3.5" r="1.15"/><circle cx="10.25" cy="3.5" r="1.15"/><circle cx="5.75" cy="8" r="1.15"/><circle cx="10.25" cy="8" r="1.15"/><circle cx="5.75" cy="12.5" r="1.15"/><circle cx="10.25" cy="12.5" r="1.15"/>', { size: 16, solid: true })
+const CHEV = svgIcon('<path d="M6 4l4 4-4 4"/>', { size: 12, stroke: 1.6 })
 const NO_TURN = new Set(['table', 'hr'])
 
 export function attachHandle(ed) {

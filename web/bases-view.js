@@ -7,8 +7,9 @@ import { asSheet, coarse } from './touch.js'
 import { buildPicker } from './picker.js'
 import { h, parentOf, scrollParent } from './util.js'
 import { dayTitle, monthTitle } from './journal.js'
+import { svgIcon, DOTS } from './icons.js'
 
-const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
+const svg = d => svgIcon(d)
 const IC = {
   up: svg('<path d="M8 12.5v-9M4.5 7L8 3.5 11.5 7"/>'), down: svg('<path d="M8 3.5v9M4.5 9L8 12.5 11.5 9"/>'),
   plus: svg('<path d="M8 3v10M3 8h10"/>'), open: svg('<path d="M9.5 2.75h3.75v3.75M13.25 2.75L7.5 8.5"/><path d="M11.5 9.5v3a.75.75 0 0 1-.75.75h-7.5a.75.75 0 0 1-.75-.75v-7.5a.75.75 0 0 1 .75-.75h3"/>'),
@@ -17,14 +18,14 @@ const IC = {
   cards: svg('<rect x="2.25" y="2.25" width="5" height="5" rx="1"/><rect x="8.75" y="2.25" width="5" height="5" rx="1"/><rect x="2.25" y="8.75" width="5" height="5" rx="1"/><rect x="8.75" y="8.75" width="5" height="5" rx="1"/>'),
   list: svg('<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.75" cy="4" r=".5"/><circle cx="2.75" cy="8" r=".5"/><circle cx="2.75" cy="12" r=".5"/>'),
   check: svg('<path d="M3.5 8.5l3 3 6-7"/>'),
-  more: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
+  more: svgIcon(DOTS, { solid: true }),
   filter: svg('<path d="M2.5 3.5h11L9.25 8.5v4.25l-2.5 1v-5.25z"/>'),
   back: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
   clear: svg('<path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8.5h5l.5-8.5"/>'),
   rename: svg('<path d="M9.75 3.75l2.5 2.5M3 13l.6-2.6 7.4-7.4a1.06 1.06 0 0 1 1.5 0l1 1a1.06 1.06 0 0 1 0 1.5L6.1 12.9z"/>'),
   left: svg('<path d="M12.5 8h-9M7 4.5L3.5 8 7 11.5"/>'), right: svg('<path d="M3.5 8h9M9 4.5l3.5 3.5L9 11.5"/>'),
   hide: svg('<path d="M2 8s2.25-4.25 6-4.25S14 8 14 8s-2.25 4.25-6 4.25S2 8 2 8z"/><circle cx="8" cy="8" r="1.75"/><path d="M3 13L13 3"/>'),
-  grip: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="6" cy="4" r="1"/><circle cx="10" cy="4" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="6" cy="12" r="1"/><circle cx="10" cy="12" r="1"/></svg>',
+  grip: svgIcon('<circle cx="6" cy="4" r="1"/><circle cx="10" cy="4" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="6" cy="12" r="1"/><circle cx="10" cy="12" r="1"/>', { solid: true }),
   chev: svg('<path d="M4.5 6.25L8 9.75l3.5-3.5"/>'),
   props: svg('<path d="M2.5 4h2M7 4h6.5M2.5 8h6M11 8h2.5M2.5 12h2M7 12h6.5"/><circle cx="5.75" cy="4" r="1.25"/><circle cx="9.75" cy="8" r="1.25"/><circle cx="5.75" cy="12" r="1.25"/>'),
   copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75a1.25 1.25 0 0 0-1.25-1.25h-5.5A1.25 1.25 0 0 0 2.5 3.75v5.5a1.25 1.25 0 0 0 1.25 1.25H5.5"/>'),
@@ -32,8 +33,8 @@ const IC = {
   wideFull: svg('<path d="M2.75 3.5v9M13.25 3.5v9M5.5 8h5"/>'),
   code: svg('<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"/>'),
   // the page-table width icons ( editor.js): stretch out, and shrink in
-  wideOn: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4v12M17.5 4v12M5.5 10h9M8 7.5L5.5 10 8 12.5M12 7.5l2.5 2.5-2.5 2.5"/></svg>',
-  wideOff: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4v12M2.5 10h4.5M5 7.5L7.5 10 5 12.5M17.5 10H13M15 7.5L12.5 10l2.5 2.5"/></svg>',
+  wideOn: svgIcon('<path d="M2.5 4v12M17.5 4v12M5.5 10h9M8 7.5L5.5 10 8 12.5M12 7.5l2.5 2.5-2.5 2.5"/>', { stroke: 1.5, box: 20 }),
+  wideOff: svgIcon('<path d="M10 4v12M2.5 10h4.5M5 7.5L7.5 10 5 12.5M17.5 10H13M15 7.5L12.5 10l2.5 2.5"/>', { stroke: 1.5, box: 20 }),
 }
 // one glyph per property type, shown in column headers and the type menu
 const TYPE_IC = {

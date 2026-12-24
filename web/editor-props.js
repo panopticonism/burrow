@@ -5,10 +5,11 @@ import { optionColor, sanitizeHref } from './md.js'
 import { convertProp, fmAdd, fmKeyOk, fmParse, fmRemove, fmRename, fmSet, fmWithInner, orderFm, wikiTarget } from './fm.js'
 import { openMenu, openPicker, pill } from './picker.js'
 import { h } from './util.js'
+import { svgIcon } from './icons.js'
 
 let autosize, isTextField
 
-const pi = d => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const pi = d => svgIcon(d, { size: 15, stroke: 1.4 })
 export const PICON = {
   text: pi('<path d="M3 4h10M3 8h10M3 12h6"/>'),
   list: pi('<path d="M6 4h7M6 8h7M6 12h7"/><circle cx="3" cy="4" r=".6"/><circle cx="3" cy="8" r=".6"/><circle cx="3" cy="12" r=".6"/>'),
@@ -23,7 +24,7 @@ export const PICON = {
   plus: pi('<path d="M8 3.5v9M3.5 8h9"/>'),
   up: pi('<path d="M8 13V3.5M4 7.25l4-4 4 4"/>'),
   down: pi('<path d="M8 3v9.5M4 8.75l4 4 4-4"/>'),
-  grip: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor"><circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/></svg>',
+  grip: svgIcon('<circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/>', { size: 14, solid: true }),
   x: pi('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
 }
 const TYPE_ICON = { text: 'text', empty: 'text', number: 'num', link: 'link', bool: 'check', date: 'date', datetime: 'date', list: 'list', select: 'select', multi: 'multi', url: 'url' }
@@ -53,7 +54,7 @@ function fmtDate(v) {
   if (isNaN(d)) return v
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', ...(v.length > 10 ? { hour: '2-digit', minute: '2-digit' } : {}) })
 }
-export const CHEV = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>'
+export const CHEV = svgIcon('<path d="M6 4l4 4-4 4"/>', { size: 14, stroke: 1.6 })
 
 class PropsPanel {
   // ---------------------------------------------------------- properties

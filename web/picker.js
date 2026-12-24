@@ -4,12 +4,13 @@
 import { optionColor, COLORS } from './md.js'
 import { asSheet, coarse } from './touch.js'
 import { h } from './util.js'
+import { svgIcon, DOTS } from './icons.js'
 
-const svg = d => `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`
+const svg = d => svgIcon(d)
 const IC = {
   x: svg('<path d="M5 5l6 6M11 5l-6 6"/>'),
   check: svg('<path d="M3.5 8.5l3 3 6-7"/>'),
-  more: '<svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
+  more: svgIcon(DOTS, { solid: true }),
   back: svg('<path d="M10 3.5L5.5 8l4.5 4.5"/>'),
 }
 export const COLOR_LABEL = { gray: 'Gray', brown: 'Brown', orange: 'Orange', yellow: 'Yellow', green: 'Green', blue: 'Blue', purple: 'Purple', pink: 'Pink', red: 'Red' }

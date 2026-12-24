@@ -4,8 +4,9 @@
 // is selected (the selection bar of fmtbar.js isn't shown on touch screens: it'd clash with the phone's own menu). Every button acts like
 // the key it stands for, through the editor's own handlers. Talks to the editor through its public API.
 import { coarse } from './touch.js'
+import { svgIcon } from './icons.js'
 
-const svg = d => `<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const svg = d => svgIcon(d, { size: 20, stroke: 1.5, box: 20 })
 const IC = {
   outdent: svg('<path d="M9 5h8M9 10h8M9 15h8M6 7.5 3.5 10 6 12.5"/>'),
   indent: svg('<path d="M9 5h8M9 10h8M9 15h8M3.5 7.5 6 10l-2.5 2.5"/>'),

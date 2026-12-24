@@ -5,6 +5,7 @@ import { colName, formatAs, isFormula, pageStyle, pageTables, renameTable, sheet
 import { editTable, fillCells, fillDownEnd, tableCan, widthOf } from './tables.js'
 import { fmtSpec, htmlToInline, inlineToHtml, inlineToText, mk, normFmt, tableNameOk } from './md.js'
 import { h, scrollParent } from './util.js'
+import { svgIcon, DOTS, CHECK_PATH } from './icons.js'
 
 let capEmbed, onEdgeLine
 
@@ -15,12 +16,12 @@ export const cellCheck = raw => { const m = CELL_CHECK.exec(String(raw ?? '')); 
 // typed at the start of a cell: "[] ", "[ ] " or "[x] " (the space may be a no-break one)
 const TYPED_CHECK = /^\[([ xX]?)\][ \u00a0]/
 
-const CHECK = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>'
+const CHECK = svgIcon(CHECK_PATH, { size: 14, stroke: 1.8 })
 // the table menu's icons (16px, one stroke) and its row shortcuts
-const tmSvg = d => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`
+const tmSvg = d => svgIcon(d, { size: 16 })
 export const TM_IC = {
-  more: '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.5" cy="8" r="1.25"/></svg>',
-  plus: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>',
+  more: svgIcon(DOTS, { size: 16, solid: true }),
+  plus: svgIcon('<path d="M8 3.5v9M3.5 8h9"/>', { size: 12, stroke: 1.6 }),
   name: tmSvg('<path d="M2.5 3.5h6.75l4.25 4.5-4.25 4.5H2.5z"/><circle cx="5.5" cy="8" r=".9"/>'),
   fill: tmSvg('<rect x="3" y="2.5" width="10" height="4" rx="1"/><path d="M8 8.5v5M5.75 11.25 8 13.5l2.25-2.25"/>'),
   rowAbove: tmSvg('<rect x="2.5" y="8.5" width="11" height="5" rx="1"/><path d="M8 2.25v4.5M5.75 4.5h4.5"/>'),
