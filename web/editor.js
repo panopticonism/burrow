@@ -11,7 +11,7 @@ import { attachSlashMenu, openKindMenu, CALLOUTS } from './slash.js'
 import { attachMentions } from './mention.js'
 import { attachLinks } from './links.js'
 import { loadDashboard, dashboardArgs, DASHBOARDS } from './dashboards.js'
-import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, numInfo } from './formulas.js'
+import { evaluate, pageTables, hasFormulas, isFormula, tokenize, colName, evalMarkdown, FUNCTIONS, pageStyle, formatCell, numInfo, sheetText, tableIndex } from './formulas.js'
 import { editTable } from './tables.js'
 import { asSheet, coarse } from './touch.js'
 import { attachKeyBar } from './kbbar.js'
@@ -483,6 +483,7 @@ export class Editor {
     return true
   }
   destroy() {
+    this.csWatch?.(false)
     this.slash?.destroy()
     this.mention?.destroy()
     this.kbar?.destroy()
@@ -1908,8 +1909,51 @@ export class Editor {
     this.fxCell = this.fxOpened = td
     this.fxMarks()
   }
+  // A cell clicked while formula cell `fx` is being written, where a reference can go (after =, (, an
+  // operator or a comma), or right after one put in this way: its reference goes in at the caret, B2, or
+  // Name!B2 in another table; dragging makes it a range, B2:E2. -> whether it took the click
+  fxPoint(e, fx, td) {
+    const b = this.get(fx.closest('.bw-b')?.dataset.id), tb = this.get(td.closest('.bw-b')?.dataset.id)
+    if (!b || !tb || tb.type !== 'table') return false
+    const r = +fx.dataset.r, c = +fx.dataset.c, src = b.rows[r][c], at = caretOffset(fx), end = caretOffset(fx, true)
+    const pt = this.fxPt?.td === fx && this.fxPt.src === src && this.fxPt.e === at && at === end ? this.fxPt : null
+    if (!pt && (at !== end || !/(^=|[=(,;+\-*/^&<>:]\s*)$/.test(src.slice(0, at)))) return false
+    let pre = ''
+    if (tb !== b) {
+      const ts = pageTables(this.blocks), t = ts.find(x => x.id === tb.id)
+      if (!t?.name || tableIndex(ts)(t.name) !== ts.indexOf(t)) return false // no name to reach it by
+      pre = sheetText(t.name)
+    }
+    e.preventDefault()
+    this.record()
+    const s0 = pt ? pt.s : at, tail = src.slice(pt ? pt.e : at), a = { r: +td.dataset.r, c: +td.dataset.c }
+    const ref = (x, y) => colName(Math.min(x.c, y.c)) + (Math.min(x.r, y.r) + 1) + (x.r === y.r && x.c === y.c ? '' : ':' + colName(Math.max(x.c, y.c)) + (Math.max(x.r, y.r) + 1))
+    const put = to => {
+      const text = pre + ref(a, to), v = src.slice(0, s0) + text + tail
+      b.rows[r][c] = v
+      this.fxPaint(fx, v, s0 + text.length)
+      this.fxPt = { td: fx, src: v, s: s0, e: s0 + text.length }
+      this.fxMarks()
+    }
+    put(a)
+    const w = td.closest('.bw-b')
+    let last = a
+    const move = ev => {
+      if (!(ev.buttons & 1)) return up()
+      const x = ev.target.closest?.('.bw-cell') || document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.('.bw-cell')
+      if (!x || x.closest('.bw-b') !== w) return
+      const p = { r: +x.dataset.r, c: +x.dataset.c }
+      if (p.r !== last.r || p.c !== last.c) { last = p; put(p) }
+      ev.preventDefault()
+    }
+    const up = () => { document.removeEventListener('mousemove', move, true); document.removeEventListener('mouseup', up, true); this.changed() }
+    document.addEventListener('mousemove', move, true)
+    document.addEventListener('mouseup', up, true)
+    return true
+  }
   // typed into a cell: a formula is (still) being written, or the cell stopped being one
   fxTyped(td, b, v) {
+    this.fxPt = null
     if (isFormula(v)) {
       if (!td.classList.contains('bw-fx-edit')) { td.classList.add('bw-fx', 'bw-fx-edit'); td.removeAttribute('title'); this.fxCell = td }
       if (!this.composing) this.fxPaint(td, v, caretOffset(td))
@@ -3282,6 +3326,8 @@ export class Editor {
     // it (a formula or formatted number shows its result again), which can move the rows under the pointer
     // before the browser places the caret, and so put it in the cell above.
     const cd = !this.ro && e.button === 0 && e.target.closest?.('.bw-cell')
+    // writing a formula: a click on a cell puts its reference in, a drag a range (as a spreadsheet does)
+    if (cd && this.own(cd) && cd !== this.fxCell && this.fxCell?.classList.contains('bw-fx-edit') && this.fxPoint(e, this.fxCell, cd)) return
     // a drag across cells selects them; Shift+click extends the selection
     if (cd && this.own(cd) && !e.target.closest('input, button, a') && this.csDown(e, cd)) return
     const td = !this.ro && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.target.closest?.('.bw-cell')

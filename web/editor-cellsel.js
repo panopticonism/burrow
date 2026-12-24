@@ -23,6 +23,16 @@ class CellSelMethods {
     this.csPaint()
   }
   csClear() { if (this.cs) { this.cs = null; this.csPaint() } }
+  // while cells are selected: a press anywhere outside their table clears them (inside, csDown decides)
+  csWatch(on) {
+    if (on && !this.csOut) {
+      this.csOut = e => { const el = this.cs && this.els.get(this.cs.id); if (!el?.contains(e.target)) this.csClear() }
+      document.addEventListener('pointerdown', this.csOut, true)
+    } else if (!on && this.csOut) {
+      document.removeEventListener('pointerdown', this.csOut, true)
+      this.csOut = null
+    }
+  }
   cellEl(id, { r, c }) { return this.els.get(id)?.querySelector(`.bw-cell[data-r="${r}"][data-c="${c}"]`) || null }
 
   csPaint() {
@@ -30,7 +40,8 @@ class CellSelMethods {
     for (const x of this.root.querySelectorAll('.bw-csel-on')) x.classList.remove('bw-csel-on')
     this.root.querySelectorAll('.bw-cstat').forEach(x => x.remove())
     const s = this.cs, el = s && this.els.get(s.id), b = s && this.get(s.id)
-    if (!el || b?.type !== 'table') { this.cs = null; return }
+    if (!el || b?.type !== 'table') { this.cs = null; return this.csWatch(false) }
+    this.csWatch(true)
     const { r1, r2, c1, c2 } = this.csBox()
     el.classList.add('bw-csel-on')
     for (const x of el.querySelectorAll('.bw-cell')) {
