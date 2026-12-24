@@ -25,7 +25,7 @@ Every release is also published as a ready-made image for x86_64 and arm64, so t
 ```yaml
 services:
   burrow:
-    image: ghcr.io/panopticonism/burrow:0.13   # instead of build: .
+    image: ghcr.io/panopticonism/burrow:0.14   # instead of build: .
 ```
 
 Then update with `docker compose pull && docker compose up -d`.
