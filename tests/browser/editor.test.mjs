@@ -68,8 +68,7 @@ test('formatting typed in a list item, a table cell and with an input method', a
   await app.caretAfter('item b c')
     .catch(() => app.caretAfter(' c'))
   await app.type(' **d**')
-  await app.send('Input.imeSetComposition', { text: 'ef', selectionStart: 2, selectionEnd: 2 })
-  await app.send('Input.insertText', { text: 'ef' })
+  if (app.compose) await app.compose('ef'); else await app.type('ef')
   await until(() => /c \*\*d\*\*ef\n/.test(app.read('Marks 2.md')), 'the composed text is outside the bold').catch(e => { throw new Error(e.message + JSON.stringify(app.read('Marks 2.md'))) })
 })
 

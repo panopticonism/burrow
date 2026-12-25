@@ -37,7 +37,7 @@ test('a link made in the Share dialog', async () => {
 
 test('a visitor sees that page, can’t edit it, and nothing else is there', async () => {
   await app.ev(`fetch('/api/logout', { method: 'POST' }).then(r => r.status)`)
-  await app.send('Page.navigate', { url: app.base.replace(/\/$/, '') + '/s/' + link })
+  await app.nav(app.base + 's/' + link)
   await app.see(`document.querySelector('.bw-editor')?.innerText.includes('Go to the lake')`)
   await app.shot('share-visitor')
   assert.equal(await app.ev(`document.querySelector('.bw-editor').querySelectorAll('[contenteditable=true]').length`), 0)
@@ -61,7 +61,7 @@ test('an invite: the person makes an account with it and finds the page in their
   const token = await app.ev(`fetch('/api/shares').then(r => r.json()).then(l => l.find(s => s.name === 'Maja Novak').token)`)
   await app.ev(`fetch('/api/logout', { method: 'POST' }).then(r => r.status)`)
 
-  await app.send('Page.navigate', { url: app.base.replace(/\/$/, '') + '/s/' + token })
+  await app.nav(app.base + 's/' + token)
   await press('Create account')
   await app.see(`document.activeElement.autocomplete === 'name'`)
   await app.type('Maja Novak')

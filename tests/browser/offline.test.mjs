@@ -88,7 +88,7 @@ test('a restart doesn’t log anyone out', async () => {
 test('logged out meanwhile: the edit waits for the next login', async () => {
   await editOffline('F.md')
   await app.go('Other.md')
-  await app.send('Network.clearBrowserCookies')
+  await app.clearCookies()
   await app.start(); await back()
   await app.see(`!!document.querySelector('input[type=password]')`)
   assert.ok((await queue())['F.md'], 'still waiting')
@@ -100,7 +100,7 @@ test('logged out meanwhile: the edit waits for the next login', async () => {
 test('the login ends while typing, and the tab is closed at the login screen: the edit is kept', async () => {
   app.write('G.md', TEXT)
   await app.go('G.md', { fresh: true })
-  await app.send('Network.clearBrowserCookies')
+  await app.clearCookies()
   await edit('original', ' typed')
   await app.see(`!!document.querySelector('input[type=password]')`)
   await app.load(); await app.login()
