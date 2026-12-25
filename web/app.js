@@ -541,7 +541,9 @@ function restorePos(path, p = lsGet('pos', null)) {
 // Where each page was left in this tab, so Back (or a swipe back) returns to the same spot, the
 // journal's table included, rather than to the top.
 const LEFT = new Map();
-function leavePos() {
+function leavePos(to) {
+  // the next page opens to be read: the keyboard doesn't stay up over it
+  if (coarse() && cur?.path !== to && document.activeElement?.closest('.bw-editor')) document.activeElement.blur();
   const p = cur && U.scroll && position(U.scroll, cur.file ? null : editor);
   if (!p) return;
   LEFT.delete(cur.path); LEFT.set(cur.path, { path: cur.path, ...p });
@@ -1512,7 +1514,7 @@ async function mayLeave() {
 async function openNote(path, opt = {}) {
   if (!S.started) return;
   if (cur && cur.path === path && !opt.force) { closeSide(); return; }
-  leavePos();
+  leavePos(path);
   const seq = ++openSeq;
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
@@ -1869,7 +1871,7 @@ async function openPath(path, opt = {}) {
 
 async function openFile(path, opt = {}) {
   if (cur && cur.path === path && !opt.force) { closeSide(); return; }
-  leavePos();
+  leavePos(path);
   const seq = ++openSeq;
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
