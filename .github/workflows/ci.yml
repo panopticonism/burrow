@@ -30,6 +30,12 @@ jobs:
         run: |
           cargo build --locked
           for t in tests/browser/*.test.mjs; do node "$t" || exit 1; done
+      - name: Browser tests in Safari's engine
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright-core@1.66.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright-core" install --with-deps webkit
+          export NODE_PATH="$RUNNER_TEMP/pw/node_modules" BROWSER=webkit
+          for t in tests/browser/*.test.mjs; do node "$t" || exit 1; done
 
   docker:
     runs-on: ubuntu-latest
