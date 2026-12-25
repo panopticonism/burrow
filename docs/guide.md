@@ -131,7 +131,7 @@ A database's **New ▾** lists the pages in its `Templates` folder. A new row st
 A journal is a database whose pages are days, newest first. **New journal** in the **⋯** beside **New page**, or in a folder's **⋯**, makes one anywhere.
 
 - Its **New** makes a page named for today from the journal's template; rename it for another day. A day's page steps to the days before and after it.
-- Files are named by date (`Diary/2026-12-08.md`) and shown as "8 Dec 2026", day first, everywhere a page's title appears.
+- Files are named by date (`Diary/2026-12-08.md`) and shown as "Tue 8 Dec 2026", day first, everywhere a page's title appears.
 - In the sidebar the newest month's days come first, and older months and years fold away; the files stay in the one folder. The journal's table groups by month the same way, with the newest month open.
 
 On disk it's a base with `journal: true`.
