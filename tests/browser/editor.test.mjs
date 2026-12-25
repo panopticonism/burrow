@@ -129,9 +129,10 @@ test('a formula: typed, a cell clicked into it, finished with Enter, filled down
 
 test('cells selected from a formula cell: the next drag selects, and leaves the formula alone', async () => {
   const before = app.read('Sheet.md')
-  await app.drag(cell(2, 3), cell(3, 3))
+  await app.drag(cell(2, 3), cell(3, 3)); await sleep(250)
+  assert.equal(await app.ev(`getSelection().toString() + document.querySelector('.fmtbar').hidden`), 'true', 'no text selected, no formatting bar')
   await app.drag(cell(1, 1), cell(3, 1))
-  assert.equal(await app.ev(`document.querySelectorAll('.bw-csel').length`), 3)
+  await app.see(`document.querySelectorAll('.bw-csel').length === 3`)
   await sleep(1000)
   assert.equal(app.read('Sheet.md'), before)
 })
