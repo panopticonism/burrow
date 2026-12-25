@@ -37,6 +37,16 @@ test('the drawer opens from the menu button and closes on opening a page', async
   await app.see(`location.hash === '#/Page.md' && !document.querySelector('.shell').classList.contains('side-open')`)
 })
 
+test('the top bar stays on the screen, with the save status readable', async () => {
+  await app.go('Projects/Website redesign for the spring launch.md')
+  for (const t of ['Saved offline', 'Something longer than fits here']) {
+    const r = await app.ev(`(() => { const s = document.querySelector('.status'); s.textContent = ${JSON.stringify(t)}; return { right: document.querySelector('.help').getBoundingClientRect().right, cut: s.scrollWidth > s.clientWidth } })()`)
+    assert.ok(r.right <= 390, t + JSON.stringify(r))
+    assert.equal(r.cut, t !== 'Saved offline', t)
+    await app.shot('phone-status')
+  }
+})
+
 test('opening another page puts the keyboard away', async () => {
   await app.go('Page.md'); await app.caretAfter('hello')
   await app.ev(`location.hash = '#/Table.md'`); await app.see(`!!document.querySelector('.bw-table')`); await sleep(300)

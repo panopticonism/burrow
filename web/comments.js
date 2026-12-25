@@ -97,7 +97,7 @@ export async function pageOpened(ctx, path) {
   if (!path) return
   let r
   try { r = await ctx.api('GET', '/api/comments?path=' + encodeURIComponent(path)) }
-  catch { if (C.seq === seq) { C.available = false; setBtn(); if (C.panel) { C.panel.remove(); C.panel = null } } return }
+  catch (e) { if (C.seq === seq) { C.available = false; C.missed = e.status === 0; setBtn(); if (C.panel) { C.panel.remove(); C.panel = null } } return }
   if (C.seq !== seq) return
   C.available = true
   C.threads = r.threads || []
@@ -105,6 +105,8 @@ export async function pageOpened(ctx, path) {
   paint()
   if (open) show(); else if (C.panel) { C.panel.remove(); C.panel = null }
 }
+/** the server answers again: the comments it couldn't give while it was away */
+export function retry() { if (C?.missed) { C.missed = false; pageOpened(C.ctx, C.path) } }
 /** the page's text changed (typing, undo): find the threads again */
 let paintT = 0
 export function changed() { if (!C) return; clearTimeout(paintT); paintT = setTimeout(() => { paint(); if (C?.open) draw() }, 120) }
