@@ -12,12 +12,12 @@ export function dayLabel(day, { weekday = 'long', month = 'long', year = true } 
   const p = Object.fromEntries(new Intl.DateTimeFormat(undefined, o).formatToParts(dateOf(day)).map(x => [x.type, x.value]))
   return [p.weekday, p.day, p.month, p.year].filter(Boolean).join(' ')
 }
-/** a page named for a day ("2026-12-13", or "2026-12-13 2" for a second one) -> "13 Dec 2026" ("13 Dec 2026 (2)");
+/** a page named for a day ("2026-12-13", or "2026-12-13 2" for a second one) -> "Sun 13 Dec 2026" ("Sun 13 Dec 2026 (2)");
  * any other name -> null */
 export function dayTitle(name) {
   const m = /^(\d{4}-\d{2}-\d{2})(?: (\d{1,3}))?$/.exec(name)
   if (!m || ymd(dateOf(m[1])) !== m[1]) return null
-  return dayLabel(m[1], { weekday: null, month: 'short' }) + (m[2] ? ' (' + m[2] + ')' : '')
+  return dayLabel(m[1], { weekday: 'short', month: 'short' }) + (m[2] ? ' (' + m[2] + ')' : '')
 }
 
 // month names a typed date may use: the browser's language and English, short and long ("dec." -> 12)
@@ -27,7 +27,7 @@ const names = (key, n, at) => [undefined, 'en'].flatMap(loc => ['short', 'long']
   Array.from({ length: n }, (_, i) => [new Intl.DateTimeFormat(loc, { [key]: form }).format(at(i)).toLowerCase().replace(/\./g, ''), i + 1])))
 const monthWords = () => MONTHS ||= new Map(names('month', 12, i => new Date(2026, i, 1)))
 const weekdayWords = () => WEEKDAYS ||= new Set(names('weekday', 7, i => new Date(2026, 0, 4 + i)).map(([w]) => w))
-/** a day typed as dayTitle shows it ("21 Dec 2026", "Dec 21, 2026", "Monday 21 December 2026", "21 Dec 2026 (2)")
+/** a day typed as dayTitle shows it ("Mon 21 Dec 2026", "21 Dec 2026", "Dec 21, 2026", "Monday 21 December 2026", "21 Dec 2026 (2)")
  * -> the name a day's page has ("2026-12-21", "2026-12-21 2"); anything else -> null */
 export function dayFromTitle(s) {
   const m = /^(.*?)(?:\s*\((\d{1,3})\))?$/.exec(String(s).trim()), words = m[1].toLowerCase().replace(/[.,]/g, ' ').split(/\s+/).filter(Boolean)

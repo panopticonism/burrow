@@ -34,10 +34,10 @@ test('templates fill in title, date and time', () => {
 })
 
 test('day pages read as dates, day first', () => {
-  assert.equal(dayTitle('2026-12-13'), '13 Dec 2026')
+  assert.equal(dayTitle('2026-12-13'), 'Sun 13 Dec 2026')
   assert.equal(dayLabel('2026-12-13'), 'Sunday 13 December 2026')
   assert.equal(dayLabel('2026-12-13', { weekday: 'short', month: 'short', year: false }), 'Sun 13 Dec')
-  assert.equal(dayTitle('2026-12-13 2'), '13 Dec 2026 (2)')
+  assert.equal(dayTitle('2026-12-13 2'), 'Sun 13 Dec 2026 (2)')
   for (const x of ['2026-02-31', '2026-12-13 two', 'Plan', '13-12-2026']) assert.equal(dayTitle(x), null, x)
 })
 
@@ -74,5 +74,6 @@ test('a day typed as it is shown is a day again', () => {
   assert.equal(dayFromTitle(dayLabel(back)), back)
   for (const t of ['21 Dec 2026', '21 december 2026', 'Dec 21, 2026', 'Monday 21 December 2026', ' 1 jan 2027 ']) assert.ok(dayFromTitle(t), t)
   assert.equal(dayFromTitle('1 jan 2027'), '2027-01-01')
+  assert.equal(dayFromTitle('Mon 20 Dec 2026'), '2026-12-20', 'the number changed and the weekday left as it was')
   for (const t of ['31 Feb 2026', 'Dec 2026', 'Meeting 21 Dec 2026', 'Ideas', '2026-12-21', '21 Dec 26']) assert.equal(dayFromTitle(t), null, t)
 })
