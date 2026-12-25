@@ -50,7 +50,9 @@ const A = path.join(tmp, 'notes'), B = path.join(tmp, 'restored'), PNG = Buffer.
 const OWNER = ['/api/tree', '/api/note?path=Trips%2FPlan.md', '/api/note?path=%C3%86bler%20og%20p%C3%A6rer.md', '/api/history?path=Trips%2FPlan.md', '/api/comments?path=Trips%2FPlan.md',
   '/api/trash', '/api/favorites', '/api/shares', '/api/users', '/api/settings', '/api/claude', '/api/props', '/api/search?q=text', '/api/inbox', '/api/fed', '/api/remote']
 const MAJA = ['/api/me', '/api/tree', '/api/note?path=My%20notes%2FDiary.md', '/api/note?path=Trips%2FPlan.md', '/api/inbox', '/api/favorites']
-const answers = async (who, urls) => Object.fromEntries(await Promise.all(urls.map(async u => { const r = await who.raw('GET', u); return [u, [r.status, (await r.text()).replaceAll(who.server.base.slice(7), 'ADDRESS').replace(/burrow-backup-\w+\/\w+/, 'FOLDER')]] })))
+// tar keeps whole seconds, and on Linux a copy is a newly created file
+const FILE_TIMES = /"mtime":(\d+)\d{3},"ctime":\d+/g
+const answers = async (who, urls) => Object.fromEntries(await Promise.all(urls.map(async u => { const r = await who.raw('GET', u); return [u, [r.status, (await r.text()).replaceAll(who.server.base.slice(7), 'ADDRESS').replace(/burrow-backup-\w+\/\w+/, 'FOLDER').replace(FILE_TIMES, '"mtime":$1')]] })))
 
 let owner, maja, link, claude, was, one
 before(async () => {
