@@ -37,6 +37,12 @@ test('the drawer opens from the menu button and closes on opening a page', async
   await app.see(`location.hash === '#/Page.md' && !document.querySelector('.shell').classList.contains('side-open')`)
 })
 
+test('opening another page puts the keyboard away', async () => {
+  await app.go('Page.md'); await app.caretAfter('hello')
+  await app.ev(`location.hash = '#/Table.md'`); await app.see(`!!document.querySelector('.bw-table')`); await sleep(300)
+  assert.equal(await app.ev(`!!document.activeElement.closest('.bw-editor')`), false)
+})
+
 // iOS makes the first tap a hover when hovering reveals something
 test('nothing appears over a table by hovering', async () => {
   const c = await app.box('.bw-cell')
