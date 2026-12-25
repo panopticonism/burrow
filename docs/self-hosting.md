@@ -30,7 +30,27 @@ services:
 
 Then update with `docker compose pull && docker compose up -d`.
 
-**Back up** the whole `notes/` folder, including the hidden `notes/.burrow/`: it holds history, trash, share links, accounts and everyone's private notes (see **Storage layout**).
+### Back up and restore
+
+Back up the whole `notes/` folder, including the hidden `notes/.burrow/`: it holds history, trash, share links, accounts and everyone's private notes (see **Storage layout**). Burrow can keep running meanwhile:
+
+```sh
+sudo tar -czpf burrow-backup.tar.gz notes
+```
+
+The archive holds private notes and working share links, so keep it somewhere safe. Keep a copy of `.env` too; a password set there isn't in `notes/`.
+
+To restore, on the same server or a new one, unpack it where `docker-compose.yml` is, with Burrow stopped:
+
+```sh
+docker compose down
+mv notes notes-old            # if there is one
+sudo tar -xzpf burrow-backup.tar.gz
+sudo chown -R 1000:1000 notes # the UID:GID in .env
+docker compose up -d
+```
+
+Passwords, links and logins work as before.
 
 Put burrow behind a reverse proxy with HTTPS (Caddy, nginx, Traefik) before sharing links publicly, and set `BURROW_SECURE_COOKIES=true` and `BURROW_TRUST_PROXY=1` there. Share links carry their access token in the URL.
 
@@ -71,7 +91,11 @@ notes/
     ├── trash/                 # deleted items, each with a .json record of where it came from
     ├── spaces/<user id>/      # each user's private My notes
     ├── spaces-trash/<user id>/# what a user deleted from their own notes
-    ├── shares.json            # account shares, invites and links (passwords as salted hashes)
+    ├── shares.json            # invites and links (passwords as salted hashes)
+    ├── grants.json            # what's shared with each account
+    ├── locks.json             # locked folders (passwords as salted hashes)
+    ├── favorites/             # each account's favorites
+    ├── inbox.json, reminders.json, push.json  # inboxes, reminders and notifications
     ├── users.json             # accounts, your profile and the sign-up switch
     ├── sessions.json          # logins (tokens as SHA-256 hashes)
     ├── mcp.json               # Claude connections (tokens as SHA-256 hashes)

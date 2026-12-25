@@ -26,10 +26,10 @@ jobs:
           node-version: 22
       - name: Frontend tests
         run: for t in tests/*.test.mjs; do node "$t" || exit 1; done
-      - name: Browser tests
+      - name: Backup and browser tests
         run: |
           cargo build --locked
-          for t in tests/browser/*.test.mjs; do node "$t" || exit 1; done
+          for t in tests/server/*.test.mjs tests/browser/*.test.mjs; do node "$t" || exit 1; done
       - name: Browser tests in Safari's engine
         run: |
           npm install --prefix "$RUNNER_TEMP/pw" playwright-core@1.66.1
