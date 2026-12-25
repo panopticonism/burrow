@@ -29,13 +29,14 @@
 }
 .sw-item[aria-selected=true] { background: var(--accent-tint); }
 .sw-item[aria-selected=true] .sw-ico { color: var(--accent); }
+.sw-item[aria-selected=true] .sw-path { color: color-mix(in srgb, var(--fg) 80%, transparent); }
 .sw-item .sw-ico { display: grid; place-items: center; color: var(--muted); flex: none; }
 .sw-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sw-item.file .sw-title { color: var(--muted); }
 .sw-item.file[aria-selected=true] .sw-title { color: var(--fg); }
 .sw-path {
   flex: 1 1 0; min-width: 40px; margin-left: auto; text-align: right; direction: rtl;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--faint);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted);
 }
 .sw-path > * { direction: ltr; unicode-bidi: isolate; }
 .sw mark { background: none; color: inherit; font-weight: 650; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent); text-decoration-thickness: 2px; text-underline-offset: 3px; }

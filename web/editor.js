@@ -1456,12 +1456,13 @@ export class Editor {
     let ref = root.firstChild
     for (const n of nodes) { if (n === ref) ref = ref.nextSibling; else root.insertBefore(n, ref) }
     while (ref) { const nx = ref.nextSibling; ref.remove(); ref = nx }
-    if (ro) { root.removeAttribute('contenteditable'); root.removeAttribute('role'); root.removeAttribute('aria-multiline') } else {
+    if (ro) { root.removeAttribute('contenteditable'); root.removeAttribute('role'); root.removeAttribute('aria-multiline'); root.removeAttribute('aria-label') } else {
       root.contentEditable = 'true'
       this.dashSel = false
       root.spellcheck = true
       root.setAttribute('role', 'textbox')
       root.setAttribute('aria-multiline', 'true')
+      root.setAttribute('aria-label', 'Page content')
     }
     root.classList.toggle('bw-ro', ro)
     root.classList.toggle('bw-blank', this.blocks.length === 1 && this.blocks[0].type === 'p' && !this.blocks[0].text)
@@ -1495,15 +1496,19 @@ export class Editor {
       if (b.type === 'toggle') {
         g = h('button', 'bw-mark bw-tog')
         g.type = 'button'
-        g.tabIndex = -1
+        if (!ro) g.tabIndex = -1
         g.setAttribute('aria-expanded', String(!!b.open))
-        g.setAttribute('aria-label', b.open ? 'Collapse' : 'Expand')
+        g.setAttribute('aria-label', 'Toggle')
         w.classList.toggle('bw-open', !!b.open)
       }
       if (g) { g.contentEditable = 'false'; w.append(g) }
       const t = h('div', 'bw-t')
       fillText(t, b.text)
       t.dataset.ph = PH[b.type]
+      if (/^h[1-6]$/.test(b.type)) { t.setAttribute('role', 'heading'); t.setAttribute('aria-level', b.type[1]) }
+      // a checkbox or toggle is called by its text
+      const own = b.type === 'todo' ? g.firstChild : b.type === 'toggle' ? g : null
+      if (own) { t.id = 'bw-t-' + b.id; own.setAttribute('aria-labelledby', t.id) }
       w.append(t)
       return w
     }
@@ -1549,7 +1554,7 @@ export class Editor {
       if (!ro) f.tabIndex = -1
       f.innerHTML = CHEV
       f.setAttribute('aria-expanded', String(open))
-      f.setAttribute('aria-label', open ? 'Collapse' : 'Expand')
+      f.setAttribute('aria-label', inlineToText(b.title || '') || coLabel(b))
       head.append(f)
     }
     const t = h('div', 'bw-t')

@@ -324,7 +324,7 @@ function shareDialog(path, isDir) {
     const others = all.filter(s => isPerson(s) && !has.has(s.token)).sort((a, b) => a.name.localeCompare(b.name));
     const n = s => sharesItems(s).length;
     const add = dropdown([...others.map(s => [s.token, s.name, n(s) ? n(s) + ' item' + (n(s) === 1 ? '' : 's') : 'Nothing yet']), ...(others.length ? [null] : []), ['new', 'New invite']],
-      { placeholder: others.length ? 'Add to an invite' : 'Invite someone', label: 'Add to an invite', cls: 'dd-add' });
+      { placeholder: others.length ? 'Add to an invite' : 'Invite someone', label: others.length ? 'Add to an invite' : 'Invite someone', cls: 'dd-add' });
     add.addEventListener('change', async () => {
       const v = add.value; add.value = null;
       if (v === 'new') return openNew();
