@@ -320,7 +320,7 @@ function buildShell() {
   U.search = el('button.search-btn', { type: 'button', 'aria-label': 'Search notes', 'aria-keyshortcuts': isMac ? 'Meta+Shift+F' : 'Control+Shift+F', onclick: () => { closeSide(); openSearch(); } },
     el('span.search-icon', { html: I.search }), el('span.search-ph', { text: 'Search' }), el('kbd.search-kbd', { text: isMac ? '⌘⇧F' : 'Ctrl+⇧F' }));
   U.tree = el('nav.tree', { 'aria-label': 'Pages' });
-  U.title = el('input.title', { type: 'text', placeholder: 'Untitled', 'aria-label': 'Page title', spellcheck: 'false' });
+  U.title = el('textarea.title', { rows: 1, placeholder: 'Untitled', 'aria-label': 'Page title', spellcheck: 'false' });
   U.host = el('div.editor-host');
   U.crumbs = el('nav.crumbs', { 'aria-label': 'Breadcrumb' });
   U.status = el('span.status', { 'aria-live': 'polite' });
@@ -1568,7 +1568,7 @@ function updateHeader() {
   // a database (a base in its own folder) is called by its name, like its sidebar row
   const t = cur.file && !isLead(cur.path) ? base(cur.path) : shown(isNotePath(cur.path) ? pageName(cur.path) : base(cur.path).replace(/\.(md|base)$/i, ''));
   // the title field belongs to one page: a new page replaces its text even while it has the cursor
-  if (!cur.file && (document.activeElement !== U.title || U.title.dataset.path !== cur.path)) { U.title.value = t; U.title.dataset.path = cur.path; }
+  if (!cur.file && (document.activeElement !== U.title || U.title.dataset.path !== cur.path)) { setTitle(t); U.title.dataset.path = cur.path; }
   paintDaybar();
   document.title = S.fileShare && (S.rootFile || !cur.file) ? t : t + ' · ' + (S.token ? shareTitle() : 'Burrow');
   if (U.shareBtn) U.shareBtn.disabled = false;
@@ -2077,11 +2077,22 @@ window.addEventListener('drop', e => {
 
 // ---------- title ----------
 let titleP = null;
+// a long title wraps: the field is as tall as its text
+function fitTitle() { const t = U.title; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
+function setTitle(v) { U.title.value = v; fitTitle(); }
 function bindTitle() {
+  U.title.addEventListener('input', () => {
+    const t = U.title, at = t.selectionStart;
+    if (/[\r\n]/.test(t.value)) { t.value = t.value.replace(/[\r\n]/g, ' '); t.setSelectionRange(at, at); } // pasted
+    fitTitle();
+  });
+  let w = 0;
+  new ResizeObserver(() => { if (U.title.offsetWidth !== w) { w = U.title.offsetWidth; fitTitle(); } }).observe(U.title);
   U.title.addEventListener('keydown', e => {
+    if (e.isComposing) return;
     if (e.key === 'Enter') { e.preventDefault(); commitTitle().then(() => editor && editor.focusStart()); }
-    else if (e.key === 'Escape') { U.title.value = cur ? shown(pageName(cur.path)) : ''; U.title.blur(); }
-    else if (e.key === 'ArrowDown' && editor) { e.preventDefault(); editor.focusStart(); }
+    else if (e.key === 'Escape') { setTitle(cur ? shown(pageName(cur.path)) : ''); U.title.blur(); }
+    else if (e.key === 'ArrowDown' && editor && (U.title.selectionEnd === U.title.value.length || U.title.offsetHeight < 1.9 * parseFloat(getComputedStyle(U.title).lineHeight))) { e.preventDefault(); editor.focusStart(); }
   });
   U.title.addEventListener('blur', () => commitTitle());
 }
@@ -2146,10 +2157,10 @@ function commitTitle() {
     let v = cleanName(U.title.value);
     if (dayTitle(old)) v = dayFromTitle(v) || v;
     // a day's readable title left as it is keeps the file's name (2026-12-13)
-    if (!v || v === old || v === was) { U.title.value = was; return; }
+    if (!v || v === old || v === was) { setTitle(was); return; }
     // a page with subpages: its folder and the page are renamed together
     const ok = isLead(cur.path) ? await renameLead(cur.path, v) : !!(await renamePage(cur.path, v));
-    U.title.value = ok ? shown(v) : was;
+    setTitle(ok ? shown(v) : was);
     if (ok && cur) U.title.dataset.path = cur.path;
   })().finally(() => { titleP = null; });
   return titleP;
@@ -2463,6 +2474,9 @@ function openSwitcher() { switcherMod().then(m => S.started && m.open(NAV), e =>
 function openSearch(q) { searchMod().then(m => S.started && m.open(NAV, q), e => toastErr(e, 'Couldn’t open search.')); }
 
 // ---------- global ----------
+// Safari sends the key that ends an input method (Enter on a Japanese word) after it has ended, told only by its
+// key code: not ours to act on. Android has that code on every key, as 'Unidentified'.
+window.addEventListener('keydown', e => { if (e.keyCode === 229 && !e.isComposing && e.key !== 'Unidentified') e.stopImmediatePropagation(); }, true);
 // ⌘P / ⌘O and ⌘⇧F, also from inside the editor (capture: before anything else sees them).
 window.addEventListener('keydown', e => {
   if (!S.started || e.altKey || !(isMac ? e.metaKey : e.ctrlKey)) return;
@@ -2477,9 +2491,6 @@ window.addEventListener('keydown', e => {
 }, true);
 window.addEventListener('keydown', e => {
   if (!S.started) return;
-// Safari sends the key that ends an input method (Enter on a Japanese word) after it has ended, told only by its
-// key code: not ours to act on. Android has that code on every key, as 'Unidentified'.
-window.addEventListener('keydown', e => { if (e.keyCode === 229 && !e.isComposing && e.key !== 'Unidentified') e.stopImmediatePropagation(); }, true);
   if (U.side && isToggleKey(e, isMac)) { e.preventDefault(); return U.side.toggle(); }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
     e.preventDefault();

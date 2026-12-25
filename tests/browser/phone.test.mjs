@@ -1,7 +1,7 @@
 // node tests/browser/phone.test.mjs: a phone-sized touch screen (Chrome's, so not iOS keyboard or scroll bugs)
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { open, sleep } from './app.mjs'
+import { open, sleep, until } from './app.mjs'
 
 let app
 before(async () => {
@@ -45,6 +45,24 @@ test('the top bar stays on the screen, with the save status readable', async () 
     assert.equal(r.cut, t !== 'Saved offline', t)
     await app.shot('phone-status')
   }
+})
+
+test('a long page title wraps, and stays one line of text', async () => {
+  await app.go('Projects/Website redesign for the spring launch.md')
+  const h = () => app.ev(`(() => { const t = document.querySelector('.title'); return { h: t.clientHeight, all: t.scrollHeight <= t.clientHeight + 1 && t.scrollWidth <= t.clientWidth, line: parseFloat(getComputedStyle(t).lineHeight) } })()`)
+  const long = await h()
+  assert.ok(long.all && long.h > 1.8 * long.line, JSON.stringify(long))
+  await app.shot('phone-title')
+  await app.go('Page.md')
+  const short = await h()
+  assert.ok(short.h < 1.8 * short.line, JSON.stringify(short))
+  await app.click('.title'); await app.key('End')
+  await app.type(' that grows and grows while you type')
+  assert.ok((await h()).h > 1.8 * short.line)
+  await app.key('Enter')
+  await until(() => app.has('Page that grows and grows while you type.md'))
+  await app.ev(`document.activeElement.blur()`)
+  await app.write('Page.md', 'hello\n')
 })
 
 test('opening another page puts the keyboard away', async () => {
