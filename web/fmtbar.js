@@ -109,7 +109,7 @@ export function attachFmtBar(editor) {
   // where the selection is: shown for text in the page's blocks, cells and callout titles, not code or formulas
   function update() {
     clearTimeout(timer)
-    if (down || !root.isConnected) return hide()
+    if (down || editor.cs || !root.isConnected) return hide()
     const s = getSelection(), a = document.activeElement, ro = editor.readOnly
     if (ro && !canComment()) return hide()
     if (!s.rangeCount || s.isCollapsed || (!ro && !(a === root || (root.contains(a) && a.matches('.bw-cell, .bw-co-title'))))) return hide()

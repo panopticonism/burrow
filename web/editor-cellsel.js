@@ -114,6 +114,7 @@ class CellSelMethods {
     }
     this.csClear()
     const start = at(td)
+    const caret = () => { if (this.cs?.id === id) getSelection().collapse(this.cellEl(id, start) || td, 0) }
     const move = ev => {
       if (!(ev.buttons & 1)) return up()
       const x = cellOf(document.elementFromPoint(ev.clientX, ev.clientY))
@@ -122,9 +123,13 @@ class CellSelMethods {
       if (!this.cs && p.r === start.r && p.c === start.c) return
       ev.preventDefault()
       if (!this.cs || this.cs.b.r !== p.r || this.cs.b.c !== p.c) this.csSet(id, start, p)
-      if (this.cs) getSelection().collapse(this.cellEl(id, start) || td, 0)
+      caret()
     }
-    const up = () => { document.removeEventListener('mousemove', move, true); document.removeEventListener('mouseup', up, true) }
+    const up = () => {
+      document.removeEventListener('mousemove', move, true)
+      document.removeEventListener('mouseup', up, true)
+      setTimeout(caret) // Safari goes on selecting the first cell's text until the button is up
+    }
     document.addEventListener('mousemove', move, true)
     document.addEventListener('mouseup', up, true)
     return false
