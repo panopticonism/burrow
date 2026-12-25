@@ -72,6 +72,24 @@ test('formatting typed in a list item, a table cell and with an input method', a
   await until(() => /c \*\*d\*\*ef\n/.test(app.read('Marks 2.md')), 'the composed text is outside the bold').catch(e => { throw new Error(e.message + JSON.stringify(app.read('Marks 2.md'))) })
 })
 
+test('marks typed with dead keys (a Danish `), and the key that ends an input method', async () => {
+  app.write('Dead.md', 'start\n\n| A | B |\n| --- | --- |\n| x | y |\n| z | w |\n')
+  await app.go('Dead.md', { fresh: true })
+  if (app.compose) {
+    await app.caretAfter('start')
+    await app.type(' '); await app.compose('`'); await app.type('code'); await app.compose('`'); await app.type(' after')
+    await app.see(`document.querySelector('.bw-t code')?.textContent === 'code'`)
+    await until(() => app.read('Dead.md').startsWith('start `code` after\n'))
+    await app.key('z', app.mod); await app.key('z', app.mod)
+    await app.see(`!document.querySelector('.bw-t code') && document.querySelector('.bw-t').textContent.trim() === 'start \`code\`'`)
+  }
+  // Safari sends it after the composition, with only its key code to tell
+  await app.caretAfter('x')
+  const enter = code => app.ev(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: ${code}, bubbles: true, cancelable: true })), document.activeElement.textContent`)
+  assert.equal(await enter(229), 'x')
+  assert.equal(await enter(13), 'z')
+})
+
 test('the slash menu inserts a block', async () => {
   await app.go('Start.md')
   await app.caretAfter('second line')
