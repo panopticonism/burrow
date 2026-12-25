@@ -11,6 +11,7 @@ before(async () => {
     'Projects/Quarterly report.md': '---\nstatus: Done\n---\n',
     'Projects/Website redesign for the spring launch.md': '---\nstatus: Planned\n---\n',
     'Page.md': 'hello\n',
+    'Wide.md': '| Item | Qty | Price |\n| - | - | - |\n| Milk | 2 | 10 |\n| Bread | 3 | 20 |\n\nafter\n',
     'Table.md': '| a | b |\n| - | - |\n| 1 | 2 |\n',
   }, { mobile: true })
 })
@@ -69,6 +70,15 @@ test('opening another page puts the keyboard away', async () => {
   await app.go('Page.md'); await app.caretAfter('hello')
   await app.ev(`location.hash = '#/Table.md'`); await app.see(`!!document.querySelector('.bw-table')`); await sleep(300)
   assert.equal(await app.ev(`!!document.activeElement.closest('.bw-editor')`), false)
+})
+
+test('a column is picked by its letter', async () => {
+  await app.go('Wide.md')
+  await app.click('.bw-cell[data-r="1"][data-c="1"]')
+  await app.click('.bw-fx-col[data-c="1"]')
+  assert.match(await app.text('.bw-cstat'), /Sum\s*5/)
+  await app.shot('phone-column')
+  await app.go('Table.md') // the next test looks at a table nobody is in
 })
 
 // iOS makes the first tap a hover when hovering reveals something

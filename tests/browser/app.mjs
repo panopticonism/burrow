@@ -73,7 +73,7 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
   }
   const login = () => ev(`fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: '${PW}' }) }).then(r => r.status)`)
   const hash = p => '#/' + p.split('/').map(encodeURIComponent).join('/')
-  const shown = p => see(`location.hash === ${JSON.stringify(hash(p))} && !!document.querySelector('.bw-editor') && document.querySelector('.bw-editor').offsetParent !== null || !!document.querySelector('.bv-wrap, .bv-table')`)
+  const shown = p => see(`location.hash === ${JSON.stringify(hash(p))} && document.querySelector('.title')?.dataset.path === ${JSON.stringify(p)} && !!document.querySelector('.bw-editor')?.offsetParent || !!document.querySelector('.bv-wrap, .bv-table')`)
   // follow a link in the app; `fresh` loads the whole app at that page, as a new tab does
   const go = async (p, { fresh = false } = {}) => {
     if (fresh) await load(hash(p)); else await ev(`location.hash = ${JSON.stringify(hash(p))}`)

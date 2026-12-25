@@ -19,10 +19,12 @@ export async function launch({ width, height, mobile }) {
     key: (name, mods) => page.keyboard.press([...mods.split(' ').filter(Boolean).map(m => NAMES[m]), name].join('+')),
     char: c => page.keyboard.type(c),
     compose: null, // Playwright has no input method
-    mouse: async (kind, x, y, { clickCount = 1 } = {}) => {
+    mouse: async (kind, x, y, { clickCount = 1, shift = false } = {}) => {
+      if (shift) await page.keyboard.down('Shift')
       await page.mouse.move(x, y)
       if (kind === 'mousePressed') await page.mouse.down({ clickCount })
       if (kind === 'mouseReleased') await page.mouse.up({ clickCount })
+      if (shift) await page.keyboard.up('Shift')
     },
     scheme: v => page.emulateMedia({ colorScheme: v }),
     clearCookies: () => context.clearCookies(),

@@ -58,7 +58,7 @@ export async function launch({ tmp, width, height, mobile, until, exited }) {
       await send('Input.imeSetComposition', { text: t, selectionStart: t.length, selectionEnd: t.length })
       await send('Input.insertText', { text: t })
     },
-    mouse: (kind, x, y, o = {}) => send('Input.dispatchMouseEvent', { type: kind, x, y, button: 'left', buttons: kind === 'mouseReleased' ? 0 : 1, clickCount: 1, ...o }),
+    mouse: (kind, x, y, { shift, ...o } = {}) => send('Input.dispatchMouseEvent', { modifiers: shift ? 8 : 0, type: kind, x, y, button: 'left', buttons: kind === 'mouseReleased' ? 0 : 1, clickCount: 1, ...o }),
     scheme: v => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: v }] }),
     clearCookies: () => send('Network.clearBrowserCookies'),
     shot: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'),

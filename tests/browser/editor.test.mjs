@@ -146,6 +146,45 @@ test('dragging over cells selects them and shows their sum; a click outside lets
   assert.equal(await app.ev(`document.querySelectorAll('.bw-csel').length`), 0)
 })
 
+test('a column’s letter and a row’s number select it: filled, extended, emptied below the header', async () => {
+  app.write('Labels.md', '| Item | Qty | Price | Total |\n| --- | --- | --- | --- |\n| Milk | 2 | 10 | =B2*C2 |\n| Bread | 3 | 20 |  |\n| Eggs | 4 | 30 |  |\n')
+  await app.go('Labels.md')
+  const col = c => `.bw-fx-col[data-c="${c}"]`, row = r => `.bw-fx-row[data-r="${r}"]`
+  const picked = () => app.ev(`[...document.querySelectorAll('.bw-csel')].map(x => 'ABCD'[x.dataset.c] + (+x.dataset.r + 1)).join(' ')`)
+  const y = () => app.ev(`document.querySelector('${cell(1, 0)}').getBoundingClientRect().top`)
+  const still = await y()
+  await app.click(cell(1, 0))
+  await app.click(col(1))
+  assert.equal(await picked(), 'B2 B3 B4')
+  assert.match(await app.text('.bw-cstat'), /Sum\s*9/)
+  await app.click(col(2), { shift: true })
+  assert.equal(await picked(), 'B2 C2 B3 C3 B4 C4')
+  await app.shot('labels')
+  await app.drag(row(1), row(2))
+  assert.equal(await picked(), 'A2 B2 C2 D2 A3 B3 C3 D3')
+  assert.equal(await y(), still, 'nothing moved')
+  await app.click(col(3)); await app.key('d', app.mod)
+  await until(() => app.read('Labels.md').includes('| Eggs | 4 | 30 | =B4*C4 |'))
+  await app.click(col(2)); await app.key('Delete')
+  await until(() => /\| Price \|[\s\S]*\| Milk \| 2 \| +\|/.test(app.read('Labels.md')))
+  await app.click('.title')
+  await app.see(`!document.querySelector('.bw-fx-guide') && !document.querySelector('.bw-csel')`)
+})
+
+test('writing a formula, a letter or number puts the column or row in, without the formula’s own cell', async () => {
+  app.write('Refs.md', '| Item | Qty | Price | Total |\n| --- | --- | --- | --- |\n| Milk | 2 | 10 |  |\n| Bread | 3 | 20 |  |\n| Eggs | 4 | 30 |  |\n')
+  await app.go('Refs.md')
+  const put = async (r, label, ref, shows) => {
+    await app.click(cell(r, 3)); await app.type('=SUM('); await app.click(label)
+    await app.see(`document.querySelector('${cell(r, 3)}').textContent === '=SUM(${ref}'`)
+    await app.type(')'); await app.key('Enter')
+    await app.see(`document.querySelector('${cell(r, 3)}').innerText === '${shows}'`)
+  }
+  await put(1, '.bw-fx-col[data-c="1"]', 'B:B', '9')
+  await put(2, '.bw-fx-row[data-r="2"]', 'A3:C3', '23')
+  await put(3, '.bw-fx-col[data-c="3"]', 'D2:D3', '32')
+})
+
 test('numbers stand to the right in a table with formulas, once their cell is left; not in a plain table', async () => {
   app.write('Align.md', '| Item | Qty | Total |\n| --- | --- | --- |\n| Milk | 2 | =B2*2 |\n| Bread |  |  |\n\n| No | Name |\n| --- | --- |\n| 1 | Anna |\n')
   await app.go('Align.md', { fresh: true })
