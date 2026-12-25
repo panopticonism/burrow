@@ -109,7 +109,8 @@ export function open(ctx, query) {
   const filters = el('div.sx-filters', {},
     fbtn(I.folder, 'Folder', pickFolder), fbtn(TAG, 'Tag', pickTag), fbtn(PROP, 'Property', pickProp), chips)
   const list = el('div.sx-list', { id: 'sx-list', role: 'listbox', 'aria-label': 'Results' })
-  const body = el('div.sx-body', {}, list)
+  const extra = el('div') // below the results: the syntax examples
+  const body = el('div.sx-body', {}, list, extra)
   const k = (keys, text) => el('span.sw-hint', {}, ...keys.map(t => el('kbd', { text: t })), text)
   const foot = el('footer.sx-foot', { 'aria-hidden': 'true' }, k(['↑', '↓'], 'Move'), k(['↵'], 'Open'), el('span.grow'), el('span.sx-took'), k(['esc'], 'Close'))
   const dlg = el('dialog.sx', { 'aria-label': 'Search' },
@@ -200,9 +201,10 @@ export function open(ctx, query) {
       el('button.sx-chip.code', { type: 'button', text: t, onclick: () => { input.value = withToken(input.value, t); if (!coarse()) input.focus(); run() } }),
       el('span', { text: d }))))
     const rec = recent.length > 0 && el('section.sx-sec', {},
-      el('h3', { text: 'Recent searches' }),
+      el('h3', { text: 'Recent searches', role: 'presentation' }),
       ...recent.map(q => item(el('div.sx-item.sx-recent', {}, el('span.sx-ico', { html: I.clock }), el('span.sx-name', { text: q })), () => { input.value = q + ' '; if (!coarse()) input.focus(); run() })))
-    list.replaceChildren(...[rec, el('section.sx-sec', {}, el('h3', { text: 'Search syntax' }), ex)].filter(Boolean))
+    list.replaceChildren(...[rec].filter(Boolean))
+    extra.replaceChildren(el('section.sx-sec', {}, el('h3', { text: 'Search syntax' }), ex))
     foot.querySelector('.sx-took').textContent = ''
     select(0, false)
     if (!recent.length) { x.sel = -1; input.removeAttribute('aria-activedescendant') }
@@ -226,6 +228,7 @@ export function open(ctx, query) {
     const q = input.value.trim(), seq = ++x.seq
     dlg.classList.toggle('idle', !q)
     if (!q) { loading(false); drawEmpty(); return }
+    extra.replaceChildren()
     loading(true)
     let r
     try { r = await ctx.api('GET', '/api/search?q=' + encodeURIComponent(q) + '&limit=50') }

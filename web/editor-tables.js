@@ -247,7 +247,7 @@ class TableMethods {
     x.checked = k.on
     x.dataset.mark = k.mark
     x.disabled = this.ro
-    x.setAttribute('aria-label', 'Done')
+    x.setAttribute('aria-label', inlineToText(k.rest).trim() || 'Done')
     w.append(x)
     td.prepend(w)
   }

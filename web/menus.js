@@ -40,6 +40,7 @@ export function dropdown(options, { value, label, disabled, placeholder, cls } =
     const o = opts.find(x => x[0] === v);
     txt.textContent = o ? o[1] : placeholder || opts[0][1];
     btn.classList.toggle('dd-ph', !o && !!placeholder);
+    if (label) btn.setAttribute('aria-label', o ? label + ': ' + o[1] : label);
   };
   Object.defineProperty(btn, 'value', { get: () => val, set });
   set(val);

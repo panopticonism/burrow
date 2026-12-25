@@ -190,7 +190,7 @@ function drawList() {
   let last = null
   vs.forEach((v, i) => {
     const t = v.ts, d = dayName(t), older = x.list[i + 1]
-    if (d !== last) kids.push(el('h3.hp-day', { text: last = d }))
+    if (d !== last) kids.push(el('h3.hp-day', { role: 'presentation', text: last = d }))
     const on = v.id === x.sel
     kids.push(el('div.hp-item', { role: 'option', id: 'hv-' + v.id, 'data-id': v.id, 'aria-selected': String(on), tabindex: on || (!x.sel && !i) ? '0' : '-1', onclick: () => { select(v.id); showPrev(true) } },
       el('span.hp-l1', {}, el('span.hp-time', { text: hm(t) }), el('span.hp-rel', { text: rel(t) }),

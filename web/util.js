@@ -2,6 +2,18 @@
 
 export const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n }
 
+// Said by a screen reader, shown nowhere: for what changes away from the focus.
+let sayEl = null, sayT = 0
+export function say(text) {
+  if (!sayEl?.isConnected) {
+    sayEl = h('div', 'say')
+    sayEl.setAttribute('aria-live', 'polite')
+    document.body.append(sayEl)
+  }
+  clearTimeout(sayT)
+  sayT = setTimeout(() => { sayEl.textContent = text }, 300) // once it has settled, and after the element is known
+}
+
 export const parentOf = p => { const i = String(p).lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i) }
 
 export const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase()

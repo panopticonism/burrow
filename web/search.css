@@ -92,7 +92,7 @@
 
 /* empty state */
 .sx-sec { padding: 6px 2px 4px; }
-.sx-sec + .sx-sec { margin-top: 10px; }
+.sx-list:not(:empty) + div > .sx-sec { margin-top: 10px; }
 .sx-sec h3 { margin: 8px 10px 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .sx-recent { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; font-size: 14px; }
 .sx-recent .sx-ico { display: grid; place-items: center; color: var(--faint); }

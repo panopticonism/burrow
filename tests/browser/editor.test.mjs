@@ -160,6 +160,7 @@ test('a column’s letter and a row’s number select it: filled, extended, empt
   await app.click(col(2), { shift: true })
   assert.equal(await picked(), 'B2 C2 B3 C3 B4 C4')
   await app.shot('labels')
+  await app.see(`document.querySelector('.say').textContent.startsWith('B2 to C4 selected, Sum 69')`)
   await app.drag(row(1), row(2))
   assert.equal(await picked(), 'A2 B2 C2 D2 A3 B3 C3 D3')
   assert.equal(await y(), still, 'nothing moved')

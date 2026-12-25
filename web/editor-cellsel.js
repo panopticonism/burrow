@@ -6,7 +6,7 @@
 import { colName, evaluate, formatCell, isFormula, numInfo, pageTables } from './formulas.js'
 import { inlineToText } from './md.js'
 import { fillCells } from './tables.js'
-import { h } from './util.js'
+import { h, say } from './util.js'
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 const cellOf = n => (n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('.bw-cell') || null
@@ -50,10 +50,10 @@ class CellSelMethods {
       if (r >= r1 && r <= r2 && c >= c1 && c <= c2) x.classList.add('bw-csel')
     }
     const st = this.csStats(b)
+    say([colName(c1) + (r1 + 1) + ' to ' + colName(c2) + (r2 + 1) + ' selected', ...(st || []).map(x => x.join(' '))].join(', '))
     if (!st) return
     const bar = h('div', 'bw-cstat')
     bar.contentEditable = 'false'
-    bar.setAttribute('aria-live', 'polite')
     for (const [k, v] of st) { const p = h('span', 'bw-cstat-i'); p.append(h('span', 'bw-cstat-k', k), ' ', h('b', null, v)); bar.append(p) }
     el.querySelector('.bw-table-box')?.append(bar)
   }

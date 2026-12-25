@@ -128,6 +128,9 @@ export function layouts(B) {
     const r = h('div', 'bv-rs')
     r.setAttribute('role', 'separator'); r.setAttribute('aria-orientation', 'vertical'); r.tabIndex = 0
     r.setAttribute('aria-label', 'Resize ' + (c.label || c.id)); r.title = 'Drag to resize · double-click for automatic'
+    r.setAttribute('aria-valuemin', String(MIN_W))
+    r.setAttribute('aria-valuenow', String(colWidth(v, c.id) || MIN_W))
+    r.onfocus = () => r.setAttribute('aria-valuenow', String(Math.round(th.getBoundingClientRect().width)))
     const live = w => {
       sizeCol(th, w)
       for (const td of t.querySelectorAll(`td[data-col="${CSS.escape(c.id)}"]`)) sizeCell(td, w)
@@ -161,6 +164,7 @@ export function layouts(B) {
   // ---- table
   function table(v) {
     const wrap = h('div', 'bv-scroll'), t = h('table', 'bv-table'), hr = h('tr')
+    t.setAttribute('aria-label', v.name)
     // the table scrolls in its own box (its header stays in sight): where it was stays across redraws,
     // folding a group, and leaving the page and coming back (Back, a swipe back)
     const pos = st.scroll?.[v.name]
@@ -180,6 +184,7 @@ export function layouts(B) {
     for (const c of cols) {
       const th = h('th'), b = h('button', 'bv-th'), s = st.sort && st.sort.view === v.name && st.sort.id === c.id ? st.sort.dir : null
       th.dataset.colHead = c.id
+      th.setAttribute('aria-label', c.label || c.id)
       b.type = 'button'; b.setAttribute('aria-haspopup', 'menu')
       const ty = isTitle(c.id) ? null : savedFx(c.id) ? 'formula' : c.kind === 'formula' ? (rollupOf(parsed.config, c.id) ? 'rollup' : 'formula') : c.kind === 'file' ? 'file' : c.field?.type
       if (ty && TYPE_IC[ty]) b.append(Object.assign(h('span', 'bv-th-ic'), { innerHTML: TYPE_IC[ty] }))

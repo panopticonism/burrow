@@ -5,7 +5,7 @@ import { safeFileName } from './print.js';
 import { swipeDrawer, coarse } from './touch.js';
 import { attachSidebar, isToggleKey } from './sidebar.js';
 import { position, restore } from './scrollpos.js';
-import { parentOf } from './util.js';
+import { parentOf, say } from './util.js';
 import { dayGroups, DAY_RE, journalText, ymd, dayTemplate, fillTemplate, dayLabel, dayTitle, dayFromTitle } from './journal.js';
 import { S, setPage, cur, editor, U, isMac, MOD, lsGet, lsSet, saveP, lsKey } from './state.js';
 import { el, LOGO, I, fill, edges } from './dom.js';
@@ -318,7 +318,7 @@ function buildShell() {
   const share = !!S.token;
   // Opens the full search overlay (search.js); the field look says where to type.
   U.search = el('button.search-btn', { type: 'button', 'aria-label': 'Search notes', 'aria-keyshortcuts': isMac ? 'Meta+Shift+F' : 'Control+Shift+F', onclick: () => { closeSide(); openSearch(); } },
-    el('span.search-icon', { html: I.search }), el('span.search-ph', { text: 'Search' }), el('kbd.search-kbd', { text: isMac ? '⌘⇧F' : 'Ctrl+⇧F' }));
+    el('span.search-icon', { html: I.search }), el('span.search-ph', { text: 'Search' }), el('kbd.search-kbd', { 'aria-hidden': 'true', text: isMac ? '⌘⇧F' : 'Ctrl+⇧F' }));
   U.tree = el('nav.tree', { 'aria-label': 'Pages' });
   U.title = el('textarea.title', { rows: 1, placeholder: 'Untitled', 'aria-label': 'Page title', spellcheck: 'false' });
   U.host = el('div.editor-host');
@@ -593,6 +593,7 @@ function renderTree() {
   const open = openSet();
   const out = [];
   // fav: rows in the Favorites section (copies of tree rows, folded and unfolded on their own)
+  const add = (row, depth) => { row.style.setProperty('--depth', depth); row.setAttribute('aria-level', depth + 1); out.push(row); };
   const walk = (ns, depth, fav = false) => ns.forEach(n => {
     const lead = leadOf(n), kids = lead ? n.children.filter(c => c !== lead) : n.children, fold = n.dir && (!lead || kids.length > 0);
     // a locked folder always shows folded: its contents aren't there until it's unlocked
@@ -610,8 +611,8 @@ function renderTree() {
     account() && S.shared && S.shared.get(n.path) && el('span.sh-ico', { title: sharedText(S.shared.get(n.path)), 'aria-label': sharedText(S.shared.get(n.path)), html: S.shared.get(n.path).people.length ? I.people : I.link }),
     (alterAt(n.path) || (n.dir && manageIn(n.path)) || canShareAt(n.path) || (n.dir && canZip()) || isFile(n)) && el('button.more'
 , { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
-    row.style.setProperty('--depth', depth);
-    out.push(row);
+    row.setAttribute('aria-label', [label(n.path, n.dir), ...[...row.querySelectorAll('.lock-ico, .ro-ico, .sh-ico')].map(x => x.getAttribute('aria-label'))].join(', '));
+    add(row, depth);
     if (isOpen) {
       if (kids && kids.length) (journalNow(n.path) ? walkDays : walk)(kids, depth + 1, fav, n.path);
       else { const e = el('div.row.hint', { text: 'Empty folder' }); e.style.setProperty('--depth', depth + 1); out.push(e); }
@@ -624,10 +625,9 @@ function renderTree() {
     walk(g.other, depth, fav); walk(g.days, depth, fav);
     const group = (key, text, n, d, inner) => {
       const k = openKey(dir, fav) + '#' + key, isOpen = open.has(k);
-      const row = el('div.row.dir.days' + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), { 'data-group': k, 'data-dir': dir, role: 'treeitem', tabindex: '0', 'aria-expanded': String(isOpen) },
+      const row = el('div.row.dir.days' + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), { 'data-group': k, 'data-dir': dir, role: 'treeitem', tabindex: '0', 'aria-expanded': String(isOpen), 'aria-label': text + ', ' + (n === 1 ? '1 page' : n + ' pages') },
         el('span.twisty', { html: I.chev }), el('span.ico', { html: I.cal }), el('span.name', { text }), el('span.row-n', { text: String(n), 'aria-label': n === 1 ? '1 page' : n + ' pages' }));
-      row.style.setProperty('--depth', d);
-      out.push(row);
+      add(row, d);
       if (isOpen) inner();
     };
     const month = d => m => group(m.key, m.label, m.items.length, d, () => walk(m.items, d + 1, fav));
@@ -650,11 +650,10 @@ function renderTree() {
     walk(favs, 0, true);
     for (const f of rfavs) {
       const name = isNotePath(f.path) ? stem(base(f.path)) : base(f.path), from = fromName(f.r.from);
-      const row = el('div.row.remote.remote-fav', { 'data-remote': f.id, 'data-rpath': f.path, role: 'treeitem', tabindex: '0', title: name + ' · from ' + from },
+      const row = el('div.row.remote.remote-fav', { 'data-remote': f.id, 'data-rpath': f.path, role: 'treeitem', tabindex: '0', 'aria-label': name, title: name + ' · from ' + from },
         el('span.twisty'), el('span.ico', { html: nodeIcon({ path: f.path, dir: false }) }), el('span.name', {}, name, el('span.row-from', { text: from })),
         el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more }));
-      row.style.setProperty('--depth', 0);
-      out.push(row);
+      add(row, 0);
     }
     if (!S.user) out.push(el('h2.side-head.side-head-2', { text: S.person ? 'Shared with you' : 'Pages' }));
   }
@@ -669,12 +668,11 @@ function renderTree() {
       out.push(el('h3.side-sub', { text: k }));
       for (const r of list) {
         const name = r.name ? (r.kind === 'file' && isNotePath(r.name) ? stem(r.name) : r.name) : 'Shared with you';
-        const row = el('div.row.remote' + (r.kind === 'file' ? '' : '.dir'), { 'data-remote': r.id, role: 'treeitem', tabindex: '0', title: name + ' · from ' + k },
+        const row = el('div.row.remote' + (r.kind === 'file' ? '' : '.dir'), { 'data-remote': r.id, role: 'treeitem', tabindex: '0', 'aria-label': name, title: name + ' · from ' + k },
           el('span.twisty'), el('span.ico', { html: r.kind === 'file' ? I.page : r.kind === 'person' ? I.people : I.folder }), el('span.name', { text: name }),
           r.locked && el('span.lock-ico', { title: 'Needs its password', 'aria-label': 'Needs its password', html: I.lock }),
           el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more }));
-        row.style.setProperty('--depth', 0);
-        out.push(row);
+        add(row, 0);
       }
     }
   };
@@ -700,14 +698,22 @@ function renderTree() {
   // the row with the keyboard focus keeps it
   const f = document.activeElement?.closest?.('.row');
   const fk = f && U.tree.contains(f) ? [f.dataset.path, f.classList.contains('in-fav')] : null;
-  U.tree.replaceChildren(...out);
+  // each run of rows is a tree named by the heading above it, as a tree can't hold headings
+  const parts = [];
+  let rows = null, head = 'Pages';
+  for (const n of out.filter(Boolean)) {
+    if (!n.classList.contains('row')) { rows = null; head = n.textContent; parts.push(n); continue; }
+    if (!rows) parts.push(rows = el('div.tree-rows', { role: 'tree', 'aria-label': head }));
+    rows.append(n);
+  }
+  U.tree.replaceChildren(...parts);
   markActive();
   if (fk) [...U.tree.querySelectorAll('.row')].find(r => r.dataset.path === fk[0] && r.classList.contains('in-fav') === fk[1])?.focus({ preventScroll: true });
 }
 
 function markActive() {
   if (!U.tree) return;
-  U.tree.querySelectorAll('.row.active').forEach(r => r.classList.remove('active'));
+  U.tree.querySelectorAll('.row.active, .row[aria-current]').forEach(r => { r.classList.remove('active'); r.removeAttribute('aria-current'); });
   if (cur) { const r = rowFor(cur.path); if (r) { r.classList.add('active'); r.setAttribute('aria-current', 'page'); } }
   U.tree.querySelectorAll('.row.in-fav').forEach(r => r.classList.toggle('active', !!cur && (r.dataset.path === cur.path || r.dataset.lead === cur.path)));
 }
@@ -1403,6 +1409,7 @@ function helpPop(anchor) {
     el('div.keys-hw', {}, el('h3', { text: 'Keys' }), tbl(KEYS),
       el('h3', { text: 'Find' }), tbl(NAV_KEYS)));
   p.addEventListener('keydown', e => { if (e.key === 'Escape') { closePop(); anchor.focus(); } });
+  p.tabIndex = 0; // the keys can scroll it
   placePop(p, anchor);
   // right-align to the button
   const r = anchor.getBoundingClientRect();
@@ -1563,6 +1570,7 @@ async function openNote(path, opt = {}) {
   CM.pageOpened(CMT, path);
 }
 
+let saidPath = null; // the page last announced
 function updateHeader() {
   if (!cur) return;
   // a database (a base in its own folder) is called by its name, like its sidebar row
@@ -1570,6 +1578,7 @@ function updateHeader() {
   // the title field belongs to one page: a new page replaces its text even while it has the cursor
   if (!cur.file && (document.activeElement !== U.title || U.title.dataset.path !== cur.path)) { setTitle(t); U.title.dataset.path = cur.path; }
   paintDaybar();
+  if (saidPath !== cur.path) { if (saidPath) say(t); saidPath = cur.path; }
   document.title = S.fileShare && (S.rootFile || !cur.file) ? t : t + ' · ' + (S.token ? shareTitle() : 'Burrow');
   if (U.shareBtn) U.shareBtn.disabled = false;
   if (U.histBtn) U.histBtn.hidden = !!cur.file || !histAt(cur.path);

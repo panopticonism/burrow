@@ -5,7 +5,7 @@ import { open, sleep, until } from './app.mjs'
 
 let app
 before(async () => {
-  app = await open({ 'Alpha.md': 'the quick fox\n', 'Folder/Beta.md': 'a lazy dog\n' })
+  app = await open({ 'Sections.md': '# Plan\n\n- [ ] call Ann\n\n<details>\n<summary>More</summary>\n\ninside\n\n</details>\n', 'Alpha.md': 'the quick fox\n', 'Folder/Beta.md': 'a lazy dog\n' })
   await app.go('Alpha.md')
 })
 after(() => app?.close())
@@ -131,6 +131,24 @@ test('one ⋯ in the sidebar has everything that isn’t a new page', async () =
   assert.equal(await app.ev(`[...document.querySelectorAll('.menu .menu-item')].map(n => n.textContent).join(', ')`), 'New folder, New database, New journal, Link from another Burrow, Export all notes (.zip)')
   await app.shot('side-menu')
   await app.key('Escape')
+})
+
+// what a screen reader is told, beyond the names of buttons
+test('the sidebar is a tree with one current page, and opening a page is announced', async () => {
+  await app.go('Alpha.md'); await app.go('Sections.md')
+  await app.see(`document.querySelector('.say')?.textContent === 'Sections'`)
+  const rows = await app.ev(`[...document.querySelectorAll('.tree [role=tree] > [role=treeitem]')].map(r => [r.getAttribute('aria-label'), r.getAttribute('aria-level'), r.getAttribute('aria-current')].join(' '))`)
+  assert.ok(rows.includes('Folder 1 ') && rows.includes('Sections 1 page'), rows.join(', '))
+  assert.equal(rows.filter(r => r.endsWith('page')).length, 1, rows.join(', '))
+})
+
+test('headings are headings; a task and a toggle are called by their text', async () => {
+  const name = sel => app.ev(`(() => { const x = document.querySelector('${sel}'); return document.getElementById(x.getAttribute('aria-labelledby')).textContent })()`)
+  assert.equal(await app.ev(`document.querySelector('.bw-editor [role=heading][aria-level="1"]').textContent`), 'Plan')
+  assert.equal(await name('.bw-check'), 'call Ann')
+  assert.equal(await name('.bw-tog'), 'More')
+  await app.caretAfter('Ann'); await app.type(' today')
+  assert.equal(await name('.bw-check'), 'call Ann today')
 })
 
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
