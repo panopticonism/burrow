@@ -2605,10 +2605,13 @@ export class Editor {
     this.typing(it, e.data)
   }
 
-  oncompositionend() {
+  oncompositionend(e) {
     this.composing = false
     this.composedAfterMark(this.composeMark)
     this.composeMark = null
+    // a mark from a dead key (` and ~ on many keyboards) closes formatting too
+    const H = !this.ro && /[*_~=`)]$/.test(e.data || '') && elOf(sel().focusNode)?.closest('.bw-cell, .bw-co-title, .bw-t')
+    if (H && this.root.contains(H) && !(H.classList.contains('bw-cell') && H.textContent[0] === '=')) this.markTyped({ inputType: 'insertText' }, H)
     if (this.refreshAfterIme) { this.refreshAfterIme = false; setTimeout(() => this.refreshEmbeds()) }
   }
   oncompositionstart() {

@@ -2474,6 +2474,9 @@ window.addEventListener('keydown', e => {
 }, true);
 window.addEventListener('keydown', e => {
   if (!S.started) return;
+// Safari sends the key that ends an input method (Enter on a Japanese word) after it has ended, told only by its
+// key code: not ours to act on. Android has that code on every key, as 'Unidentified'.
+window.addEventListener('keydown', e => { if (e.keyCode === 229 && !e.isComposing && e.key !== 'Unidentified') e.stopImmediatePropagation(); }, true);
   if (U.side && isToggleKey(e, isMac)) { e.preventDefault(); return U.side.toggle(); }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
     e.preventDefault();
