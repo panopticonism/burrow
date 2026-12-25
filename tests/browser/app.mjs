@@ -68,6 +68,8 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
     await ev('window.__old = 1').catch(() => {})
     await page.nav(base + '?' + ++seq + url)
     await see(`!window.__old && document.readyState === 'complete'`, 15000)
+    // the app opens its first page as it starts, which would win over a link followed before that
+    await see(`[...document.querySelectorAll('.card, .page, .empty, .bv-wrap, .trash-host, .set-host')].some(n => n.offsetHeight)`, 15000).catch(() => {})
   }
   const login = () => ev(`fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: '${PW}' }) }).then(r => r.status)`)
   const hash = p => '#/' + p.split('/').map(encodeURIComponent).join('/')
@@ -81,13 +83,20 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
   const mod = process.platform === 'darwin' ? 'meta' : 'ctrl'
   const key = async (name, mods = '') => { await page.key(name, mods, mod); await sleep(30) }
   const type = async text => { for (const c of text) c === '\n' ? await key('Enter') : await page.char(c) }
-  const box = async sel => {
-    const r = await ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } })()`)
-    if (!r) throw new Error(`nothing matches ${sel}`)
-    return r
+  // where something is, once it's there and has stopped moving; `text`: the first that starts with it
+  const box = async (sel, text = '') => {
+    let was = ''
+    for (const end = Date.now() + 8000; Date.now() < end; await sleep(40)) {
+      const r = await ev(`(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find(n => n.textContent.trim().startsWith(${JSON.stringify(text)})); if (!e) return null
+        e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } })()`)
+      const now = JSON.stringify(r)
+      if (r && now === was) return r
+      was = now
+    }
+    throw new Error(`nothing matches ${sel} ${text}`)
   }
-  const click = async (sel, o = {}) => {
-    const r = await box(sel), x = r.x + r.w / 2, y = r.y + r.h / 2
+  const click = async (sel, { text, ...o } = {}) => {
+    const r = await box(sel, text), x = r.x + r.w / 2, y = r.y + r.h / 2
     await mouse('mouseMoved', x, y, { buttons: 0 }); await mouse('mousePressed', x, y, o); await mouse('mouseReleased', x, y, o)
     await sleep(80)
   }
@@ -111,7 +120,8 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
   const close = async () => {
     proxy.close(); proxy.closeAllConnections()
     await Promise.all([stop(), Promise.race([page.close(), sleep(3000)])])
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    // Chrome's helpers may still be writing their last files
+    for (let i = 0; i < 20; i++) try { fs.rmSync(tmp, { recursive: true, force: true }); break } catch { await sleep(200) }
   }
   try { await load(); if (await login() !== 200) throw new Error('login failed'); await load() } catch (e) { await close(); throw e }
   return {

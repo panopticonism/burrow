@@ -19,11 +19,7 @@ after(() => app?.close())
 const names = () => app.ev(`[...document.querySelectorAll('.bv-title')].map(n => n.textContent)`)
 const cell = (row, col) => `.bv-table tr[data-path="Trips/${row}.md"] td:nth-child(${col})`
 // click what reads `text` among `sel`
-const press = async (sel, text) => {
-  await app.see(`[...document.querySelectorAll(${JSON.stringify(sel)})].some(n => n.textContent.trim().startsWith(${JSON.stringify(text)}))`)
-  await app.ev(`document.querySelectorAll('[data-test]').forEach(n => n.removeAttribute('data-test')); [...document.querySelectorAll(${JSON.stringify(sel)})].find(n => n.textContent.trim().startsWith(${JSON.stringify(text)})).setAttribute('data-test', '')`)
-  await app.click('[data-test]')
-}
+const press = (sel, text) => app.click(sel, { text })
 const file = (p, re) => until(() => re.test(app.read(p) || ''), `${p} has ${re}`)
 
 test('a number typed in a cell is saved in the row’s page', async () => {
