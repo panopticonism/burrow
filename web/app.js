@@ -1659,7 +1659,7 @@ async function doSave() {
     else if (e.status === 0 && offQueue(c.path, content, c.version)) {
       // offline: kept on this device (surviving a closed app) and sent when the server is back
       c.saved = content;
-      if (c.seq === seq) { c.dirty = false; setStatus('Saved on this device'); }
+      if (c.seq === seq) { c.dirty = false; setStatus('Saved offline'); }
       else { clearTimeout(saveTimer); saveTimer = setTimeout(save, 700); }
     }
     else { offQueue(c.path, content, c.version); setStatus('Save failed · retrying', 'err'); clearTimeout(saveTimer); saveTimer = setTimeout(save, 5000); }
@@ -1727,6 +1727,7 @@ async function poll() {
   const c = cur;
   try {
     const r = await api('GET', '/api/note/version?path=' + encodeURIComponent(c.path));
+    CM.retry();
     if (c !== cur || c.dirty) return;
     if (offWaiting(c.path) && editAt(c.path)) return offFlush(); // sent first: a reload would drop it
     if (r.version === c.version) return;

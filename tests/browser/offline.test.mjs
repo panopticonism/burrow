@@ -19,7 +19,7 @@ async function editOffline(page, more = ' offline') {
   await app.go(page, { fresh: true })
   await app.stop()
   await edit('original', more)
-  await app.see(`document.querySelector('.status').textContent === 'Saved on this device'`)
+  await app.see(`document.querySelector('.status').textContent === 'Saved offline'`)
   assert.equal(app.read(page), TEXT)
 }
 
@@ -127,7 +127,7 @@ test('a reverse proxy answers 502 while Burrow is away: the same as offline', as
   await app.go('Other.md', { fresh: true }); await app.go('I.md')
   app.gateway(true)
   await edit('original', ' behind a proxy')
-  await app.see(`document.querySelector('.status').textContent === 'Saved on this device'`)
+  await app.see(`document.querySelector('.status').textContent === 'Saved offline'`)
   await app.see(`document.querySelector('.offline-pill')?.textContent.includes('Can’t reach the server')`)
   await app.go('Other.md')
   assert.match(await app.text(), /other page/, 'pages opened before still open')
@@ -136,6 +136,7 @@ test('a reverse proxy answers 502 while Burrow is away: the same as offline', as
   app.gateway(false)
   await back()
   await saved('I.md', 'original behind a proxy\n')
+  await app.see(`!document.querySelector('.cm-btn').hidden`, 15000) // comments too, which it couldn't load meanwhile
 })
 
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
