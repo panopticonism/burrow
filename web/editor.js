@@ -3496,6 +3496,27 @@ export class Editor {
     if (baseChrome(e.target) && e.target.closest('button, [role="button"], [role="tab"]')) e.preventDefault()
   }
 
+  // A click just above or below a block's text: Safari (and Chrome on a Mac) puts the caret at the block's start
+  // or end. Put it where the click is along the nearest line.
+  caretBesideLine(e) {
+    const t = e.target
+    if (!t.matches?.('.bw-b, .bw-t') || e.detail > 1 || e.shiftKey || !collapsed()) return false
+    const host = t.matches('.bw-t') ? t : t.querySelector(':scope > .bw-t')
+    if (!host?.firstChild || !this.own(host)) return false
+    const r = document.createRange()
+    r.selectNodeContents(host)
+    const rs = [...r.getClientRects()].filter(x => x.height)
+    if (!rs.length) return false
+    const top = Math.min(...rs.map(x => x.top)), bottom = Math.max(...rs.map(x => x.bottom)), b = host.getBoundingClientRect()
+    if (e.clientY >= top && e.clientY <= bottom) return false
+    const line = rs.find(x => (e.clientY < top ? x.top === top : x.bottom === bottom))
+    const p = caretFromPoint(Math.min(Math.max(e.clientX, b.left + 1), b.right - 1), line.top + line.height / 2)
+    if (!p || !host.contains(p[0])) return false
+    this.root.focus({ preventScroll: true })
+    sel().setBaseAndExtent(p[0], p[1], p[0], p[1])
+    return true
+  }
+
   onclick(e) {
     const tgt = e.target
     // a click that opened a formula: the caret goes to its end (the click landed on the result, not the source)
@@ -3504,6 +3525,7 @@ export class Editor {
     if (fxo && fxo === this.fxCell && fxo.contains(tgt) && collapsed()) setCaret(fxo, plainLen(fxo))
     const emb = tgt.closest?.('.bw-emb')
     if (emb && this.root.contains(emb) && !tgt.closest('a[href], a[data-wikilink]')) return this.embedClick(e, emb)
+    if (!this.ro && this.caretBesideLine(e)) return
     // links: clicks and hover belong to the links module
     if (tgt.closest?.('a[href], a[data-wikilink], .md-embed, .md-chip')) return
     const hint = tgt.closest?.('.bw-hint')
