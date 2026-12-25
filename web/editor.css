@@ -303,7 +303,8 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
    they touch the table, so moving onto one keeps the hover */
 .bw-tadd-row { left: 0; right: 0; top: 100%; height: 18px; z-index: 2; pointer-events: none; }
 .bw-tadd-col { top: 0; bottom: 0; left: 100%; width: 18px; z-index: 2; pointer-events: none; }
-.bw-table-box:hover > :is(.bw-tadd-row, .bw-tadd-col) { opacity: 1; pointer-events: auto; }
+/* not on touch: iOS takes the first tap as a hover when it reveals something, so a cell would need two */
+@media (hover: hover) { .bw-table-box:hover > :is(.bw-tadd-row, .bw-tadd-col) { opacity: 1; pointer-events: auto; } }
 .bw-tins { width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 1px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--muted); z-index: 2; pointer-events: none; }
 .bw-tins:hover { background: var(--bg); color: var(--accent); border-color: var(--accent); }
 .bw-tins-row { left: 0; }
