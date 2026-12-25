@@ -90,6 +90,18 @@ test('marks typed with dead keys (a Danish `), and the key that ends an input me
   assert.equal(await enter(13), 'z')
 })
 
+test('a click just above or below a line’s text puts the caret at that spot in it', async () => {
+  app.write('Edges.md', 'one two\n\nthree four\n\nfive six\n')
+  await app.go('Edges.md', { fresh: true })
+  const at = () => app.ev(`getSelection().focusNode.textContent.slice(0, getSelection().focusOffset)`)
+  const b = await app.ev(`(() => { const r = document.querySelectorAll('.bw-b')[1].getBoundingClientRect(); return { y: r.y, h: r.height, x: r.x, w: r.width } })()`)
+  for (const [x, y, want] of [[b.w - 40, 1, 'three four'], [b.w - 40, b.h - 1, 'three four'], [4, b.h - 1, '']]) {
+    for (const t of ['mousePressed', 'mouseReleased']) await app.mouse(t, b.x + x, b.y + y)
+    await sleep(600)
+    assert.equal(await at(), want, `${x},${y}`)
+  }
+})
+
 test('the slash menu inserts a block', async () => {
   await app.go('Start.md')
   await app.caretAfter('second line')
