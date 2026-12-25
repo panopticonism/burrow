@@ -1,7 +1,7 @@
 // node tests/browser/phone.test.mjs: a phone-sized touch screen (Chrome's, so not iOS keyboard or scroll bugs)
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { open } from './app.mjs'
+import { open, sleep } from './app.mjs'
 
 let app
 before(async () => {
@@ -11,6 +11,7 @@ before(async () => {
     'Projects/Quarterly report.md': '---\nstatus: Done\n---\n',
     'Projects/Website redesign for the spring launch.md': '---\nstatus: Planned\n---\n',
     'Page.md': 'hello\n',
+    'Table.md': '| a | b |\n| - | - |\n| 1 | 2 |\n',
   }, { mobile: true })
 })
 after(() => app?.close())
@@ -34,6 +35,13 @@ test('the drawer opens from the menu button and closes on opening a page', async
   await app.see(`document.querySelector('.shell').classList.contains('side-open')`)
   await app.ev(`[...document.querySelectorAll('.side .row')].find(r => r.textContent.includes('Page')).click()`)
   await app.see(`location.hash === '#/Page.md' && !document.querySelector('.shell').classList.contains('side-open')`)
+})
+
+// iOS makes the first tap a hover when hovering reveals something
+test('nothing appears over a table by hovering', async () => {
+  const c = await app.box('.bw-cell')
+  await app.mouse('mouseMoved', c.x + 5, c.y + 5, { buttons: 0 }); await sleep(250)
+  assert.deepEqual(await app.ev(`[...document.querySelectorAll('.bw-tadd')].map(x => getComputedStyle(x).display === 'none' ? '0' : getComputedStyle(x).opacity)`), ['0', '0', '0', '0'])
 })
 
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
