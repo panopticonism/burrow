@@ -4,7 +4,7 @@
 cargo clippy --all-targets -- -D warnings           # lint, no warnings allowed
 cargo test                                          # server tests
 for t in tests/*.test.mjs; do node "$t"; done       # frontend tests, no dependencies
-cargo build && for t in tests/browser/*.test.mjs; do node "$t"; done   # the app in headless Chrome
+cargo build && for t in tests/{server,browser}/*.test.mjs; do node "$t"; done   # backups, and the app in headless Chrome
 ```
 
 CI runs all four plus a Docker build on every push and pull request. Pushing a `v*` tag publishes the image to GHCR (`.github/workflows/release.yml`); it can also be run by hand for an existing tag.
