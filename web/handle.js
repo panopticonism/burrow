@@ -50,6 +50,8 @@ export function attachHandle(ed) {
       // a table or database: next to it, whether it's centred in the column or wider than it
       const box = a.classList.contains('bw-cell') ? a.closest('.bw-table-box') : el.querySelector('.bv')
       if (box) left = box.getBoundingClientRect().left
+      // clear of the row numbers beside the table with the caret
+      if (document.querySelector('.bw-fx-guide') && el.contains(document.activeElement)) left -= 24
     } else top = r.top + (parseFloat(cs.paddingTop) || 0)
     // its spot is scrolled away, under the top bar or below the window: nothing to show
     const view = root.closest('.scroll')?.getBoundingClientRect()

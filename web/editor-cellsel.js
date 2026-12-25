@@ -1,5 +1,5 @@
 // Cell selection in page tables, as in a spreadsheet: drag across cells, Shift+click or Shift+arrows for
-// a rectangle of them. Copy gives tab-separated values (what the cells show) that paste into Excel or
+// a rectangle of them, or press a column's letter or a row's number. Copy gives tab-separated values (what the cells show) that paste into Excel or
 // Numbers; a pasted block fills cells from the selection's corner; ⌘D / ⌘R fill down / right; Delete
 // clears; a bar above the table shows the sum, average and count. The caret stays in the cell the
 // selection started from. Its methods join the Editor's (installCellSel); `this` is the editor.
@@ -26,7 +26,7 @@ class CellSelMethods {
   // while cells are selected: a press anywhere outside their table clears them (inside, csDown decides)
   csWatch(on) {
     if (on && !this.csOut) {
-      this.csOut = e => { const el = this.cs && this.els.get(this.cs.id); if (!el?.contains(e.target)) this.csClear() }
+      this.csOut = e => { const el = this.cs && this.els.get(this.cs.id); if (!el?.contains(e.target) && !this.fxG?.contains(e.target)) this.csClear() }
       document.addEventListener('pointerdown', this.csOut, true)
     } else if (!on && this.csOut) {
       document.removeEventListener('pointerdown', this.csOut, true)
@@ -36,6 +36,7 @@ class CellSelMethods {
   cellEl(id, { r, c }) { return this.els.get(id)?.querySelector(`.bw-cell[data-r="${r}"][data-c="${c}"]`) || null }
 
   csPaint() {
+    if (this.fxG) this.fxGuide()
     for (const x of this.root.querySelectorAll('.bw-csel')) x.classList.remove('bw-csel')
     for (const x of this.root.querySelectorAll('.bw-csel-on')) x.classList.remove('bw-csel-on')
     this.root.querySelectorAll('.bw-cstat').forEach(x => x.remove())
@@ -133,6 +134,51 @@ class CellSelMethods {
     document.addEventListener('mousemove', move, true)
     document.addEventListener('mouseup', up, true)
     return false
+  }
+
+  // A press on a column's letter or a row's number (editor.js fxGuidePlace) selects it, a drag several,
+  // Shift+click up to it. A column is its cells below the header, so filling down or deleting leaves its
+  // name alone. Writing a formula, it puts the range in, as pressing a cell does.
+  csLabel(e) {
+    const lab = e.target.closest('[data-c], [data-r]'), cell = this.guideCell(), w = cell?.closest('.bw-b'), b = w && this.get(w.dataset.id)
+    if (!lab || !b || e.button !== 0) return
+    const col = lab.dataset.c != null, k = col ? 'c' : 'r', n = +lab.dataset[k], nr = b.rows.length - 1, nc = b.rows[0].length - 1
+    const fx = !this.cs && this.fxCell?.classList.contains('bw-fx-edit') ? this.fxCell : null
+    const write = fx && this.fxPut(fx, b), own = fx && at(fx)
+    if (fx && !write) return
+    const from = !fx && e.shiftKey ? (this.cs ? this.cs.a : at(cell))[k] : n
+    let last = null
+    const to = m => {
+      if (m === last) return
+      last = m
+      const lo = Math.min(from, m), hi = Math.max(from, m)
+      if (write) {
+        // the formula's own row or column: the cells before it, or it would count itself
+        const inside = own[k] >= lo && own[k] <= hi
+        const r1 = col ? 1 : lo, c1 = col ? lo : 0, r2 = col ? (inside ? own.r - 1 : nr) : hi, c2 = col ? hi : inside ? own.c - 1 : nc
+        if (r2 >= r1 && c2 >= c1) write(col && !inside ? colName(lo) + ':' + colName(hi) : colName(c1) + (r1 + 1) + ':' + colName(c2) + (r2 + 1))
+        return
+      }
+      const a = col ? { r: Math.min(1, nr), c: from } : { r: from, c: 0 }, td = this.cellEl(b.id, a)
+      if (document.activeElement !== td) td?.focus({ preventScroll: true })
+      this.csSet(b.id, a, col ? { r: nr, c: m } : { r: m, c: nc })
+    }
+    to(n)
+    const g = this.fxG
+    try { g.setPointerCapture(e.pointerId) } catch { /* already up */ }
+    const move = ev => {
+      const t = this.els.get(b.id)?.querySelector('table')
+      if (!t) return
+      let m = 0
+      const line = col ? t.rows[0].cells : t.rows
+      for (let i = 0; i < line.length; i++) { const q = line[i].getBoundingClientRect(); if ((col ? ev.clientX - q.left : ev.clientY - q.top) >= 0) m = i }
+      to(m)
+    }
+    const up = () => {
+      for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) g.removeEventListener(t, f)
+      if (write) this.changed()
+    }
+    for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) g.addEventListener(t, f)
   }
 
   // ---- keys in a cell. -> whether it was handled

@@ -382,6 +382,14 @@ body.bw-filling, body.bw-filling * { cursor: crosshair !important; }
 .bw-fx-col, .bw-fx-row { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box;
   min-width: 16px; height: 14px; padding: 0 4px; transform: translate(-50%, -50%); background: var(--bg); border: 1px solid var(--border);
   border-radius: 4px; font: 500 9.5px/1 var(--font); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* pressed to select the column or row (editor-cellsel.js csLabel); bigger to hit than they look */
+.bw-fx-col, .bw-fx-row { pointer-events: auto; cursor: pointer; touch-action: none; -webkit-user-select: none; user-select: none; }
+.bw-fx-col::before, .bw-fx-row::before { content: ''; position: absolute; inset: -4px -6px; }
+@media (hover: none) {
+  .bw-fx-col::before { inset: -12px -14px -3px; }
+  .bw-fx-row::before { inset: -10px 0 -10px -14px; }
+}
+@media (hover: hover) { :is(.bw-fx-col, .bw-fx-row):hover { color: var(--fg); background: linear-gradient(var(--hover), var(--hover)), var(--bg); } }
 .bw-fx-row { transform: translate(calc(-100% - 4px), -50%); }
 .bw-fx-row.bw-fx-in { transform: translate(-50%, -50%); }
 .bw-fx-col.bw-on, .bw-fx-row.bw-on { color: var(--accent); font-weight: 650; border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }

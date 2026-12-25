@@ -1341,7 +1341,7 @@ export class Editor {
   }
 
   // ------------------------------------------------------------- helpers
-  changed() { this.commit(); this.onChange(); if (this.fxR || this.fxCell || this.fxFmt) this.fxLive(); if (this.syncDashClass()) this.redrawDashboards() }
+  changed() { this.commit(); this.onChange(); if (this.fxR || this.fxCell || this.fxFmt) this.fxLive(); else if (this.fxG) this.fxGuide(); if (this.syncDashClass()) this.redrawDashboards() }
   // Pages with a ```dashboard block style their data tables like the dashboard's (grouping by colour).
   syncDashClass() {
     const has = this.blocks.some(b => b.type === 'code' && b.lang === 'dashboard')
@@ -1915,7 +1915,8 @@ export class Editor {
     const w = t.closest('.bw-table-wrap')
     if (w && w.scrollWidth <= w.clientWidth + 1) w.classList.add('bw-open')
     this.keptT = t
-    queueMicrotask(() => { this.overAt(td); this.fillAt(td); if (this.fxCell) this.fxGuidePlace() })
+    queueMicrotask(() => { this.overAt(td); this.fillAt(td) })
+    this.fxGuide()
   }
   freeWidth() {
     const t = this.keptT
@@ -1957,12 +1958,12 @@ export class Editor {
     this.fxCell = this.fxOpened = td
     this.fxMarks()
   }
-  // A cell clicked while formula cell `fx` is being edited: its reference goes in at the caret, B2, or
-  // Name!B2 in another table, after a , (inside brackets) or + where one is needed; dragging makes it a
-  // range, B2:E2, and a click right after replaces the reference just put in. -> whether it took the click
-  fxPoint(e, fx, td) {
-    const b = this.get(fx.closest('.bw-b')?.dataset.id), tb = this.get(td.closest('.bw-b')?.dataset.id)
-    if (!b || !tb || tb.type !== 'table') return false
+  // Formula cell `fx` is being edited: -> put(ref), which writes a reference into table `tb` at the caret
+  // (Name!B2 in another table), after a , (inside brackets) or + where one is needed, and again in its
+  // place when called again or right after. null: that table can't be reached
+  fxPut(fx, tb) {
+    const b = this.get(fx.closest('.bw-b')?.dataset.id)
+    if (!b || tb?.type !== 'table') return null
     const r = +fx.dataset.r, c = +fx.dataset.c, src = b.rows[r][c]
     let at = caretOffset(fx), end = caretOffset(fx, true)
     const pt = this.fxPt?.td === fx && this.fxPt.src === src && this.fxPt.e === at && at === end ? this.fxPt : null
@@ -1973,15 +1974,13 @@ export class Editor {
     let pre = ''
     if (tb !== b) {
       const ts = pageTables(this.blocks), t = ts.find(x => x.id === tb.id)
-      if (!t?.name || tableIndex(ts)(t.name) !== ts.indexOf(t)) return false // no name to reach it by
+      if (!t?.name || tableIndex(ts)(t.name) !== ts.indexOf(t)) return null // no name to reach it by
       pre = sheetText(t.name)
     }
-    e.preventDefault()
     this.record()
-    const s0 = pt ? pt.s : at, tail = src.slice(pt ? pt.e : end), a = { r: +td.dataset.r, c: +td.dataset.c }
-    const ref = (x, y) => colName(Math.min(x.c, y.c)) + (Math.min(x.r, y.r) + 1) + (x.r === y.r && x.c === y.c ? '' : ':' + colName(Math.max(x.c, y.c)) + (Math.max(x.r, y.r) + 1))
-    const put = to => {
-      const text = sep + pre + ref(a, to), v = src.slice(0, s0) + text + tail
+    const s0 = pt ? pt.s : at, tail = src.slice(pt ? pt.e : end)
+    return ref => {
+      const text = sep + pre + ref, v = src.slice(0, s0) + text + tail
       b.rows[r][c] = v
       this.fxPaint(fx, v, s0 + text.length)
       this.fxPt = { td: fx, src: v, s: s0, e: s0 + text.length }
@@ -1989,6 +1988,16 @@ export class Editor {
       this.fxMarks()
       this.overAt(fx)
     }
+  }
+  // A cell clicked meanwhile: its reference goes in; dragging makes it a range, B2:E2. -> whether it took
+  // the click
+  fxPoint(e, fx, td) {
+    const write = this.fxPut(fx, this.get(td.closest('.bw-b')?.dataset.id))
+    if (!write) return false
+    e.preventDefault()
+    const a = { r: +td.dataset.r, c: +td.dataset.c }
+    const ref = (x, y) => colName(Math.min(x.c, y.c)) + (Math.min(x.r, y.r) + 1) + (x.r === y.r && x.c === y.c ? '' : ':' + colName(Math.max(x.c, y.c)) + (Math.max(x.r, y.r) + 1))
+    const put = to => write(ref(a, to))
     put(a)
     const w = td.closest('.bw-b')
     let last = a
@@ -2062,7 +2071,7 @@ export class Editor {
   fxMarks() {
     for (const x of this.root.querySelectorAll('.bw-fx-hl')) { x.classList.remove('bw-fx-hl'); x.style.removeProperty('--fx-c'); x.style.boxShadow = '' }
     const td = this.fxCell
-    if (!td?.isConnected) return this.fxGuideOff()
+    if (!td?.isConnected) return this.fxGuide()
     const b = this.get(td.closest('.bw-b').dataset.id), r0 = +td.dataset.r, c0 = +td.dataset.c, src = b.rows[r0][c0]
     let res = this.fxRes(b, r0, c0)
     // still being written, as =SUM(B2:B4 is: mark what it points at as if its brackets were closed
@@ -2097,11 +2106,23 @@ export class Editor {
     }
     this.fxGuide()
   }
-  // column letters above the edited table and row numbers to its left: a layer over the page
+  // column letters above the table with the caret and row numbers to its left: a layer over the page.
+  // Pressing them selects (editor-cellsel.js csLabel). Soon, once the caret has settled in its next cell.
+  guideCell() {
+    const a = document.activeElement
+    return this.ro ? null : this.fxCell?.isConnected ? this.fxCell : a?.matches?.('.bw-cell') && this.root.contains(a) ? a : null
+  }
   fxGuide() {
+    if (this.fxGT) return
+    this.fxGT = true
+    queueMicrotask(() => { this.fxGT = false; if (this.guideCell()) this.fxGuideOn(); else this.fxGuideOff() })
+  }
+  fxGuideOn() {
     if (!this.fxG) {
       const g = this.fxG = h('div', 'bw-fx-guide')
       g.setAttribute('aria-hidden', 'true')
+      g.addEventListener('pointerdown', e => this.csLabel(e))
+      g.addEventListener('mousedown', e => e.preventDefault()) // the caret stays in the table
       document.body.append(g)
       this.onFxView ||= () => { this.fxGuidePlace(); this.fxAcPlace() }
       addEventListener('scroll', this.onFxView, true)
@@ -2110,24 +2131,38 @@ export class Editor {
     this.fxGuidePlace()
   }
   fxGuidePlace() {
-    const td = this.fxCell, g = this.fxG
+    const td = this.guideCell(), g = this.fxG
     if (!g) return
-    if (!td?.isConnected) return this.fxGuideOff()
+    if (!td) return this.fxGuideOff()
     const table = td.closest('table'), wr = table.parentElement.getBoundingClientRect(), tr = table.getBoundingClientRect()
     // small tabs centred on the table's top and left borders (clear of the text around the table)
     // row numbers sit left of the table, or on its border where the page has no margin (phones)
     const r0 = +td.dataset.r, c0 = +td.dataset.c, edge = Math.max(tr.left, wr.left), room = edge >= 26, left = room ? edge : Math.max(edge, 10)
-    let html = ''
-    for (const cell of table.rows[0]?.cells || []) {
-      const x = cell.getBoundingClientRect(), mid = (x.left + x.right) / 2
-      if (mid < wr.left + 8 || mid > wr.right - 8) continue
-      html += `<span class="bw-fx-col${+cell.dataset.c === c0 ? ' bw-on' : ''}" style="left:${mid}px;top:${tr.top}px">${colName(+cell.dataset.c)}</span>`
+    const s = this.cs && this.els.get(this.cs.id)?.contains(td) ? this.csBox() : { r1: r0, r2: r0, c1: c0, c2: c0 }
+    // not over the bars above and below the page
+    const view = this.root.closest('.scroll')?.getBoundingClientRect(), vv = window.visualViewport
+    const top = view?.top ?? 0, bottom = Math.min(view?.bottom ?? innerHeight, vv ? vv.offsetTop + vv.height : innerHeight)
+    const seen = y => y >= top + 7 && y <= bottom - 7
+    // the labels are kept and changed: one replaced while it's pressed, Safari gives the click to the cell under it
+    let n = 0
+    const put = (cls, k, i, text, on, x, y) => {
+      const l = g.children[n++] || g.appendChild(h('span'))
+      l.className = cls + (on ? ' bw-on' : '')
+      delete l.dataset.r; delete l.dataset.c
+      l.dataset[k] = i
+      if (l.textContent !== text) l.textContent = text
+      l.style.left = x + 'px'
+      l.style.top = y + 'px'
+    }
+    if (seen(tr.top)) for (const cell of table.rows[0]?.cells || []) {
+      const x = cell.getBoundingClientRect(), mid = (x.left + x.right) / 2, c = +cell.dataset.c
+      if (mid >= wr.left + 8 && mid <= wr.right - 8) put('bw-fx-col', 'c', c, colName(c), c >= s.c1 && c <= s.c2, mid, tr.top)
     }
     for (const row of table.rows) {
-      const x = row.getBoundingClientRect(), ri = +row.cells[0]?.dataset.r
-      html += `<span class="bw-fx-row${ri === r0 ? ' bw-on' : ''}${room ? '' : ' bw-fx-in'}" style="left:${left}px;top:${(x.top + x.bottom) / 2}px">${ri + 1}</span>`
+      const x = row.getBoundingClientRect(), ri = +row.cells[0]?.dataset.r, mid = (x.top + x.bottom) / 2
+      if (seen(mid)) put('bw-fx-row' + (room ? '' : ' bw-fx-in'), 'r', ri, String(ri + 1), ri >= s.r1 && ri <= s.r2, left, mid)
     }
-    g.innerHTML = html
+    while (g.children.length > n) g.lastChild.remove()
   }
   fxGuideOff() {
     if (!this.fxG) return
@@ -3616,7 +3651,7 @@ export class Editor {
     if (!c) return
     if (e.target.classList.contains('bw-cell')) {
       this.lastCell = { id: c.b.id, r: +e.target.dataset.r, c: +e.target.dataset.c }
-      if (!this.ro) this.fillAt(e.target)
+      if (!this.ro) { this.fillAt(e.target); this.fxGuide() }
       if (this.cs && this.cs.id !== c.b.id) this.csClear()
       if (e.target.classList.contains('bw-fx') && !this.ro) this.fxEdit(e.target, c.b)
       else if (!this.ro && +e.target.dataset.r && fmtSpec(c.b.fmt?.[+e.target.dataset.c])) this.nfEdit(e.target, c.b)
@@ -3633,6 +3668,7 @@ export class Editor {
     if (e.target === this.fillTd) this.fillAt(null)
     if (e.target === this.fxCell) this.fxLeave()
     if (e.target === this.nfCell) this.nfLeave()
+    if (this.fxG) this.fxGuide()
     const c = this.ctx(e)
     if (c?.b.type === 'table') this.numShow(c.b)
     if ((c?.b.type === 'code' || c?.b.type === 'math') && !c.w.contains(e.relatedTarget)) c.w.classList.remove('bw-editing')
