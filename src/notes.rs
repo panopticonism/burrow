@@ -211,13 +211,21 @@ pub fn md_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// Write via a temp file in the same directory, then rename over the target.
+/// Write via a temp file in the same directory, then rename over the target. Burrow's own state
+/// (what's right in `.burrow/`) can be read by nobody else on the machine.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = dir.join(format!(".{name}.{}.tmp", crate::auth::random_hex(6)));
     let res = (|| {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if dir.file_name().is_some_and(|d| d == ".burrow") {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         fs::rename(&tmp, path)
@@ -228,8 +236,39 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     res
 }
 
+/// State files written before `atomic_write` kept them private.
+pub fn make_private(state_dir: &Path) {
+    #[cfg(unix)]
+    for e in fs::read_dir(state_dir).into_iter().flatten().flatten() {
+        use std::os::unix::fs::PermissionsExt;
+        if e.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o077 != 0) {
+            let _ = fs::set_permissions(e.path(), fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn burrows_own_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("burrow-mode-{}", crate::auth::random_hex(6)));
+        let state = d.join(".burrow");
+        fs::create_dir_all(&state).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        fs::write(state.join("shares.json"), "[]").unwrap();
+        fs::set_permissions(state.join("shares.json"), fs::Permissions::from_mode(0o644)).unwrap();
+        make_private(&state);
+        atomic_write(&state.join("push.json"), b"{}").unwrap();
+        assert_eq!((mode(&state.join("shares.json")), mode(&state.join("push.json"))), (0o600, 0o600));
+        // a page keeps the usual mode, so other programs can read it
+        fs::write(d.join("plain.md"), "x").unwrap();
+        atomic_write(&d.join("page.md"), b"x").unwrap();
+        assert_eq!(mode(&d.join("page.md")), mode(&d.join("plain.md")));
+        let _ = fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     #[test]

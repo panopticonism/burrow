@@ -165,6 +165,7 @@ fn build_state() -> AppState {
     let state_dir = root.join(".burrow");
     let trash = state_dir.join("trash");
     fs::create_dir_all(&trash).unwrap_or_else(|e| fail(format!("creating {}: {e}", trash.display())));
+    notes::make_private(&state_dir);
     let (password, pw_env) = load_password(&state_dir);
     let users_file = state_dir.join("users.json");
     let users = users::load(&users_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", users_file.display())));
