@@ -52,7 +52,7 @@ const OWNER = ['/api/tree', '/api/note?path=Trips%2FPlan.md', '/api/note?path=%C
 const MAJA = ['/api/me', '/api/tree', '/api/note?path=My%20notes%2FDiary.md', '/api/note?path=Trips%2FPlan.md', '/api/inbox', '/api/favorites']
 // tar keeps whole seconds, and on Linux a copy is a newly created file
 const FILE_TIMES = /"mtime":(\d+)\d{3},"ctime":\d+/g
-const answers = async (who, urls) => Object.fromEntries(await Promise.all(urls.map(async u => { const r = await who.raw('GET', u); return [u, [r.status, (await r.text()).replaceAll(who.server.base.slice(7), 'ADDRESS').replace(/burrow-backup-\w+\/\w+/, 'FOLDER').replace(FILE_TIMES, '"mtime":$1')]] })))
+const answers = async (who, urls) => Object.fromEntries(await Promise.all(urls.map(async u => { const r = await who.raw('GET', u); return [u, [r.status, (await r.text()).replaceAll(who.server.base.slice(7), 'ADDRESS').replace(/burrow-backup-\w+\/\w+/, 'FOLDER').replace(FILE_TIMES, '"mtime":$1').replace(/"tookMs":\d+/, '')]] })))
 
 let owner, maja, link, claude, was, one
 before(async () => {
