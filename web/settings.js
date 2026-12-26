@@ -671,7 +671,7 @@ function burrows(ctx, panel) {
 
   function openInvite() {
     busy()
-    const { inp, f } = addressField('Where the other Burrow can reach this one, on your home network or tailnet.')
+    const { inp, f } = addressField('Where the other Burrow can reach this one.')
     const err = el('p.err.fld-err', { role: 'alert' })
     const ok = el('button.btn.primary', { type: 'submit', text: 'Create invite' })
     const form = el('form.np.fields.set-new', {
@@ -699,7 +699,7 @@ function burrows(ctx, panel) {
 
   function openJoin() {
     busy()
-    const code = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'burrow-pair:http://…' })
+    const code = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'burrow-pair:https://…' })
     const { inp, f } = addressField('Where the other Burrow can reach this one. It’s sent along when you connect.')
     const err = el('p.err.fld-err', { role: 'alert' })
     const ok = el('button.btn.primary', { type: 'submit', text: 'Connect' })
@@ -726,7 +726,7 @@ function burrows(ctx, panel) {
 
   panel.append(
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Connected Burrows' }),
-      el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other (New page ▾ → Link from another Burrow). Burrows connect over plain http for now, so connect ones on your home network or tailnet.' })),
+      el('p.muted.cl-intro', { text: 'Connect a Burrow someone else runs, so the two can share pages and folders with each other. Each owner does it once: one makes an invite, the other joins with it. Then a share link from one opens in the other (⋯ next to New page → Link from another Burrow).' })),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Burrows' }), joinBtn, inviteBtn), formHost,
       el('div.set-users-wrap', { role: 'list' }, list),
       el('div.set-foot-acts', {}, el('button.btn.small', { type: 'button', text: 'Did this Burrow move to a new address?', title: 'Tell the connected Burrows where it is now', onclick: () => openMoved() }))))

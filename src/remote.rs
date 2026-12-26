@@ -104,7 +104,7 @@ fn valid_token(t: &str) -> bool {
 
 /// A share link's Burrow address and token: `<address>/s/<token>`.
 fn parse_link(url: &str) -> Result<(String, String), String> {
-    let bad = || "That isn’t a Burrow share link. It looks like http://…/s/…".to_string();
+    let bad = || "That isn’t a Burrow share link. It looks like https://…/s/…".to_string();
     let u = url.trim().split(['?', '#']).next().unwrap_or("");
     let (base, token) = u.trim_end_matches('/').rsplit_once("/s/").ok_or_else(bad)?;
     if token.len() < 16 || token.len() > 128 || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -477,7 +477,8 @@ mod tests {
         let t = "a".repeat(48);
         assert_eq!(parse_link(&format!("http://Anna.local:8080/s/{t}")).unwrap(), ("http://anna.local:8080".to_string(), t.clone()));
         assert_eq!(parse_link(&format!("http://10.0.0.2/burrow/s/{t}/?x=1#y")).unwrap(), ("http://10.0.0.2/burrow".to_string(), t.clone()));
-        for bad in ["http://a/s/", "http://a/x/abc", "http://a/s/abc", &format!("https://a/s/{t}"), &format!("http://a/s/{t}x!")] {
+        assert_eq!(parse_link(&format!("https://notes.example/s/{t}")).unwrap(), ("https://notes.example".to_string(), t.clone()));
+        for bad in ["http://a/s/", "http://a/x/abc", "http://a/s/abc", &format!("http://a/s/{t}x!")] {
             assert!(parse_link(bad).is_err(), "{bad}");
         }
     }
