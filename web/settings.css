@@ -101,14 +101,15 @@
 @media (max-width: 759px) {
   .settings { padding: 24px 16px 64px; }
   .set-h1 { font-size: 26px; margin-bottom: 12px; }
-  .set-tabs { margin-bottom: 22px; }
+  /* one line that scrolls sideways; its line is drawn inside, as the tabs' 1px overlap would scroll too */
+  .set-tabs { margin-bottom: 22px; gap: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; border-bottom: 0; box-shadow: inset 0 -1px var(--border); }
   .set-card { padding: 14px; }
   .set-row { align-items: flex-start; }
   .set-dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .set-dl dd + dt { margin-top: 10px; }
 }
 @media (hover: none) and (pointer: coarse) {
-  .set-tab { height: 44px; padding: 0 14px; font-size: 15px; }
+  .set-tab { flex: none; margin-bottom: 0; white-space: nowrap; height: 44px; padding: 0 12px; font-size: 15px; }
   .set-more { margin: -4px -4px 0 0; }
   .set-chip { height: 30px; font-size: 13.5px; padding: 0 10px; }
   .set-gen { height: 38px; }

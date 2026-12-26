@@ -81,6 +81,18 @@ test('a column is picked by its letter', async () => {
   await app.go('Table.md') // the next test looks at a table nobody is in
 })
 
+test('the settings tabs are one line, and the last one can be reached', async () => {
+  await app.ev(`location.hash = '#/.settings'`)
+  const tabs = () => app.ev(`(() => { const b = document.querySelector('.set-tabs'), t = [...b.children].map(x => x.getBoundingClientRect()); return { h: b.offsetHeight, tops: new Set(t.map(r => r.top)).size, wide: document.scrollingElement.scrollWidth, last: Math.round(t.at(-1).right) } })()`)
+  await app.see(`!!document.querySelector('.set-tabs')`)
+  const a = await tabs()
+  assert.ok(a.h <= 46 && a.tops === 1 && a.wide <= 390, JSON.stringify(a))
+  await app.ev(`document.querySelector('.set-tab:last-child').click()`)
+  assert.ok((await tabs()).last <= 390, JSON.stringify(await tabs()))
+  await app.shot('phone-settings')
+  await app.go('Table.md')
+})
+
 // iOS makes the first tap a hover when hovering reveals something
 test('nothing appears over a table by hovering', async () => {
   const c = await app.box('.bw-cell')
