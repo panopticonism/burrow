@@ -20,7 +20,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::notes::atomic_write;
 use crate::shares::{self, Grant, Share};
 use crate::users::Users;
 
@@ -248,7 +247,7 @@ pub fn run(args: &[String]) -> i32 {
                 .parent()
                 .map_or(Ok(()), fs::create_dir_all)
                 .and_then(|_| fs::write(&saved, &old))
-                .and_then(|_| atomic_write(path, new.as_bytes()));
+                .and_then(|_| crate::history::replace(&root, &rel.to_string_lossy(), path, new.as_bytes()));
             if let Err(e) = res {
                 eprintln!("  failed: {e} (file left unchanged)");
                 return 1;

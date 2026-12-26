@@ -486,7 +486,7 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
     // a shared page's tables never list what's in a password-locked folder
     let locks = st.locks.all(st);
     list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
-    let notes: Vec<Note> = crate::props::rows(list).into_iter().map(to_note).collect();
+    let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
     let fallback;
     let this = match notes.iter().find(|n| n.path == this_real) {
         Some(n) => n,
@@ -567,7 +567,7 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, vi
     };
     let locks = st.locks.all(st);
     list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
-    let notes: Vec<Note> = crate::props::rows(list).into_iter().map(to_note).collect();
+    let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
     let this = Note { path: base_real.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
     let mut hits: Vec<&Note> = Vec::new();
     for note in &notes {

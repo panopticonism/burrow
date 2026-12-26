@@ -126,26 +126,26 @@ fn ms(t: io::Result<SystemTime>) -> Option<u64> {
     t.ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
 }
 
-fn row(path: String, abs: &Path) -> Option<PropRow> {
+fn row(root: &Path, path: String, abs: &Path) -> Option<PropRow> {
     let f = fs::File::open(abs).ok()?;
     let meta = f.metadata().ok()?;
     let mtime = ms(meta.modified()).unwrap_or(0);
-    let ctime = ms(meta.created()).unwrap_or(mtime);
+    let ctime = crate::history::created(root, &abs.strip_prefix(root).unwrap_or(abs).to_string_lossy(), &meta);
     let fm = read_fm(&f).unwrap_or(None);
     Some(PropRow { path, fm, size: meta.len(), mtime, ctime })
 }
 
 /// Rows for `files`, read in parallel (they're independent and mostly I/O wait).
-pub(crate) fn rows(files: Vec<(String, PathBuf)>) -> Vec<PropRow> {
+pub(crate) fn rows(root: &Path, files: Vec<(String, PathBuf)>) -> Vec<PropRow> {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
     if files.len() < 256 || threads == 1 {
-        return files.into_iter().filter_map(|(p, a)| row(p, &a)).collect();
+        return files.into_iter().filter_map(|(p, a)| row(root, p, &a)).collect();
     }
     let per = files.len().div_ceil(threads);
     std::thread::scope(|s| {
         let handles: Vec<_> = files
             .chunks(per)
-            .map(|c| s.spawn(move || c.iter().filter_map(|(p, a)| row(p.clone(), a)).collect::<Vec<_>>()))
+            .map(|c| s.spawn(move || c.iter().filter_map(|(p, a)| row(root, p.clone(), a)).collect::<Vec<_>>()))
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     })
@@ -160,7 +160,7 @@ pub fn collect(root: &Path, scope: &Scope, under: Option<&str>) -> ApiResult<Vec
     let prefix = scope.client_clean(under.unwrap_or(""))?;
     if scope.is_virtual() && prefix.is_empty() {
         // A person's whole share: the notes of every item.
-        return Ok(rows(crate::search::scope_files(root, scope)?));
+        return Ok(rows(root, crate::search::scope_files(root, scope)?));
     }
     let real = scope.to_real(&prefix)?;
     let abs = resolve(root, &real)?;
@@ -169,9 +169,9 @@ pub fn collect(root: &Path, scope: &Scope, under: Option<&str>) -> ApiResult<Vec
         let mut files = Vec::new();
         notes::md_files(&abs, &prefix, &mut files);
         files.retain(|(c, _)| scope.to_real_unlocked(c).map_or(true, |r| !scope.hidden(&r)));
-        return Ok(rows(files));
+        return Ok(rows(root, files));
     }
-    Ok(rows(crate::search::root_files(root, scope, i, Some(&real))?))
+    Ok(rows(root, crate::search::root_files(root, scope, i, Some(&real))?))
 }
 
 #[derive(Deserialize)]

@@ -3,6 +3,7 @@
 //! sidecar `{by, name}` for snapshots written by share links (absent = owner).
 //! `head.json` in the same folder remembers who wrote the current text when
 //! that was not the owner, so each snapshot is labelled with its author.
+//! `created` holds when the page was made (unix ms): saving replaces the file, and its own date with it.
 
 use crate::util::now_ms;
 use std::fs;
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::api::blocking;
 use crate::error::{ApiError, ApiResult, J, Q};
-use crate::notes::{self, atomic_write, is_md, resolve, version};
+use crate::notes::{atomic_write, is_md, resolve, version};
 use crate::shares::{Scope, Share};
 use crate::users::Users;
 
@@ -35,6 +36,7 @@ pub const GAP: u64 = 5 * MIN;
 const KEEP_NEWEST: usize = 20;
 const OWNER: &str = "owner";
 const HEAD: &str = "head.json";
+const CREATED: &str = "created";
 
 
 /// Who is writing: `"owner"` or `"share:<first 8 chars of token>"`, plus the
@@ -90,6 +92,30 @@ impl Writer {
 pub fn dir(root: &Path, real: &str) -> PathBuf {
     let h = root.join(".burrow").join("history");
     if real.is_empty() { h } else { h.join(real) }
+}
+
+/// When the page at `real` was made (unix ms): as remembered, or else the oldest sign of it.
+pub fn created(root: &Path, real: &str, meta: &fs::Metadata) -> u64 {
+    let d = dir(root, real);
+    if let Some(t) = fs::read_to_string(d.join(CREATED)).ok().and_then(|s| s.trim().parse().ok()) {
+        return t;
+    }
+    let ms = |t: io::Result<std::time::SystemTime>| t.ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+    [ms(meta.created()), ms(meta.modified()), ids(&d).first().copied()].into_iter().flatten().filter(|t| *t > 0).min().unwrap_or(0)
+}
+
+/// Replace the page at `real` (its file `abs`), remembering when it was made.
+pub fn replace(root: &Path, real: &str, abs: &Path, bytes: &[u8]) -> io::Result<()> {
+    let d = dir(root, real);
+    if let Ok(meta) = fs::metadata(abs)
+        && !d.join(CREATED).exists()
+    {
+        let t = created(root, real, &meta);
+        if let Err(e) = fs::create_dir_all(&d).and_then(|_| atomic_write(&d.join(CREATED), t.to_string().as_bytes())) {
+            eprintln!("history: when {real} was made: {e}");
+        }
+    }
+    atomic_write(abs, bytes)
 }
 
 /// A snapshot id: digits only, as produced by `now_ms`.
@@ -240,12 +266,16 @@ fn prune(root: &Path, mut d: PathBuf) {
     }
 }
 
-/// Move `src` into `dst`, merging folders that already exist there.
+/// Move `src` into `dst`, merging folders that already exist there. What's kept once per page is
+/// `src`'s: it's the page's own, the other was left behind.
 fn merge(src: &Path, dst: &Path) -> io::Result<()> {
     if fs::symlink_metadata(dst).is_err() {
         if let Some(p) = dst.parent() {
             fs::create_dir_all(p)?;
         }
+        return fs::rename(src, dst);
+    }
+    if src.is_file() && dst.is_file() && src.file_name().is_some_and(|n| n == HEAD || n == CREATED) {
         return fs::rename(src, dst);
     }
     if !(src.is_dir() && dst.is_dir()) {
@@ -512,7 +542,7 @@ pub fn restore_real(st: &AppState, real: &str, id: u64, expected: &str, w: &Writ
         let author = read_writer(&d.join(HEAD));
         snapshot(&d, &ids(&d), &cur, &author, now, st.history_days)?;
     }
-    notes::atomic_write(&abs, &old)?;
+    replace(&st.root, real, &abs, &old)?;
     if let Err(e) = set_author(&st.root, real, w) {
         eprintln!("history: {real}: {e}");
     }
@@ -622,6 +652,33 @@ mod tests {
     }
 
     #[test]
+    fn a_page_keeps_when_it_was_made() {
+        let (d, st) = vault("created");
+        let o = Writer::owner();
+        let at = |real: &str| created(&d, real, &fs::metadata(d.join(real)).unwrap());
+        let save = |real: &str, text: &str| write_versioned(&st, real, text, None, &o).unwrap();
+        let made = at("A/note.md");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        save("A/note.md", "v1");
+        save("A/note.md", "v2");
+        assert_eq!(at("A/note.md"), made);
+        // moved, also to where a page that's gone left its history
+        fs::create_dir_all(dir(&d, "A/old.md")).unwrap();
+        fs::write(dir(&d, "A/old.md").join(CREATED), "5").unwrap();
+        move_real(&st, "A/note.md", "A/old.md").unwrap();
+        assert_eq!((at("A/old.md"), snaps(&d, "A/old.md").len()), (made, 1));
+        // a new page with the old name is new
+        save("A/note.md", "new");
+        assert!(at("A/note.md") > made);
+        // saved by an older Burrow: its first kept version is the best sign there is
+        let hd = dir(&d, "A/note.md");
+        fs::create_dir_all(&hd).unwrap();
+        fs::write(hd.join("1700000000000.md"), "first").unwrap();
+        assert_eq!(at("A/note.md"), 1_700_000_000_000);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn retention_two_years() {
         // now is aligned to a week (so also to a day and an hour); one
         // snapshot every 30 minutes for 730 days.
@@ -696,7 +753,7 @@ mod tests {
         write_versioned(&st, "A/sub/deep.md", "deep1", None, &Writer::owner()).unwrap();
         let t = delete_real(&st, "A/note.md", "owner").unwrap();
         let h = trash_sibling(&t);
-        assert_eq!(fs::read_dir(&h).unwrap().count(), 1);
+        assert_eq!(ids(&h).len(), 1);
         assert!(!dir(&d, "A/note.md").exists() && dir(&d, "A/sub/deep.md").exists());
         let t = delete_real(&st, "A", "owner").unwrap();
         assert!(trash_sibling(&t).join("sub/deep.md").is_dir());
