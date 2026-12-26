@@ -77,6 +77,7 @@ export function show(tab, push) {
   })
   host.replaceChildren(el('div.settings', {}, el('h1.set-h1', { text: 'Settings' }), bar, panel))
   ctx.scroller().scrollTop = 0
+  bar.scrollLeft = bar.querySelector('[aria-selected=true]').offsetLeft - bar.offsetLeft - bar.clientWidth / 3
   ;({ profile, claude, users, burrows, about })[tab](ctx, panel)
 }
 
