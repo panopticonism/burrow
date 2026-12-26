@@ -100,7 +100,7 @@ fn matching(files: &[(&str, &str)], this: &str, base: &str, expr: &str) -> Unsup
     let f = links::vault_files(&st.root).unwrap();
     let mut list = Vec::new();
     notes::md_files(&st.root, "", &mut list);
-    let notes: Vec<Note> = crate::props::rows(list).into_iter().map(to_note).collect();
+    let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
     let this = notes.iter().find(|n| n.path == this).unwrap();
     let e = parse_expr(expr).expect("parses");
     let res = check(&e).and_then(|_| {

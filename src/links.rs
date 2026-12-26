@@ -917,7 +917,7 @@ fn after_move_in(root: &Path, space: Option<&str>, from: &str, to: &str) -> Vec<
             let abs = root.join(p);
             let Ok(text) = fs::read_to_string(&abs) else { continue };
             if let Some(out) = rewrite_base_folders(&text, &rel(from), &rel(to)) {
-                match notes::atomic_write(&abs, out.as_bytes()) {
+                match crate::history::replace(root, p, &abs, out.as_bytes()) {
                     Ok(()) => updated.push(p.clone()),
                     Err(e) => eprintln!("link rewrite: writing {p}: {e}"),
                 }
@@ -932,7 +932,7 @@ fn after_move_in(root: &Path, space: Option<&str>, from: &str, to: &str) -> Vec<
         let Ok(text) = String::from_utf8(bytes) else { continue };
         let old_note = remap(p, to, from).unwrap_or_else(|| p.clone());
         if let Some(out) = rewrite_note(&text, &old_note, p, &mv, &old, &new) {
-            match notes::atomic_write(&abs, out.as_bytes()) {
+            match crate::history::replace(root, p, &abs, out.as_bytes()) {
                 Ok(()) => updated.push(p.clone()),
                 Err(e) => eprintln!("link rewrite: writing {p}: {e}"),
             }
@@ -1015,7 +1015,7 @@ pub fn after_heading_rename(root: &Path, note: &str, from: &str, to: &str, space
                 continue;
             }
             if let Some(out) = rewrite_heading_links(&text, p, note, from, to, &files) {
-                match notes::atomic_write(&abs, out.as_bytes()) {
+                match crate::history::replace(root, p, &abs, out.as_bytes()) {
                     Ok(()) => updated.push(p.clone()),
                     Err(e) => eprintln!("heading rename: writing {p}: {e}"),
                 }

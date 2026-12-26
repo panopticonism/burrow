@@ -395,7 +395,7 @@ pub(crate) fn write_versioned(st: &AppState, real: &str, content: &str, expected
             eprintln!("history: snapshot of {real} failed: {e}");
         }
     }
-    notes::atomic_write(&abs, content.as_bytes())?;
+    history::replace(&st.root, real, &abs, content.as_bytes())?;
     if let Err(e) = history::set_author(&st.root, real, w) {
         eprintln!("history: {real}: {e}");
     }
