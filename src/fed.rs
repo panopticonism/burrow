@@ -12,14 +12,15 @@
 //! Every later request is `POST /api/fed/call` with `X-Burrow-Peer: <pair id>` and a body sealed
 //! with XChaCha20-Poly1305 under the pair key, holding a timestamp and a one-time id (replays and
 //! old requests are refused). The answer is sealed too, bound to that request; anything else is
-//! dropped unread. Our server only connects to addresses an owner approved, re-checks the address
+//! dropped unread. An https address adds TLS around that; any certificate will do (`AnyCert`).
+//! Our server only connects to addresses an owner approved, re-checks the address
 //! on every request, follows no redirects and caps what it reads.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::Json;
@@ -30,6 +31,10 @@ use axum::response::{IntoResponse, Response};
 use graviola::aead::XChaCha20Poly1305;
 use graviola::hashing::Sha256;
 use graviola::hashing::hmac::Hmac;
+use rustls::DigitallySignedStruct;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -57,7 +62,7 @@ pub struct Peer {
     pub id: String,
     /// What the other Burrow calls itself (its owner's name).
     pub name: String,
-    /// Its address as the owners approved it: `http://host:port[/prefix]`.
+    /// Its address as the owners approved it: `http[s]://host[:port][/prefix]`.
     pub url: String,
     /// The pair key, hex.
     key: String,
@@ -251,9 +256,10 @@ fn pair_keys(ik: &[u8; 32], na: &[u8], nb: &[u8]) -> ([u8; 32], String) {
 
 // ---------------------------------------------------------------- addresses
 
-/// Where a peer is: `http://host[:port][/prefix]`.
+/// Where a peer is: `http[s]://host[:port][/prefix]`.
 #[derive(Debug, PartialEq)]
 struct Addr {
+    tls: bool,
     host: String,
     port: u16,
     prefix: String,
@@ -261,21 +267,29 @@ struct Addr {
 
 impl Addr {
     fn url(&self) -> String {
-        let h = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
-        let p = if self.port == 80 { String::new() } else { format!(":{}", self.port) };
-        format!("http://{h}{p}{}", self.prefix)
+        format!("{}://{}{}", if self.tls { "https" } else { "http" }, self.host_port(), self.prefix)
     }
+
+    /// `host[:port]`, without the scheme's own port.
+    fn host_port(&self) -> String {
+        let h = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        if self.port == default_port(self.tls) { h } else { format!("{h}:{}", self.port) }
+    }
+}
+
+fn default_port(tls: bool) -> u16 {
+    if tls { 443 } else { 80 }
 }
 
 /// An address an owner typed or an invite holds, checked and written one way.
 fn parse_url(s: &str) -> Result<Addr, String> {
     let s = s.trim();
-    let rest = if let Some(r) = s.strip_prefix("http://") {
-        r
-    } else if s.starts_with("https://") {
-        return Err("Only http:// addresses work for now (https comes later).".into());
+    let (tls, rest) = if let Some(r) = s.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix("http://") {
+        (false, r)
     } else {
-        return Err("The address should start with http://".into());
+        return Err("The address should start with https:// or http://".into());
     };
     let (hostport, path) = rest.split_once('/').map_or((rest, ""), |(a, b)| (a, b));
     if hostport.contains('@') {
@@ -292,7 +306,7 @@ fn parse_url(s: &str) -> Result<Addr, String> {
     };
     let port = match port {
         Some(p) => p.parse::<u16>().ok().filter(|p| *p > 0).ok_or("That port isn’t valid.")?,
-        None => 80,
+        None => default_port(tls),
     };
     let host = host.to_ascii_lowercase();
     let ok = !host.is_empty()
@@ -306,10 +320,10 @@ fn parse_url(s: &str) -> Result<Addr, String> {
         return Err("That address isn’t valid.".into());
     }
     let prefix = if path.is_empty() { String::new() } else { format!("/{path}") };
-    Ok(Addr { host, port, prefix })
+    Ok(Addr { tls, host, port, prefix })
 }
 
-/// An address checked and written the one way peers are stored (`http://host[:port][/prefix]`).
+/// An address checked and written the one way peers are stored (`http[s]://host[:port][/prefix]`).
 pub fn normal_url(s: &str) -> Result<String, String> {
     parse_url(s).map(|a| a.url())
 }
@@ -331,8 +345,8 @@ fn ip_ok(ip: IpAddr, loopback: bool) -> bool {
     }
 }
 
-/// Look the host up now (every request), and use only an allowed address.
-fn resolve(a: &Addr, loopback: bool) -> Result<SocketAddr, String> {
+/// Look the host up now (every request); all its addresses have to be allowed ones.
+fn resolve(a: &Addr, loopback: bool) -> Result<Vec<SocketAddr>, String> {
     let all: Vec<SocketAddr> = (a.host.as_str(), a.port).to_socket_addrs().map_err(|_| format!("Can’t find {}.", a.host))?.collect();
     if all.is_empty() {
         return Err(format!("Can’t find {}.", a.host));
@@ -340,22 +354,95 @@ fn resolve(a: &Addr, loopback: bool) -> Result<SocketAddr, String> {
     if all.iter().any(|s| !ip_ok(s.ip(), loopback)) {
         return Err(format!("{} points to an address Burrow doesn’t connect to.", a.host));
     }
-    Ok(all[0])
+    Ok(all)
+}
+
+/// The first of the host's addresses that answers (it may have an IPv6 one we can't reach).
+fn connect(a: &Addr, loopback: bool) -> Result<TcpStream, String> {
+    let all = resolve(a, loopback)?;
+    let tcp = all.iter().take(4).find_map(|s| TcpStream::connect_timeout(s, Duration::from_secs(5)).ok()).ok_or_else(|| unreachable(a))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
+    tcp.set_write_timeout(Some(Duration::from_secs(20))).ok();
+    Ok(tcp)
+}
+
+fn unreachable(a: &Addr) -> String {
+    format!("{} can’t be reached right now.", a.url())
+}
+
+trait Wire: Read + Write {}
+impl<T: Read + Write> Wire for T {}
+
+/// Accepts any certificate, a self-signed one too. TLS is only how an https address is reached: what
+/// proves a peer is the pair key (or the invite's secret), inside, as it is over plain http.
+#[derive(Debug)]
+struct AnyCert(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for AnyCert {
+    fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+fn tls() -> Arc<rustls::ClientConfig> {
+    static C: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    C.get_or_init(|| {
+        let p = Arc::new(rustls_graviola::default_provider());
+        let c = rustls::ClientConfig::builder_with_provider(p.clone())
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCert(p)))
+            .with_no_client_auth();
+        Arc::new(c)
+    })
+    .clone()
+}
+
+/// `tcp`, or TLS over it for an https address.
+fn wire(a: &Addr, mut tcp: TcpStream) -> Result<Box<dyn Wire>, String> {
+    if !a.tls {
+        return Ok(Box::new(tcp));
+    }
+    let name = ServerName::try_from(a.host.clone()).map_err(|_| "That address isn’t valid.".to_string())?;
+    let mut conn = rustls::ClientConnection::new(tls(), name).map_err(|_| unreachable(a))?;
+    // the handshake now, so a problem with it is told apart from the rest
+    while conn.is_handshaking() {
+        conn.complete_io(&mut tcp).map_err(|e| tls_error(a, &e))?;
+    }
+    Ok(Box::new(rustls::StreamOwned::new(conn, tcp)))
+}
+
+fn tls_error(a: &Addr, e: &io::Error) -> String {
+    let url = a.url();
+    match e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidMessage(_)) => format!("{url} doesn’t answer over https. Its address may start with http://"),
+        Some(_) => format!("Couldn’t set up a secure connection to {url}."),
+        None => unreachable(a),
+    }
 }
 
 // ---------------------------------------------------------------- http
 
 /// One POST; the status and the body (no redirects followed, at most MAX_ANSWER bytes).
 fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], loopback: bool) -> Result<(u16, Vec<u8>), String> {
-    let sock = resolve(a, loopback)?;
-    let unreachable = |_| format!("{} can’t be reached right now.", a.url());
-    let mut tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(5)).map_err(unreachable)?;
-    tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
-    tcp.set_write_timeout(Some(Duration::from_secs(20))).ok();
-    let host = if a.host.contains(':') { format!("[{}]:{}", a.host, a.port) } else { format!("{}:{}", a.host, a.port) };
+    let mut wire = wire(a, connect(a, loopback)?)?;
     let mut head = format!(
-        "POST {}{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nUser-Agent: burrow/{}\r\nConnection: close\r\n",
+        "POST {}{path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nUser-Agent: burrow/{}\r\nConnection: close\r\n",
         a.prefix,
+        a.host_port(),
         body.len(),
         env!("CARGO_PKG_VERSION")
     );
@@ -363,11 +450,11 @@ fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], 
         head.push_str(&format!("{k}: {v}\r\n"));
     }
     head.push_str("\r\n");
-    tcp.write_all(head.as_bytes()).and_then(|_| tcp.write_all(body)).and_then(|_| tcp.flush()).map_err(unreachable)?;
+    wire.write_all(head.as_bytes()).and_then(|_| wire.write_all(body)).and_then(|_| wire.flush()).map_err(|_| unreachable(a))?;
     let mut got = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     loop {
-        match tcp.read(&mut buf) {
+        match wire.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 got.extend_from_slice(&buf[..n]);
@@ -375,11 +462,15 @@ fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], 
                     return Err("The answer was too big.".into());
                 }
             }
-            Err(e) if got.is_empty() => return Err(unreachable(e)),
+            Err(_) if got.is_empty() => return Err(unreachable(a)),
             Err(_) => break,
         }
     }
-    parse_response(&got).ok_or_else(|| format!("{} didn’t answer like a Burrow.", a.url()))
+    match parse_response(&got) {
+        // most likely a proxy sending http to https; never followed, the owner has to approve the address
+        Some((300..=399, _)) => Err(format!("{} sends us on to another address. {}", a.url(), if a.tls { "Use that one instead." } else { "Try it with https://" })),
+        r => r.ok_or_else(|| format!("{} didn’t answer like a Burrow.", a.url())),
+    }
 }
 
 fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
@@ -489,6 +580,9 @@ fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
     let (status, ans) = post(&them, "/api/fed/pair", "application/json", &[], &body, st.fed.loopback)?;
     if status == 404 {
         return Err(format!("{} doesn’t know about connecting Burrows. It may need an update.", them.url()));
+    }
+    if status != 200 && status != 403 && status != 429 {
+        return Err(format!("{} didn’t answer like a Burrow.", them.url()));
     }
     if status != 200 {
         return Err("The invite didn’t work: it may have been used already, or be more than a day old. Ask for a new one.".into());
@@ -1038,11 +1132,15 @@ mod tests {
     #[test]
     fn addresses_are_checked_and_written_one_way() {
         let a = parse_url("http://Anna.local:8080/burrow/").unwrap();
-        assert_eq!(a, Addr { host: "anna.local".into(), port: 8080, prefix: "/burrow".into() });
+        assert_eq!(a, Addr { tls: false, host: "anna.local".into(), port: 8080, prefix: "/burrow".into() });
         assert_eq!(a.url(), "http://anna.local:8080/burrow");
         assert_eq!(parse_url("http://100.64.1.2").unwrap().url(), "http://100.64.1.2");
         assert_eq!(parse_url("http://[fd00::1]:9000").unwrap().url(), "http://[fd00::1]:9000");
-        for bad in ["https://a.example", "ftp://a", "http://u:p@a", "http://", "http://a:0", "http://a:99999", "http://a b", "http://a/../x", "a.example"] {
+        let a = parse_url("https://Notes.example:443/burrow/").unwrap();
+        assert_eq!((a.tls, a.port, a.url().as_str(), a.host_port().as_str()), (true, 443, "https://notes.example/burrow", "notes.example"));
+        assert_eq!(parse_url("https://notes.example:8443").unwrap().url(), "https://notes.example:8443");
+        assert_eq!(parse_url("http://notes.example:443").unwrap().url(), "http://notes.example:443");
+        for bad in ["https://", "https://u:p@a", "ftp://a", "http://u:p@a", "http://", "http://a:0", "http://a:99999", "http://a b", "http://a/../x", "a.example"] {
             assert!(parse_url(bad).is_err(), "{bad}");
         }
     }
@@ -1140,7 +1238,7 @@ mod tests {
         let raw = |ts: u64, n: &str| seal(&key, &aad(&[b"req", peer.id.as_bytes()]), &serde_json::to_vec(&Call { ts, n: n.into(), op: "hello".into(), args: Value::Null }).unwrap());
         let a = parse_url(&anna_url).unwrap();
         let send = |body: Vec<u8>| {
-            let (a, id) = (Addr { host: a.host.clone(), port: a.port, prefix: String::new() }, peer.id.clone());
+            let (a, id) = (Addr { tls: false, host: a.host.clone(), port: a.port, prefix: String::new() }, peer.id.clone());
             async move { run(move || post(&a, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &id)], &body, true).unwrap().0).await }
         };
         let n = hex(&random::<16>());
@@ -1213,6 +1311,102 @@ mod tests {
         let i2 = invite.clone();
         let err = run(move || join(&strict, &i2, "http://192.168.1.20")).await.unwrap_err();
         assert!(err.contains("doesn’t connect to"), "{err}");
+    }
+
+    /// A self-signed certificate, for another name than we ask for. (path of cert, of key)
+    fn cert() -> &'static (PathBuf, PathBuf) {
+        static C: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+        C.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("burrow-cert-{}", crate::auth::random_hex(6)));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (conf, cert, key) = (dir.join("conf"), dir.join("cert.pem"), dir.join("key.pem"));
+            std::fs::write(&conf, "[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=localhost\n[ext]\nbasicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:burrow.internal\n").unwrap();
+            let out = std::process::Command::new("openssl")
+                .args(["req", "-x509", "-nodes", "-days", "2", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-config"])
+                .arg(&conf).arg("-out").arg(&cert).arg("-keyout").arg(&key).output().expect("openssl");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            (cert, key)
+        })
+    }
+
+    /// An https reverse proxy in front of `to`, as Caddy or nginx is. IPv4 only, though `localhost`
+    /// may have an IPv6 address too. Its port.
+    fn https_proxy(to: &str) -> u16 {
+        use rustls::pki_types::{PrivateKeyDer, pem::PemObject};
+        let conf = rustls::ServerConfig::builder_with_provider(Arc::new(rustls_graviola::default_provider()))
+            .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from_pem_file(&cert().0).unwrap()], PrivateKeyDer::from_pem_file(&cert().1).unwrap()).unwrap();
+        let (conf, to) = (Arc::new(conf), to.trim_start_matches("http://").to_string());
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let (conf, to) = (conf.clone(), to.clone());
+                std::thread::spawn(move || -> io::Result<()> {
+                    let mut t = rustls::StreamOwned::new(rustls::ServerConnection::new(conf).unwrap(), tcp?);
+                    let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+                    let whole = |b: &[u8]| {
+                        let end = b.windows(4).position(|w| w == b"\r\n\r\n")?;
+                        let head = String::from_utf8_lossy(&b[..end]).to_ascii_lowercase();
+                        let len: usize = head.split("content-length: ").nth(1)?.split("\r\n").next()?.parse().ok()?;
+                        (b.len() >= end + 4 + len).then_some(())
+                    };
+                    while whole(&got).is_none() {
+                        let n = t.read(&mut buf)?;
+                        if n == 0 { return Ok(()); }
+                        got.extend_from_slice(&buf[..n]);
+                    }
+                    let mut up = TcpStream::connect(to)?;
+                    up.write_all(&got)?;
+                    let mut ans = Vec::new();
+                    up.read_to_end(&mut ans)?;
+                    t.write_all(&ans)?;
+                    t.conn.send_close_notify();
+                    t.flush()
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn over_https() {
+        let ((anna, anna_http), (bo, bo_http)) = (server("Anna").await, server("Bo").await);
+        let (ap, bp) = (https_proxy(&anna_http), https_proxy(&bo_http));
+        let (anna_url, bo_url) = (format!("https://localhost:{ap}"), format!("https://localhost:{bp}"));
+        let (a2, u2) = (anna.clone(), anna_url.clone());
+        let (invite, _) = run(move || make_invite(&a2, &u2)).await.unwrap();
+        // another server there, whatever its certificate: it can't answer for Anna, and the invite still works
+        let (_eve, eve_http) = server("Eve").await;
+        let (b2, i2, bu) = (bo.clone(), invite.replace(&anna_url, &format!("https://localhost:{}", https_proxy(&eve_http))), bo_url.clone());
+        assert!(run(move || join(&b2, &i2, &bu)).await.unwrap_err().contains("didn’t work"));
+        // https to a port that speaks plain http
+        let (b2, i2, bu) = (bo.clone(), invite.replace(&anna_url, &anna_http.replace("http://", "https://")), bo_url.clone());
+        let err = run(move || join(&b2, &i2, &bu)).await.unwrap_err();
+        assert!(err.contains("doesn’t answer over https"), "{err}");
+
+        let (b2, bu) = (bo.clone(), bo_url.clone());
+        let peer = run(move || join(&b2, &invite, &bu)).await.unwrap();
+        assert_eq!((peer.url.as_str(), anna.fed.peers()[0].url.as_str()), (anna_url.as_str(), bo_url.as_str()));
+        // both ways, with more than one TLS record each way
+        let long = "x".repeat(200_000);
+        let (b2, p2) = (bo.clone(), peer.clone());
+        assert_eq!(run(move || call(&b2, &p2, "hello", json!({ "pad": long }))).await.unwrap()["name"], "Anna");
+        let (a2, p2) = (anna.clone(), anna.fed.peers()[0].clone());
+        assert_eq!(run(move || call(&a2, &p2, "hello", Value::Null)).await.unwrap()["name"], "Bo");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_told_not_followed() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = parse_url(&format!("http://{}", l.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            let mut t = l.accept().unwrap().0;
+            let _ = t.read(&mut [0u8; 4096]);
+            t.write_all(b"HTTP/1.1 308 Permanent Redirect\r\nLocation: https://elsewhere.example/\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let err = run(move || post(&a, "/api/fed/pair", "application/json", &[], b"{}", true)).await.unwrap_err();
+        assert!(err.contains("Try it with https://"), "{err}");
     }
 
     #[test]

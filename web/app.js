@@ -177,7 +177,7 @@ async function loadRemotes() {
   renderTree();
 }
 function addRemote() {
-  const inp = el('input', { type: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'http://…/s/…' });
+  const inp = el('input', { type: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'https://…/s/…' });
   const err = el('p.err.fld-err', { role: 'alert' });
   const ok = el('button.btn.primary', { type: 'submit', text: 'Add' });
   const d = modal('Add a link from another Burrow', el('form.fields', {
