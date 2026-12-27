@@ -103,7 +103,7 @@ test("a member's own database and links work as the owner's do", async () => {
   const owner = await login({ password: 'owner-pass-1' })
   await owner('POST', '/api/users', { username: 'maja', name: 'Maja', password: 'maja-pass-1' })
   put('Private/Log.md', 'the owner saw [[Alien]]\n')
-  const maja = await connect(await login({ username: 'maja', password: 'maja-pass-1' }))
+  const me = await login({ username: 'maja', password: 'maja-pass-1' }), maja = await connect(me)
   await maja.create_database({ folder: 'My notes/Films', columns: ['year'] })
   await maja.create_note({ path: 'My notes/Films/Alien.md', content: '---\nyear: 1979\nby: "[[Scott]]"\n---\n' })
   await maja.create_note({ path: 'My notes/Scott.md', content: 'A director.' })
@@ -111,6 +111,11 @@ test("a member's own database and links work as the owner's do", async () => {
   assert.match(await maja.query_database({ database: 'My notes/Films' }), /1 row[^]*- My notes\/Films\/Alien\.md — year: 1979; by: Scott/)
   assert.match(await maja.backlinks({ path: 'My notes/Films/Alien.md' }), /^1 page links to [^]*- My notes\/Log\.md$/)
   assert.match(await maja.backlinks({ path: 'My notes/Scott.md' }), /- My notes\/Films\/Alien\.md/)
+  // a page they share shows its table to visitors
+  await maja.create_note({ path: 'My notes/Page.md', content: '![[Films.base]]' })
+  const { token } = await me('POST', '/api/shares', { path: 'My notes/Page.md', perm: 'read' })
+  const shared = await (await fetch(`${url}/api/base-rows?ref=Films.base&s=${token}`)).json()
+  assert.deepEqual(shared.rows.map(r => [r.name, r.fm]), [['Alien.md', 'year: 1979\n']])
   // nothing of a member's own shows for the owner
   assert.doesNotMatch(await claude.search_notes({ query: 'saw' }), /My notes|spaces/)
 })

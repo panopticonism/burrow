@@ -829,6 +829,24 @@ pub fn space_files(root: &Path, space: &str) -> std::io::Result<Files> {
     Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
 }
 
+/// `p`, a real path in private space `space`, as the space's owner sees it (`My notes/…`).
+pub fn space_client(space: &str, p: &str) -> String {
+    match p.strip_prefix(space) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", crate::users::MY_NOTES),
+        _ => p.to_string(),
+    }
+}
+
+/// `space_files` by those paths, for bases: their filters name folders that way.
+pub fn space_client_files(root: &Path, space: &str) -> std::io::Result<Files> {
+    let abs = notes::resolve(root, space).map_err(|e| std::io::Error::other(e.msg))?;
+    let mut items = Vec::new();
+    if abs.is_dir() {
+        flatten(&notes::tree(&abs, crate::users::MY_NOTES, true)?, &mut items);
+    }
+    Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
+}
+
 /// Index for resolving what a shared page references: the vault for the
 /// owner's pages, only the sharer's own space for a user's.
 pub fn page_files(root: &Path, page: &crate::shares::Root) -> std::io::Result<Files> {

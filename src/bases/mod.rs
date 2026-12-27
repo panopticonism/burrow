@@ -515,7 +515,7 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
             if abs.is_dir() {
                 notes::md_files(&abs, sp, &mut list);
             }
-            links::space_files(&st.root, sp)?
+            links::space_client_files(&st.root, sp)?
         }
         None => {
             notes::md_files(&st.root, "", &mut list);
@@ -525,22 +525,26 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
     // a shared page's tables never list what's in a password-locked folder
     let locks = st.locks.all(st);
     list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
+    // the filters name folders as the page's owner sees them
+    let client = |p: &str| space.map_or_else(|| p.to_string(), |sp| links::space_client(sp, p));
+    list.iter_mut().for_each(|(p, _)| *p = client(p));
+    let (base, this_path) = (client(base_real), client(this_real));
     let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
     let fallback;
-    let this = match notes.iter().find(|n| n.path == this_real) {
+    let this = match notes.iter().find(|n| n.path == this_path) {
         Some(n) => n,
         None => {
-            fallback = Note::bare(this_real);
+            fallback = Note::bare(&this_path);
             &fallback
         }
     };
     let mut rows = Vec::new();
     let mut truncated = false;
     for note in &notes {
-        if !db_row(base_real, &note.path) {
+        if !db_row(&base, &note.path) {
             continue;
         }
-        let cx = Cx::new(note, this, &files, base_real, None);
+        let cx = Cx::new(note, this, &files, &base, None);
         let ok = match test(&global, &cx).and_then(|g| if g { test(&local, &cx) } else { Ok(false) }) {
             Ok(b) => b,
             Err(d) => return Ok(Err(d)),
