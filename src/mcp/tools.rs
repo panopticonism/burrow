@@ -28,7 +28,7 @@ pub(super) const TOOLS: &[Tool] = &[
         name: "list_notes",
         short: "List pages and folders",
         write: false,
-        description: "List the pages and folders, as paths. Databases are marked (database), with their base file and their templates folder (templates). Give a folder to list only what's inside it.",
+        description: "List the pages and folders, as paths. Databases are marked (database), or (journal) when their pages are days, with their base file and their templates folder (templates). Give a folder to list only what's inside it.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "folder": { "type": "string", "description": "A folder path, e.g. \"Projects\". Leave out for everything." }
@@ -368,7 +368,7 @@ pub(super) const TOOLS: &[Tool] = &[
 
 pub(super) const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
 
-Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them; to fill in or change a row, set_properties. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so add, rename, retype, delete or reorder them with add_property, rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. change_view changes a table's views (columns, filter, sort) or adds one; deleting a view is for the user. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
+Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them; to fill in or change a row, set_properties. A database marked (journal) in list_notes holds days: each page is named by its date (Diary/2026-12-27.md), however the user says it; add to a day's page if it's there. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so add, rename, retype, delete or reorder them with add_property, rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. change_view changes a table's views (columns, filter, sort) or adds one; deleting a view is for the user. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
 
 Tables in pages are ordinary Markdown tables with spreadsheet formulas: a cell starting with = is a formula (=B2*C2, =SUM(B2:B9), =IF(D7>300, \"Over\", \"OK\"), SUMIFS, XLOOKUP, INDEX/MATCH and the like). The file keeps the formula, not its result, so work the result out from the cells when asked. References are A1 style: row 1 is the header, data starts at row 2, column A is the first. Another table on the same page is referred to by name, like a sheet: =SUM(Trips!B2:B4), or ='Weekly shopping'!D7 when the name has spaces. A table's name is the line <!-- burrow:name Trips --> right above it, or else the nearest heading above it. To name a table, add that line directly above its first row; names are unique on a page and can't contain ! [ ] | < > or --. To rename one, change that line and every reference to the old name on the page in the same edit. Other hidden lines may sit above a table too (<!-- burrow:wide -->, <!-- burrow:extra-wide -->, <!-- burrow:format B=kr:0 C=%:1 -->); keep them with their table. A cell that starts with [ ] or [x] shows a checkbox (tick it by writing [x]); a cell holding only a checkbox counts as TRUE or FALSE, so =COUNTIF(B2:B9, TRUE) counts the ticked ones.
 
@@ -725,7 +725,7 @@ pub(super) fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
     }
     let mut lines = Vec::new();
     let is_base = |n: &Value| n["dir"] != json!(true) && n["name"].as_str().is_some_and(|x| x.to_ascii_lowercase().ends_with(".base"));
-    fn walk(nodes: &[Value], lines: &mut Vec<String>, beside_base: bool, is_base: &dyn Fn(&Value) -> bool) {
+    fn walk(nodes: &[Value], lines: &mut Vec<String>, beside_base: bool, is_base: &dyn Fn(&Value) -> bool, journal: &dyn Fn(&str) -> bool) {
         for n in nodes {
             let Some(p) = n["path"].as_str() else { continue };
             if n["dir"] == json!(true) {
@@ -735,16 +735,16 @@ pub(super) fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
                 }
                 let kids = n["children"].as_array().cloned().unwrap_or_default();
                 let name = n["name"].as_str().unwrap_or("");
-                let db = kids.iter().any(|k| is_base(k) && k["name"].as_str() == Some(&format!("{name}.base")));
-                let note = if db {
-                    " (database)"
+                let db = kids.iter().find(|k| is_base(k) && k["name"].as_str() == Some(&format!("{name}.base")));
+                let note = if let Some(b) = db {
+                    if b["path"].as_str().is_some_and(journal) { " (journal)" } else { " (database)" }
                 } else if beside_base && name == "Templates" {
                     " (templates)"
                 } else {
                     ""
                 };
                 lines.push(format!("{p}/{note}"));
-                walk(&kids, lines, kids.iter().any(is_base), is_base);
+                walk(&kids, lines, kids.iter().any(is_base), is_base, journal);
             } else if p.ends_with(".md") || is_base(n) {
                 lines.push(p.to_string());
             } else {
@@ -756,7 +756,7 @@ pub(super) fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
         }
     }
     let top_base = nodes.iter().any(is_base);
-    walk(&nodes, &mut lines, top_base, &is_base);
+    walk(&nodes, &mut lines, top_base, &is_base, &|p| read_text(st, scope, p).is_some_and(|t| crate::bases::is_journal(&t)));
     if lines.is_empty() || (!folder.is_empty() && lines.len() == 1) {
         return ok(if folder.is_empty() { "There are no pages yet." } else { "That folder is empty." });
     }
@@ -914,10 +914,14 @@ pub(super) fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: 
     if let Some(t) = used {
         msg.push_str(&format!(" from the template {t}"));
     }
-    if let Some((bp, _)) = base {
+    if let Some((bp, _)) = &base {
         msg.push_str(&format!(", a row of {bp}"));
     }
     msg.push('.');
+    let day = |n: &str| n.get(..10).is_some_and(|d| d.parse::<jiff::civil::Date>().is_ok());
+    if base.is_some_and(|(_, bt)| crate::bases::is_journal(&bt)) && !day(stem(p)) {
+        msg.push_str(&format!(" {dir} is a journal: a day's page is named by its date, like 2026-12-27.md. If this is one, rename it with move_page."));
+    }
     if template.is_none() && !in_templates {
         let ts = templates_in(st, scope, &dir);
         if !ts.is_empty() {

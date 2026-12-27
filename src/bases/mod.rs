@@ -191,6 +191,11 @@ fn view_names(views: &[Y]) -> Vec<String> {
     views.iter().enumerate().map(|(i, v)| v.get("name").filter(|n| **n != Y::Null).map_or_else(|| format!("View {}", i + 1), y_string)).collect()
 }
 
+/// Whether a base is a journal: its pages are days, named by date.
+pub fn is_journal(text: &str) -> bool {
+    yaml(text).v.get("journal") == Some(&Y::Bool(true))
+}
+
 /// The names of a base's views, in order.
 pub fn views_of(text: &str) -> Vec<String> {
     view_names(&view_list(&yaml(text).v))

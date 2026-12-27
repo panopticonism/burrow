@@ -242,3 +242,15 @@ test('recently changed pages, and tasks from every page', async () => {
   assert.match(await claude.fails('list_tasks', { due_by: 'tomorrow' }), /must be a date/)
   assert.match(await claude.fails('list_tasks', { folder: 'Nowhere' }), /doesn't exist/)
 })
+
+test('Claude knows a journal and how its days are named', async () => {
+  put('Diary/Diary.base', 'journal: true\n' + base('Diary', 'views:\n  - type: table\n    name: Days\n'))
+  put('Diary/2026-12-26.md', 'Yesterday\n')
+  assert.match(await claude.list_notes(), /^Diary\/ \(journal\)$/m)
+  assert.match(await claude.list_notes(), /^Films\/ \(database\)$/m)
+  assert.match(await claude.create_note({ path: 'Diary/27 December.md', content: 'Today' }), /is a journal: a day's page is named by its date/)
+  assert.doesNotMatch(await claude.create_note({ path: 'Diary/2026-12-28.md', content: 'x' }), /is a journal/)
+  // clients cut what's longer
+  const { result } = await claude.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
+  assert.ok(result.instructions.length <= 4096, `${result.instructions.length} characters of instructions`)
+})
