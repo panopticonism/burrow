@@ -589,6 +589,35 @@ fn unknown_props(filter: Option<&E>, sort: &[(String, bool)], rows: &[Cx]) -> Ve
     out
 }
 
+/// The properties of a base that a formula gives, each page keeping its value.
+pub fn saved_formulas(text: &str) -> Vec<String> {
+    saved_cols(&yaml(text).v).into_iter().map(|(k, _)| k).collect()
+}
+
+/// The values the rows' saved formulas should have where they have another: (path, key, value).
+/// `only`: just this row.
+pub fn saved_values(st: &AppState, scope: &Scope, text: &str, base: &str, zone: &jiff::tz::TimeZone, only: Option<&str>) -> ApiResult<Vec<(String, String, Value)>> {
+    let config = yaml(text).v;
+    if saved_cols(&config).is_empty() {
+        return Ok(Vec::new());
+    }
+    let files = links::client_files(&st.root, scope)?;
+    let list = crate::search::scope_files(&st.root, scope)?;
+    let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
+    fn json_of(v: &V) -> Value {
+        match v {
+            V::Null => Value::Null,
+            V::Bool(b) => json!(b),
+            V::Num(n) => json!(n),
+            V::Link(l) => json!(format!("[[{}]]", l.target)),
+            V::List(l) => l.iter().map(json_of).collect(),
+            v => json!(str_of(v).unwrap_or_default()),
+        }
+    }
+    let fresh = fresh_values(&config, base, &notes, &files, zone).into_iter().map(|(i, k, v)| (notes[i].path.clone(), k, json_of(&v)));
+    Ok(fresh.filter(|(p, _, _)| only.is_none_or(|o| o == p)).collect())
+}
+
 /// What to ask a base for: one of its views, or its rows by a filter and sort of one's own.
 #[derive(Default)]
 pub struct Ask {

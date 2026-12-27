@@ -86,6 +86,18 @@ pub(super) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "set_properties",
+        short: "Set a page's properties",
+        write: true,
+        description: "Set properties of a page (a database row's cells): its front matter is changed, or made if it has none, and the rest of the page stays as it is. Properties not named are kept.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." },
+                "properties": { "type": "object", "description": "Names and values, e.g. {\"status\": \"Done\", \"rating\": 4, \"read on\": \"2026-12-27\", \"tags\": [\"a\", \"b\"], \"owned\": true, \"author\": \"[[Ursula Le Guin]]\"}. null empties one." }
+            }, "required": ["path", "properties"], "additionalProperties": false })
+        },
+    },
+    Tool {
         name: "create_database",
         short: "Create a database",
         write: true,
@@ -286,7 +298,7 @@ pub(super) const TOOLS: &[Tool] = &[
 
 pub(super) const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
 
-Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so rename, retype, delete or reorder them with rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
+Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them; to fill in or change a row, set_properties. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so rename, retype, delete or reorder them with rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
 
 Tables in pages are ordinary Markdown tables with spreadsheet formulas: a cell starting with = is a formula (=B2*C2, =SUM(B2:B9), =IF(D7>300, \"Over\", \"OK\"), SUMIFS, XLOOKUP, INDEX/MATCH and the like). The file keeps the formula, not its result, so work the result out from the cells when asked. References are A1 style: row 1 is the header, data starts at row 2, column A is the first. Another table on the same page is referred to by name, like a sheet: =SUM(Trips!B2:B4), or ='Weekly shopping'!D7 when the name has spaces. A table's name is the line <!-- burrow:name Trips --> right above it, or else the nearest heading above it. To name a table, add that line directly above its first row; names are unique on a page and can't contain ! [ ] | < > or --. To rename one, change that line and every reference to the old name on the page in the same edit. Other hidden lines may sit above a table too (<!-- burrow:wide -->, <!-- burrow:extra-wide -->, <!-- burrow:format B=kr:0 C=%:1 -->); keep them with their table. A cell that starts with [ ] or [x] shows a checkbox (tick it by writing [x]); a cell holding only a checkbox counts as TRUE or FALSE, so =COUNTIF(B2:B9, TRUE) counts the ticked ones.
 
@@ -306,7 +318,7 @@ pub(super) fn tool_list(write: bool) -> Vec<Value> {
                 "annotations": {
                     "title": title,
                     "readOnlyHint": !t.write,
-                    "destructiveHint": matches!(t.name, "edit_note" | "change_property_type" | "delete_property"),
+                    "destructiveHint": matches!(t.name, "edit_note" | "set_properties" | "change_property_type" | "delete_property"),
                     "idempotentHint": !t.write,
                     "openWorldHint": false
                 }
@@ -423,6 +435,11 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
                 return Err("content is required (or a template)".into());
             }
             new_page(st, &scope, &w, &c.to, &p, template, content.unwrap_or("")).unwrap_or_else(|e| explain(e, &p))
+        }
+        "set_properties" => {
+            let p = page_path(need("path")?);
+            let props: Vec<(String, Value)> = a.get("properties").and_then(Value::as_object).ok_or("properties is required")?.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            set_properties(st, &scope, &w, &c.to, &p, &props).unwrap_or_else(|e| explain(e, &p))
         }
         "rename_property" | "change_property_type" | "delete_property" => {
             let db = need("database")?;
@@ -779,6 +796,45 @@ pub(super) fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: 
         }
     }
     Ok(ok(msg))
+}
+
+/// The database page `p` is a row of: its base and that file's text.
+fn row_of(st: &AppState, scope: &Scope, p: &str) -> Option<(String, String)> {
+    let dir = parent(p);
+    [dir, parent(dir)].into_iter().filter(|d| !d.is_empty()).find_map(|d| {
+        let bp = join(d, &format!("{}.base", basename(d)));
+        let text = read_text(st, scope, &bp)?;
+        crate::bases::db_row(&bp, p).then_some((bp, text))
+    })
+}
+
+/// Bring the saved formulas of a database's rows (`only`: one of them) up to date, as the app does
+/// when the table is opened. How many pages changed.
+fn save_formulas(st: &AppState, scope: &Scope, w: &Writer, acct: &str, bp: &str, text: &str, only: Option<&str>) -> ApiResult<usize> {
+    let mut by_page: std::collections::BTreeMap<String, Vec<(String, Value)>> = Default::default();
+    for (p, k, v) in crate::bases::saved_values(st, scope, text, bp, &crate::notify::zone_of(st, acct), only)? {
+        by_page.entry(p).or_default().push((k, v));
+    }
+    let set = |p: &String, props: &Vec<(String, Value)>| change_pages(st, scope, w, std::slice::from_ref(p), &|t| crate::dbprops::set_values(t, props).ok()).0;
+    Ok(by_page.iter().map(|(p, props)| set(p, props)).sum())
+}
+
+pub(super) fn set_properties(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, props: &[(String, Value)]) -> ApiResult<Out> {
+    if props.is_empty() {
+        return Ok(fail("Name at least one property to set."));
+    }
+    let db = row_of(st, scope, p);
+    if let Some((bp, text)) = &db {
+        let saved = crate::bases::saved_formulas(text);
+        if let Some((k, _)) = props.iter().find(|(k, _)| saved.iter().any(|s| s.eq_ignore_ascii_case(k.trim()))) {
+            return Ok(fail(format!("{k:?} is worked out by a formula in {bp}, so it can't be set. Set the properties the formula uses.")));
+        }
+    }
+    let out = change_note(st, scope, w, p, |cur| crate::dbprops::set_values(cur, props))?;
+    if let Some((bp, text)) = db.filter(|_| !out.error) {
+        save_formulas(st, scope, w, acct, &bp, &text, Some(p))?;
+    }
+    Ok(out)
 }
 
 pub(super) enum PropOp {

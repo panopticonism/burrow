@@ -3,6 +3,8 @@
 //! (md.js `renameFm` / `retypeFm` / `removeFm`, bases.js `renameInExpr` / `renamePropInBase` /
 //! `removePropFromBase`), for the MCP tools; keep the two in step.
 
+use serde_json::Value;
+
 use crate::bases::{FmEnt, FmKind, Y, fm_key, fm_model, js_num, wiki_only, yaml, yaml_str};
 
 // ---------- front matter ----------
@@ -225,6 +227,66 @@ fn y_quote(v: &str, dq: bool) -> String {
     }
 }
 
+/// The item indent this file's block lists use (md.js `listInd`).
+fn list_indent(es: &[(usize, FmEnt)]) -> String {
+    es.iter()
+        .find_map(|(_, x)| match &x.kind {
+            FmKind::List(_) => x.lines.split_inclusive('\n').nth(1).map(|l| l[..l.len() - l.trim_start_matches([' ', '\t']).len()].to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "  ".into())
+}
+
+/// `key`'s lines in front matter `inner`, holding `v`: text, a number, true or false, a list of those,
+/// or nothing. Text that would read back as a number or a checkbox is quoted.
+fn value_lines(inner: &str, key: &str, v: &Value) -> Result<String, String> {
+    let one = |v: &Value| match v {
+        Value::Bool(b) => Ok(b.to_string()),
+        Value::Number(n) => Ok(n.as_f64().map_or_else(|| n.to_string(), js_num)),
+        Value::String(s) => Ok(y_quote(s, is_number(s) || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("false"))),
+        _ => Err(format!("{key}: a value must be text, a number, true or false, a list of those, or null.")),
+    };
+    Ok(match v {
+        Value::Null => format!("{key}:"),
+        Value::String(s) if s.is_empty() => format!("{key}:"),
+        Value::Array(l) if l.is_empty() => format!("{key}:"),
+        Value::Array(l) => {
+            let ind = ents(inner).map_or_else(|| "  ".into(), |es| list_indent(&es));
+            let items: Vec<String> = l.iter().map(|x| Ok(format!("\n{ind}- {}", one(x)?))).collect::<Result<_, String>>()?;
+            format!("{key}:{}", items.concat())
+        }
+        v => format!("{key}: {}", one(v)?),
+    })
+}
+
+/// A page with `props` set, its front matter made if it has none. A name it has in another case is
+/// that property.
+pub fn set_values(text: &str, props: &[(String, Value)]) -> Result<String, String> {
+    let odd = "This page's properties are written in a way Burrow can't change one by one. Read the page and use edit_note.";
+    let inner = split_fm(text).map(|(i, _)| i);
+    let es = ents(inner.unwrap_or("")).ok_or(odd)?;
+    let mut set = Vec::new();
+    for (k, v) in props {
+        let k = k.trim();
+        let key = es.iter().find(|(_, e)| e.key == k).or_else(|| es.iter().find(|(_, e)| e.key.to_lowercase() == k.to_lowercase())).map_or(k, |(_, e)| e.key.as_str());
+        if !key_ok(key) {
+            return Err(format!("{key:?} can't be a property name."));
+        }
+        set.push((key.to_string(), value_lines(inner.unwrap_or(""), key, v)?));
+    }
+    match inner {
+        Some(i) => {
+            let next = set_fm(i, &set).ok_or(odd)?;
+            Ok(with_fm(text, |_| Some(next.clone())).unwrap_or_else(|| text.to_string()))
+        }
+        None => {
+            let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+            let fm = set_fm("", &set).ok_or(odd)?.replace('\n', eol);
+            Ok(format!("---{eol}{fm}---{eol}{text}"))
+        }
+    }
+}
+
 /// Property `key` converted to the column type `ty` (a base's: number select multiselect checkbox
 /// date), as md.js `retypeFm`: values already of that kind, empty ones, links, and ones that don't
 /// convert are left alone (None).
@@ -289,14 +351,7 @@ pub fn retype_fm(inner: &str, key: &str, ty: &str) -> Option<String> {
             if items.is_empty() {
                 return None;
             }
-            // the item indent this file's block lists use (md.js `listInd`)
-            let ind = es
-                .iter()
-                .find_map(|(_, x)| match &x.kind {
-                    FmKind::List(_) => x.lines.split_inclusive('\n').nth(1).map(|l| l[..l.len() - l.trim_start_matches([' ', '\t']).len()].to_string()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "  ".into());
+            let ind = list_indent(&es);
             let mut s = format!("{key}:{eol}");
             for it in &items {
                 s.push_str(&format!("{ind}- {}{eol}", y_quote(it, false)));
@@ -752,6 +807,23 @@ mod tests {
         assert_eq!(rewrite(text, &next), "journal: true\nformulas:\n  n: \"1\"\nviews:\n  - type: table\n    name: All\n");
     }
     use super::*;
+
+    #[test]
+    fn values_are_set() {
+        use serde_json::json;
+        let set = |t: &str, k: &str, v: Value| set_values(t, &[(k.to_string(), v)]).unwrap();
+        let page = "---\nStatus: Open\ntags:\n- a\n---\nText\n";
+        assert_eq!(set(page, "status", json!("Done: yes")), "---\nStatus: \"Done: yes\"\ntags:\n- a\n---\nText\n");
+        assert_eq!(set(page, "tags", json!(["b", "c d", 3])), "---\nStatus: Open\ntags:\n- b\n- c d\n- 3\n---\nText\n");
+        assert_eq!(set(page, "tags", json!(null)), "---\nStatus: Open\ntags:\n---\nText\n");
+        for (v, want) in [(json!(4.5), "4.5"), (json!(3.0), "3"), (json!(true), "true"), (json!("true"), "\"true\""), (json!("12"), "\"12\""), (json!("2026-12-27"), "2026-12-27"), (json!("[[Ann]]"), "\"[[Ann]]\""), (json!("two\nlines"), "\"two\\nlines\"")] {
+            assert_eq!(set("Text", "x", v), format!("---\nx: {want}\n---\nText"));
+        }
+        assert_eq!(set("a\r\nb", "x", json!(1)), "---\r\nx: 1\r\n---\r\na\r\nb");
+        assert!(set_values(page, &[("x".into(), json!({ "a": 1 }))]).is_err());
+        assert!(set_values(page, &[("a: b".into(), json!(1))]).is_err());
+        assert!(set_values("---\na:\n  b: 1\n---\n", &[("x".into(), json!(1))]).is_err());
+    }
 
     #[test]
     fn front_matter_merges() {

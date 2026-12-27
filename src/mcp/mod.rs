@@ -349,6 +349,6 @@ mod tests {
     fn read_only_tools() {
         let names = |w| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(false), ["search_notes", "list_notes", "read_note", "query_database", "backlinks", "read_file", "read_comments", "list_versions", "read_version"]);
-        assert_eq!(names(true).len(), 22);
+        assert_eq!(names(true).len(), 23);
     }
 }

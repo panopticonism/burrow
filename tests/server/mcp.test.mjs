@@ -175,3 +175,14 @@ test("a saved formula's value is today's, not the one last written to the page",
   assert.deepEqual(rows(await claude.query_database({ database: 'Bills', filter: 'left > 6' })), ['B'])
   assert.match(read('Bills/A.md'), /left: 99/, 'reading changes nothing')
 })
+
+test("Claude sets a page's properties, with or without any before", async () => {
+  await claude.set_properties({ path: 'Bills/A', properties: { price: 10, paid: true, note: 'two: parts', tags: ['x', 'y'], due: null } })
+  assert.equal(read('Bills/A.md'), '---\nprice: 10\nqty: 3\ndue:\nleft:\nsum: 30\nnote: "two: parts"\npaid: true\ntags:\n  - x\n  - y\n---\n', 'and its saved formulas follow')
+  put('Plain.md', '# Hello\n\nText\n')
+  await claude.set_properties({ path: 'Plain.md', properties: { status: 'Draft' } })
+  assert.equal(read('Plain.md'), '---\nstatus: Draft\n---\n# Hello\n\nText\n')
+  assert.match(await claude.fails('set_properties', { path: 'Bills/A.md', properties: { Sum: 1 } }), /worked out by a formula/)
+  assert.match(await claude.fails('set_properties', { path: 'Plain.md', properties: { a: { b: 1 } } }), /must be text, a number/)
+  assert.match(await claude.fails('set_properties', { path: 'Nope.md', properties: { a: 1 } }), /doesn't exist/)
+})
