@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { computeUpdates, parseBase, runView, toNotes } from '../../web/bases.js'
 
 const ROOT = path.join(import.meta.dirname, '../..')
 const BIN = process.env.BURROW_BIN || path.join(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'debug/burrow')
@@ -204,6 +205,12 @@ test('Claude adds properties to a database, and changes and adds views', async (
   await claude.set_properties({ path: 'Trips/Rome.md', properties: { status: 'Booked', days: 5, price: 200 } })
   await claude.change_view({ database: 'Trips', view: 'Booked', create: true, filter: 'status == "Booked" || days > 2', sort: ['total desc'], columns: ['file.name', 'total'], group_by: 'status' })
   assert.deepEqual(rows(await claude.query_database({ database: 'Trips', view: 'Booked' })), ['Rome', 'Oslo'])
+  // the app reads the same table from the files, and finds the saved formulas right
+  const { config, errors } = parseBase(read('Trips/Trips.base'))
+  const notes = toNotes(['Oslo', 'Rome'].map(n => ({ path: `Trips/${n}.md`, fm: /^---\n([^]*?\n)---/.exec(read(`Trips/${n}.md`))[1] })))
+  const { groups } = runView(config, notes, { viewName: 'Booked', basePath: 'Trips/Trips.base' }).view
+  assert.deepEqual([errors, groups.map(g => [g.label, g.rows.map(r => r.path)])], [[], [['Booked', ['Trips/Rome.md']], ['', ['Trips/Oslo.md']]]])
+  assert.deepEqual(computeUpdates(config, notes), [])
   await claude.change_view({ database: 'Trips', view: 'booked', rename_to: 'Big', sort: ['days'], limit: 1 })
   assert.deepEqual(rows(await claude.query_database({ database: 'Trips', view: 'Big' })), ['Oslo'])
   assert.match(await claude.fails('change_view', { database: 'Trips', view: 'Big', columns: ['prise'] }), /no property "prise"\. It has: days, price, status, total/)
