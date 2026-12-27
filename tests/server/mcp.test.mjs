@@ -48,7 +48,7 @@ const rows = text => [...text.matchAll(/^- (?:.*\/)?([^/\n]+?)\.md/gm)].map(m =>
 before(async () => {
   const port = await new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
   url = 'http://127.0.0.1:' + port
-  server = spawn(BIN, { env: { PATH: process.env.PATH, BURROW_NOTES_DIR: DIR, BURROW_ADDR: '127.0.0.1:' + port, BURROW_PASSWORD: 'owner-pass-1', BURROW_BACKUP_DIR: 'off' }, stdio: ['ignore', 'ignore', 'inherit'] })
+  server = spawn(BIN, { env: { PATH: process.env.PATH, BURROW_NOTES_DIR: DIR, BURROW_ADDR: '127.0.0.1:' + port, BURROW_PASSWORD: 'owner-pass-1', BURROW_BACKUP_DIR: 'off', TZ: 'UTC' }, stdio: ['ignore', 'ignore', 'inherit'] })
   for (let i = 0; i < 100; i++) { if (await fetch(url + '/healthz').then(r => r.ok, () => false)) break; await new Promise(r => setTimeout(r, 50)) }
   claude = await connect(await login({ password: 'owner-pass-1' }))
 })
@@ -162,4 +162,16 @@ test('Claude asks a database with its own filter and sort, a part at a time', as
   assert.match(await q({ filter: 'ratings > 3' }), /0 rows\.[^\n]*No row has a property called ratings/)
   assert.match(await claude.fails('query_database', { database: 'Films', filter: 'rating = 3' }), /That filter can't be read/)
   assert.match(await q({ filter: 'rating.nope()' }), /problems[^]*Unknown method "nope\(\)" on number/)
+})
+
+test("a saved formula's value is today's, not the one last written to the page", async () => {
+  put('Bills/Bills.base', base('Bills', 'properties:\n  left:\n    computed: (due - today()).days\n  sum:\n    computed: price * qty\nviews:\n  - type: table\n    name: All\n    order: [file.name, left, sum]\n    sort:\n      - property: sum\n        direction: DESC\n'))
+  const inDays = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+  put('Bills/A.md', `---\nprice: 2\nqty: 3\ndue: ${inDays(5)}\nleft: 99\nsum: 100\n---\n`)
+  put('Bills/B.md', `---\nprice: 4\nqty: 5\ndue: ${inDays(9)}\n---\n`)
+  const t = await claude.query_database({ database: 'Bills' })
+  assert.deepEqual(rows(t), ['B', 'A'])
+  assert.match(t, /A\.md — .*left: 5; sum: 6/)
+  assert.deepEqual(rows(await claude.query_database({ database: 'Bills', filter: 'left > 6' })), ['B'])
+  assert.match(read('Bills/A.md'), /left: 99/, 'reading changes nothing')
 })

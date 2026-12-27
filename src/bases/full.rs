@@ -461,3 +461,54 @@ pub(super) fn full_method(o: &V, k: &str, a: &[V], f: &Full, cx: &Cx) -> Unsup<O
         _ => return Ok(None),
     }))
 }
+
+// ---------- saved formulas
+
+/// The columns whose value a formula gives and each page keeps (`computedCols` in bases.js).
+pub(super) fn saved_cols(config: &Y) -> Vec<(String, String)> {
+    let Some(Y::Map(p)) = config.get("properties") else { return Vec::new() };
+    let one = |(id, m): &(String, Y)| match m.get("computed") {
+        Some(Y::Str(e)) if !e.trim().is_empty() && !id.starts_with("file.") && !id.starts_with("formula.") => Some((id.strip_prefix("note.").unwrap_or(id).to_string(), e.clone())),
+        _ => None,
+    };
+    p.iter().filter_map(one).collect()
+}
+
+/// A saved formula's value as a page can hold it (`fmValueOf` in bases.js).
+fn as_saved(v: V) -> V {
+    match v {
+        V::Num(n) if n.is_finite() => V::Num((n * 1e6 + 0.5).floor() / 1e6),
+        V::Num(_) => V::Null,
+        v if is_empty(&v) => V::Null,
+        V::List(l) => V::List(l.into_iter().filter(|x| !is_empty(x)).map(|x| if matches!(x, V::Link(_)) { x } else { V::Str(str_of(&x).unwrap_or_default()) }).collect()),
+        V::Dur(ms, mo) => V::Str(fmt_dur(ms, mo)),
+        v => v,
+    }
+}
+
+/// The saved formulas' values that differ from what the rows of a folder's database hold
+/// (`computeUpdates` in bases.js): (its place in `notes`, key, value).
+pub(super) fn fresh_values(config: &Y, base: &str, notes: &[Note], files: &Files, zone: &TimeZone) -> Vec<(usize, String, V)> {
+    let cols: Vec<(String, E)> = saved_cols(config).into_iter().filter_map(|(k, e)| Some((k, parse_expr(&e).ok()?))).collect();
+    let dir = crate::notes::parent(base);
+    let own = !dir.is_empty() && basename(dir) == basename(base).strip_suffix(".base").unwrap_or("");
+    if cols.is_empty() || !own {
+        return Vec::new();
+    }
+    let this = Note::bare(base);
+    let full = Full::new(notes, config, zone.clone(), crate::util::now_ms() as i64);
+    let mut out = Vec::new();
+    for (i, n) in notes.iter().enumerate().filter(|(_, n)| crate::notes::is_at_or_under(&n.path, dir) && db_row(base, &n.path)) {
+        for (k, e) in &cols {
+            full.problems.take();
+            let r = ev(e, &Cx::new(n, &this, files, base, Some(&full)));
+            // a broken formula leaves the page's last value alone
+            let (Ok(v), true) = (r, full.problems.borrow().is_empty()) else { continue };
+            let (was, v) = (prop(n, k), as_saved(v));
+            if !own_prop(n, k) || type_name(&was) != type_name(&v) || str_of(&was) != str_of(&v) {
+                out.push((i, k.clone(), v));
+            }
+        }
+    }
+    out
+}

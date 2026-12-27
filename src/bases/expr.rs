@@ -90,6 +90,13 @@ pub struct Note {
     pub(super) has_fm: bool,
 }
 
+impl Note {
+    /// A file without properties: the base itself, as `this`.
+    pub(super) fn bare(path: &str) -> Self {
+        Note { path: path.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false }
+    }
+}
+
 // ---------- dates
 
 pub(super) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {

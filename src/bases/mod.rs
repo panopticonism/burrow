@@ -503,7 +503,7 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
     let this = match notes.iter().find(|n| n.path == this_real) {
         Some(n) => n,
         None => {
-            fallback = Note { path: this_real.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
+            fallback = Note::bare(this_real);
             &fallback
         }
     };
@@ -615,8 +615,15 @@ pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::t
     let v = if extra.is_some() && ask.view.is_none() { &everything } else { &views[vi] };
     let files = links::client_files(&st.root, scope)?;
     let list = crate::search::scope_files(&st.root, scope)?;
-    let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
-    let this = Note { path: base.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
+    let mut notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
+    // saved formulas as they are now: the pages get theirs when the table is opened in the app
+    for (i, k, v) in fresh_values(&config, base, &notes, &files, &zone) {
+        match notes[i].props.iter_mut().find(|(x, _)| *x == k) {
+            Some(p) => p.1 = v,
+            None => notes[i].props.push((k, v)),
+        }
+    }
+    let this = Note::bare(base);
     let full = Full::new(&notes, &config, zone, crate::util::now_ms() as i64);
     let (global, local) = match (compile_filter(config.get("filters"), Some(&full)), compile_filter(v.get("filters"), Some(&full))) {
         (Ok(g), Ok(l)) => (g, l),
