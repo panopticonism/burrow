@@ -213,3 +213,16 @@ test('Claude adds properties to a database, and changes and adds views', async (
   assert.match(await claude.fails('edit_note', { path: 'Trips/Trips.base', old_text: 'All', new_text: 'x' }), /change_view/)
   assert.match(await claude.list_versions({ path: 'Trips/Trips.base' }), /by the user \(\d+ bytes\)/, 'and it can be put back')
 })
+
+test('a long page is read in parts', async () => {
+  put('Long.md', '# Start\n' + Array.from({ length: 5000 }, (_, i) => `Line ${i} of a page with some words in it`).join('\n') + '\n# End\nThe last word\n')
+  const first = await claude.read_note({ path: 'Long.md' })
+  assert.ok(first.length < 41000, `${first.length} characters`)
+  const [, to, next] = /^\[Lines 1-(\d+) of 5003\. Read on with offset (\d+)\. Headings, with their lines: Start \(1\); End \(5002\)\.\]/.exec(first)
+  assert.equal(+next, +to + 1)
+  const more = await claude.read_note({ path: 'Long.md', offset: +next, limit: 2 })
+  assert.equal(more.split('\n')[2], `Line ${to - 1} of a page with some words in it`)
+  assert.equal(await claude.read_note({ path: 'Long.md', heading: 'End' }), '[Lines 5002-5003 of 5003.]\n\n# End\nThe last word\n')
+  put('data.csv', 'a,b\n1,2\n3,4\n')
+  assert.equal(await claude.read_file({ path: 'data.csv', offset: 2, limit: 1 }), '[Lines 2-2 of 3. Read on with offset 3.]\n\n1,2\n')
+})

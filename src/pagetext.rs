@@ -137,6 +137,82 @@ pub fn db_text(folder: &str, cols: &[String]) -> String {
     s
 }
 
+/// The headings among `lines`: (line index, level). Fenced code holds none.
+fn heading_lines(lines: &[&str]) -> Vec<(usize, usize)> {
+    let level = |l: &str| {
+        let t = l.trim_end();
+        let n = t.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&n) && (t.len() == n || t.as_bytes()[n] == b' ') { n } else { 0 }
+    };
+    let mut in_fence = false;
+    let mut heads = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+        } else if !in_fence && level(l) > 0 {
+            heads.push((i, level(l)));
+        }
+    }
+    heads
+}
+
+/// The lines of the section under the heading that says `want`, the heading's own included.
+fn section(lines: &[&str], heads: &[(usize, usize)], want: &str) -> Result<std::ops::Range<usize>, String> {
+    let w = want.trim_start_matches('#').trim().to_lowercase();
+    let found: Vec<&(usize, usize)> = heads.iter().filter(|(i, lv)| lines[*i].trim_end()[*lv..].trim().to_lowercase() == w).collect();
+    let &&(at, lv) = match found.as_slice() {
+        [one] => one,
+        [] => return Err(format!("There's no heading {want:?} in this page. Read it to see its headings, or leave heading out.")),
+        _ => return Err(format!("Several headings say {want:?}. Use line numbers (offset) or edit_note instead.")),
+    };
+    Ok(at..heads.iter().find(|(i, l)| *i > at && *l <= lv).map_or(lines.len(), |(i, _)| *i))
+}
+
+/// Part of a text: from line `offset` (1 is the first), or the section under `heading`, at most
+/// `limit` lines and about `max` bytes, with a line in front saying which part it is. All of it, as it
+/// is, when it fits and nothing else was asked.
+pub fn part(text: &str, offset: Option<usize>, limit: Option<usize>, heading: Option<&str>, max: usize) -> Result<String, String> {
+    if offset.is_none() && limit.is_none() && heading.is_none() && text.len() <= max {
+        return Ok(text.to_string());
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let heads = heading_lines(&lines);
+    let range = match heading {
+        Some(h) => section(&lines, &heads, h)?,
+        None => 0..lines.len(),
+    };
+    let from = range.start + offset.unwrap_or(1).max(1) - 1;
+    if from >= range.end {
+        return Err(format!("There are only {} lines{}.", range.len(), if heading.is_some() { " in that section" } else { "" }));
+    }
+    let mut to = from;
+    let mut out = String::new();
+    while to < range.end && limit.is_none_or(|n| to - from < n.max(1)) && out.len() + lines[to].len() <= max {
+        out.push_str(lines[to]);
+        to += 1;
+    }
+    let mut cut = "";
+    if to == from {
+        // one line longer than an answer
+        let mut end = max.min(lines[from].len());
+        while !lines[from].is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push_str(&lines[from][..end]);
+        to += 1;
+        cut = " This line is longer than shown.";
+    }
+    let more = if to < range.end { format!(" Read on with offset {}.", to - range.start + 1) } else { String::new() };
+    let mut head = format!("[Lines {}-{} of {}.{cut}{more}", from + 1, to, lines.len());
+    // the way around a long page, once
+    if heading.is_none() && from == 0 && to < range.end && !heads.is_empty() {
+        let list: Vec<String> = heads.iter().take(60).map(|(i, lv)| format!("{} ({})", lines[*i].trim_end()[*lv..].trim(), i + 1)).collect();
+        head.push_str(&format!(" Headings, with their lines: {}{}.", list.join("; "), if heads.len() > 60 { "; …" } else { "" }));
+    }
+    Ok(format!("{head}]\n\n{out}"))
+}
+
 /// `text` added at the end of `cur`, or at the end of the section under `heading`.
 pub fn append(cur: &str, text: &str, heading: Option<&str>) -> Result<String, String> {
     let add = text.trim_matches('\n');
@@ -145,36 +221,11 @@ pub fn append(cur: &str, text: &str, heading: Option<&str>) -> Result<String, St
     }
     let nl = if cur.contains("\r\n") { "\r\n" } else { "\n" };
     let lines: Vec<&str> = cur.split_inclusive('\n').collect();
-    // an ATX heading's level (0: not a heading)
-    let hlevel = |l: &str| {
-        let t = l.trim_end();
-        let n = t.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&n) && (t.len() == n || t.as_bytes()[n] == b' ') { n } else { 0 }
-    };
-    // fenced code isn't headings
-    let mut in_fence = false;
-    let mut heads: Vec<(usize, usize)> = Vec::new(); // (line index, level)
-    for (i, l) in lines.iter().enumerate() {
-        let t = l.trim_start();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if !in_fence && hlevel(l) > 0 {
-            heads.push((i, hlevel(l)));
-        }
-    }
+    let heads = heading_lines(&lines);
     let end = match heading {
         None => lines.len(),
         Some(h) => {
-            let want = h.trim_start_matches('#').trim().to_lowercase();
-            let found: Vec<&(usize, usize)> = heads.iter().filter(|(i, lv)| lines[*i].trim_end()[*lv..].trim().to_lowercase() == want).collect();
-            let &&(at, lv) = match found.as_slice() {
-                [one] => one,
-                [] => return Err(format!("There's no heading {h:?} in this page. Read it to see its headings, or leave heading out to add at the end.")),
-                _ => return Err(format!("Several headings say {h:?}. Use edit_note to add the text in the right place.")),
-            };
-            heads.iter().find(|(i, l)| *i > at && *l <= lv).map_or(lines.len(), |(i, _)| *i)
+            section(&lines, &heads, h)?.end
         }
     };
     // insert after the section's last non-blank line
@@ -222,6 +273,19 @@ pub fn replace_once(cur: &str, old: &str, new: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parts_of_a_page() {
+        let page = "Intro\n# One\na\n## Sub\nb\n# Two\nc\n";
+        let p = |o, l, h, m| part(page, o, l, h, m);
+        assert_eq!(p(None, None, None, 100).unwrap(), page);
+        assert_eq!(p(None, None, Some("one"), 100).unwrap(), "[Lines 2-5 of 7.]\n\n# One\na\n## Sub\nb\n");
+        assert_eq!(p(Some(3), None, Some("One"), 100).unwrap(), "[Lines 4-5 of 7.]\n\n## Sub\nb\n");
+        assert_eq!(p(Some(6), Some(1), None, 100).unwrap(), "[Lines 6-6 of 7. Read on with offset 7.]\n\n# Two\n");
+        assert_eq!(p(None, None, None, 14).unwrap(), "[Lines 1-3 of 7. Read on with offset 4. Headings, with their lines: One (2); Sub (4); Two (6).]\n\nIntro\n# One\na\n");
+        assert_eq!(part("æøå", None, None, None, 3).unwrap(), "[Lines 1-1 of 1. This line is longer than shown.]\n\næ");
+        assert!(p(Some(9), None, None, 100).is_err() && p(None, None, Some("Three"), 100).is_err());
+    }
 
     #[test]
     fn heading_renames() {

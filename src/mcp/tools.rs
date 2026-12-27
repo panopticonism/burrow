@@ -39,10 +39,13 @@ pub(super) const TOOLS: &[Tool] = &[
         name: "read_note",
         short: "Read a page",
         write: false,
-        description: "Read a page's full Markdown, or a database's .base file (its filters, columns and views).",
+        description: "Read a page's Markdown, or a database's .base file (its filters, columns and views). A long page comes in parts, the first with its headings; read on with offset, or read one section with heading.",
         schema: || {
             json!({ "type": "object", "properties": {
-                "path": { "type": "string", "description": "The page's path, e.g. \"Projects/Plan.md\", or a base file's, e.g. \"Projects/Projects.base\"." }
+                "path": { "type": "string", "description": "The page's path, e.g. \"Projects/Plan.md\", or a base file's, e.g. \"Projects/Projects.base\"." },
+                "heading": { "type": "string", "description": "Only the section under this heading (its text, without the #)." },
+                "offset": { "type": "integer", "minimum": 1, "description": "The line to start at (1 is the first)." },
+                "limit": { "type": "integer", "minimum": 1, "description": "How many lines." }
             }, "required": ["path"], "additionalProperties": false })
         },
     },
@@ -229,7 +232,9 @@ pub(super) const TOOLS: &[Tool] = &[
         description: "Read an attachment: an image is shown, a text file (CSV, TXT, JSON) returned as text. Other files (PDFs, audio, video) are described but can't be read from here. list_notes lists attachments with their kind.",
         schema: || {
             json!({ "type": "object", "properties": {
-                "path": { "type": "string", "description": "The file's path, e.g. \"Attachments/plan.png\"." }
+                "path": { "type": "string", "description": "The file's path, e.g. \"Attachments/plan.png\"." },
+                "offset": { "type": "integer", "minimum": 1, "description": "A text file's line to start at (1 is the first)." },
+                "limit": { "type": "integer", "minimum": 1, "description": "How many lines." }
             }, "required": ["path"], "additionalProperties": false })
         },
     },
@@ -302,7 +307,9 @@ pub(super) const TOOLS: &[Tool] = &[
         schema: || {
             json!({ "type": "object", "properties": {
                 "path": { "type": "string", "description": "The page's path." },
-                "version": { "type": "string", "description": "The version's id." }
+                "version": { "type": "string", "description": "The version's id." },
+                "offset": { "type": "integer", "minimum": 1, "description": "The line to start at (1 is the first)." },
+                "limit": { "type": "integer", "minimum": 1, "description": "How many lines." }
             }, "required": ["path", "version"], "additionalProperties": false })
         },
     },
@@ -397,6 +404,16 @@ pub(super) fn arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str)
 }
 
+/// `text` after `intro`: the part of it the call asks for, or as much as one answer holds.
+fn some_of(a: &Map<String, Value>, intro: &str, text: &str) -> Out {
+    let n = |k: &str| a.get(k).and_then(Value::as_u64).map(|n| n as usize);
+    let heading = arg(a, "heading").map(str::trim).filter(|h| !h.is_empty());
+    match crate::pagetext::part(text, n("offset"), n("limit"), heading, MAX_TEXT) {
+        Ok(t) => ok(format!("{intro}{t}")),
+        Err(m) => fail(m),
+    }
+}
+
 /// A list argument's texts, without empty ones.
 fn texts(a: &Map<String, Value>, k: &str) -> Vec<String> {
     a.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
@@ -464,7 +481,7 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
             let real = if p.to_ascii_lowercase().ends_with(".base") { scope.to_real(&p) } else { note_real(&scope, &p) };
             match real.and_then(|real| read_note(st, &real)) {
                 Ok(b) if b.is_empty() => ok(format!("{p} is empty.")),
-                Ok(b) => ok(String::from_utf8_lossy(&b).into_owned()),
+                Ok(b) => some_of(a, "", &String::from_utf8_lossy(&b)),
                 Err(e) => explain(e, &p),
             }
         }
@@ -555,7 +572,7 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
         }
         "read_file" => {
             let p = need("path")?.trim().trim_start_matches('/').to_string();
-            read_file(st, &scope, &p).unwrap_or_else(|e| explain(e, &p))
+            read_file(st, &scope, &p, a).unwrap_or_else(|e| explain(e, &p))
         }
         "read_comments" | "add_comment" | "reply_to_comment" | "resolve_comment" => {
             let p = page_path(need("path")?);
@@ -573,7 +590,7 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
         "list_versions" | "read_version" | "restore_version" => {
             let p = page_path(need("path")?);
             let id = if tool.name == "list_versions" { None } else { Some(need("version")?) };
-            versions(st, &scope, &w, &c.to, &p, tool.name, id).unwrap_or_else(|e| explain(e, &p))
+            versions(st, &scope, &w, &c.to, &p, tool.name, id, a).unwrap_or_else(|e| explain(e, &p))
         }
         "move_page" => {
             let (from, to) = (need("from")?, need("to")?);
@@ -1319,7 +1336,7 @@ pub(super) fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out>
     Ok(ok(format!("{} link{} to {p}:\n\n{}", rows_word(hits.len()), if hits.len() == 1 { "s" } else { "" }, hits.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n"))))
 }
 
-pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {
+pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str, a: &Map<String, Value>) -> ApiResult<Out> {
     let real = scope.to_real(p)?;
     let abs = resolve(&st.root, &real)?;
     let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
@@ -1333,7 +1350,7 @@ pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out>
         if size > MAX_NOTE as u64 {
             return Ok(fail(format!("{p} is too big to read here ({}).", kb(size))));
         }
-        return Ok(ok(String::from_utf8_lossy(&fs::read(&abs)?).into_owned()));
+        return Ok(some_of(a, "", &String::from_utf8_lossy(&fs::read(&abs)?)));
     }
     if matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
         if size > 5 << 20 {
@@ -1401,7 +1418,8 @@ pub(super) fn comments(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: 
 }
 
 /// List a page's versions, read one, or restore one.
-pub(super) fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, op: &str, id: Option<&str>) -> ApiResult<Out> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, op: &str, id: Option<&str>, a: &Map<String, Value>) -> ApiResult<Out> {
     let p = if p.to_ascii_lowercase().ends_with(".base.md") { p.trim_end_matches(".md").to_string() } else { p.to_string() };
     let real = crate::history::target(scope, &p)?;
     let viewer = Writer::from_scope(scope);
@@ -1423,7 +1441,7 @@ pub(super) fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: 
     let Ok(n) = crate::history::parse_id(id.trim()) else { return missing() };
     let Ok(b) = crate::history::version_text(st, &real, n) else { return missing() };
     if op == "read_version" {
-        return Ok(ok(format!("{p} as it was on {}:\n\n{}", when(st, acct, n), String::from_utf8_lossy(&b))));
+        return Ok(some_of(a, &format!("{p} as it was on {}:\n\n", when(st, acct, n)), &String::from_utf8_lossy(&b)));
     }
     if !scope.can_edit_at(&real) {
         return Err(ApiError::forbidden("read only"));
