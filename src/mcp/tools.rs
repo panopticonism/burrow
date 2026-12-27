@@ -151,12 +151,15 @@ pub(super) const TOOLS: &[Tool] = &[
         name: "query_database",
         short: "Read a database's table",
         write: false,
-        description: "The rows of a database view, as its table shows them (its filters and sort), each with its properties. Use it to answer questions about a database (\"which books are still to read?\") instead of reading every page.",
+        description: "The rows of a database, each with its properties: a view as its table shows it, or your own filter and sort. Use it to answer questions about a database (\"which books are still to read?\") instead of reading every page. With a filter and no view, every row is looked through.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "database": { "type": "string", "description": "The database's folder, e.g. \"Books\", or a .base file's path." },
                 "view": { "type": "string", "description": "A view's name (the first view when left out)." },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Rows to return (default 100)." }
+                "filter": { "type": "string", "description": "Only rows this is true for, written as an Obsidian Bases expression: status == \"To read\" && rating >= 4, due < today() + \"1 week\", tags.contains(\"work\"), !done, client.isEmpty(), file.mtime > now() - \"7d\", note[\"read on\"] == \"2026-12-01\"." },
+                "sort": { "type": "array", "items": { "type": "string" }, "description": "Properties to sort by, instead of the view's own sort, e.g. [\"rating desc\", \"file.name\"]." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Rows to return (default 100)." },
+                "offset": { "type": "integer", "minimum": 0, "description": "Rows to skip, to read on after an earlier call." }
             }, "required": ["database"], "additionalProperties": false })
         },
     },
@@ -450,7 +453,11 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
         "query_database" => {
             let db = need("database")?;
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 500) as usize;
-            query_database(st, &scope, &c.to, db, arg(a, "view"), limit).unwrap_or_else(|e| explain(e, db))
+            let sort = a.get("sort").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(sort_by).filter(|(k, _)| !k.is_empty()).collect();
+            let given = |k: &str| arg(a, k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+            let ask = crate::bases::Ask { view: given("view"), filter: given("filter"), sort };
+            let offset = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            query_database(st, &scope, &c.to, db, ask, offset, limit).unwrap_or_else(|e| explain(e, db))
         }
         "backlinks" => {
             // a page, or a file as it's named (Attachments/plan.png, Books/Books.base)
@@ -956,7 +963,17 @@ pub(super) fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
-pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str, view: Option<&str>, limit: usize) -> ApiResult<Out> {
+/// `"rating desc"` → (rating, descending).
+fn sort_by(s: &str) -> (String, bool) {
+    let s = s.trim();
+    match s.rsplit_once(' ') {
+        Some((k, d)) if d.eq_ignore_ascii_case("desc") => (k.trim().to_string(), true),
+        Some((k, d)) if d.eq_ignore_ascii_case("asc") => (k.trim().to_string(), false),
+        _ => (s.to_string(), false),
+    }
+}
+
+pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str, mut ask: crate::bases::Ask, offset: usize, limit: usize) -> ApiResult<Out> {
     // a database, or any base file (Projects/Meetings.base: a table of notes from anywhere)
     let plain = db.trim().trim_matches('/');
     let named = if plain.to_ascii_lowercase().ends_with(".base") { plain.to_string() } else { format!("{plain}.base") };
@@ -968,19 +985,26 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str,
         },
     };
     let views = crate::bases::views_of(&text);
-    let view = match view.map(str::trim).filter(|v| !v.is_empty()) {
-        None => None,
-        Some(want) => match views.iter().find(|v| *v == want).or_else(|| views.iter().find(|v| v.to_lowercase() == want.to_lowercase())) {
-            Some(v) => Some(v.as_str()),
-            None => return Ok(fail(format!("{dir} has no view {want:?}. Its views: {}.", views.join(", ")))),
-        },
-    };
-    let q = match crate::bases::query(st, scope, &text, &bp, crate::notify::zone_of(st, acct), view)? {
+    if let Some(want) = ask.view.take() {
+        ask.view = views.iter().find(|v| **v == want).or_else(|| views.iter().find(|v| v.to_lowercase() == want.to_lowercase())).cloned();
+        if ask.view.is_none() {
+            return Ok(fail(format!("{dir} has no view {want:?}. Its views: {}.", views.join(", "))));
+        }
+    }
+    if let Some(Err(d)) = ask.filter.as_deref().map(crate::bases::check_expr) {
+        return Ok(fail(format!("That filter can't be read: {d}. Write it like status == \"Done\" && rating >= 4.")));
+    }
+    let q = match crate::bases::query(st, scope, &text, &bp, crate::notify::zone_of(st, acct), &ask)? {
         Ok(q) => q,
-        Err(d) => return Ok(fail(format!("Burrow can't compute this view here ({d}). List {dir} with list_notes and read the pages instead."))),
+        Err(d) => return Ok(fail(format!("Burrow can't work this out here ({d}). List {dir} with list_notes and read the pages instead."))),
     };
     let mut rows = q.rows;
-    let mut s = format!("{} — view {:?} ({} of {}): {}.", basename(&dir), q.view, q.views.iter().position(|v| *v == q.view).unwrap_or(0) + 1, q.views.len(), rows_word(rows.len()).replace("page", "row"));
+    let which = match &q.view {
+        Some(v) => format!("view {v:?} ({} of {})", q.views.iter().position(|x| x == v).unwrap_or(0) + 1, q.views.len()),
+        None => "every row".into(),
+    };
+    let count = rows_word(rows.len()).replace("page", "row");
+    let mut s = format!("{} — {which}{}: {count}.", basename(&dir), if ask.filter.is_some() { ", filtered" } else { "" });
     if let Some(n) = q.limit.filter(|n| *n < rows.len()) {
         rows.truncate(n);
         s.push_str(&format!(" The view shows only the first {n}."));
@@ -991,16 +1015,28 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str,
     if !q.columns.is_empty() {
         s.push_str(&format!(" Columns: {}.", q.columns.join(", ")));
     }
-    s.push('\n');
-    for (p, props) in rows.iter().take(limit) {
-        let ps: Vec<String> = props.iter().map(|(k, v)| format!("{k}: {}", clip(v, 200))).collect();
-        s.push_str(&format!("\n- {p}{}{}", if ps.is_empty() { "" } else { " — " }, ps.join("; ")));
+    if !q.unknown.is_empty() {
+        s.push_str(&format!(" No row has a property called {}: check the name.", q.unknown.join(" or ")));
     }
-    if rows.len() > limit {
-        s.push_str(&format!("\n\n… and {} more (raise limit).", rows.len() - limit));
+    s.push('\n');
+    let mut shown = 0;
+    for (p, props) in rows.iter().skip(offset).take(limit) {
+        let ps: Vec<String> = props.iter().map(|(k, v)| format!("{k}: {}", clip(v, 200))).collect();
+        let line = format!("\n- {p}{}{}", if ps.is_empty() { "" } else { " — " }, ps.join("; "));
+        if shown > 0 && s.len() + line.len() > MAX_TEXT {
+            break;
+        }
+        s.push_str(&line);
+        shown += 1;
+    }
+    let next = offset + shown;
+    if next < rows.len() {
+        s.push_str(&format!("\n\n… and {} more: pass offset {next} to read on.", rows.len() - next));
+    } else if shown == 0 && !rows.is_empty() {
+        s.push_str(&format!("\nThere are only {} rows.", rows.len()));
     }
     if !q.problems.is_empty() {
-        s.push_str(&format!("\n\nThe database's own filters or formulas have problems (what they give counts as empty):\n- {}", q.problems.join("\n- ")));
+        s.push_str(&format!("\n\nA filter or formula has problems (what it gives counts as empty):\n- {}", q.problems.join("\n- ")));
     }
     Ok(ok(s))
 }

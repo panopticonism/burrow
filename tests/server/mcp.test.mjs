@@ -143,3 +143,23 @@ test('an argument a tool does not have, or of the wrong kind, is refused', async
   assert.equal(await claude.read_note({ path: 'Args.md' }), 'text\n')
   await claude.search_notes({ query: 'text', limit: null })
 })
+
+test('Claude asks a database with its own filter and sort, a part at a time', async () => {
+  put('Films/Films.base', base('Films', 'formulas:\n  age: today().year - year\nviews:\n  - type: table\n    name: Unseen\n    filters: seen == false\n    limit: 1\n'))
+  const F = [['Alien', 1979, true, 'Scott', 5], ['Brazil', 1985, false, 'Gilliam', 4], ['Contact', 1997, true, 'Zemeckis', 3], ['Dune', 2021, false, 'Villeneuve', 4]]
+  for (const [n, year, seen, by, rating] of F) put(`Films/${n}.md`, `---\nyear: ${year}\nseen: ${seen}\nmade by: ${by}\nrating: ${rating}\n---\n`)
+  const q = args => claude.query_database({ database: 'Films', ...args })
+  // no view: every row, not the first view's
+  const seen = await q({ filter: 'seen && rating > 2', sort: ['rating desc'] })
+  assert.deepEqual(rows(seen), ['Alien', 'Contact'])
+  assert.match(seen, /every row, filtered: 2 rows\.[^\n]*Columns: formula\.age, rating/)
+  assert.deepEqual(rows(await q({ filter: 'rating >= 4', view: 'Unseen', sort: ['year desc'] })), ['Dune', 'Brazil'])
+  assert.deepEqual(rows(await q({ filter: 'note["made by"] == "Scott" || formula.age < today().year - 2020' })), ['Alien', 'Dune'])
+  assert.deepEqual(rows(await q({ filter: 'true', sort: ['made by', 'year'] })), ['Brazil', 'Alien', 'Dune', 'Contact'])
+  const part = await q({ filter: 'true', sort: ['year'], limit: 2, offset: 1 })
+  assert.deepEqual(rows(part), ['Brazil', 'Contact'])
+  assert.match(part, /1 more: pass offset 3/)
+  assert.match(await q({ filter: 'ratings > 3' }), /0 rows\.[^\n]*No row has a property called ratings/)
+  assert.match(await claude.fails('query_database', { database: 'Films', filter: 'rating = 3' }), /That filter can't be read/)
+  assert.match(await q({ filter: 'rating.nope()' }), /problems[^]*Unknown method "nope\(\)" on number/)
+})

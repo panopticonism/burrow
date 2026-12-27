@@ -544,7 +544,8 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
 /// A view's rows, for Claude: the rows the view shows, sorted as it sorts them, each with its
 /// properties as text.
 pub struct Query {
-    pub view: String,
+    /// None: every row of the base.
+    pub view: Option<String>,
     pub views: Vec<String>,
     /// What the view shows as columns: properties, `formula.x` and `file.x`.
     pub columns: Vec<String>,
@@ -554,16 +555,64 @@ pub struct Query {
     pub limit: Option<usize>,
     /// What's wrong in the base's own formulas, as the app would say it.
     pub problems: Vec<String>,
+    /// Properties the asked filter or sort names that no row has.
+    pub unknown: Vec<String>,
+}
+
+/// A view's sort: (property, descending).
+fn view_sort(v: &Y) -> Vec<(String, bool)> {
+    let one = |s: &Y| match s {
+        Y::Str(p) => Some((p.clone(), false)),
+        Y::Map(_) => s.get("property").filter(|p| **p != Y::Null).map(|p| (y_string(p), s.get("direction").is_some_and(|d| y_string(d).to_lowercase().starts_with("desc")))),
+        _ => None,
+    };
+    v.get("sort").map(arr).unwrap_or_default().into_iter().filter_map(one).collect()
+}
+
+/// Whether `src` can be a filter; what's wrong with it if not.
+pub fn check_expr(src: &str) -> Result<(), String> {
+    parse_expr(src).map(|_| ())
+}
+
+/// The properties a filter and sort name that none of `rows` has.
+fn unknown_props(filter: Option<&E>, sort: &[(String, bool)], rows: &[Cx]) -> Vec<String> {
+    let mut need = Need::default();
+    if let Some(e) = filter {
+        let _ = need_expr(e, None, &mut need, &mut Vec::new());
+    }
+    for (id, _) in sort {
+        let _ = need_id(id, None, &mut need);
+    }
+    let mut out: Vec<String> = need.keys.into_iter().filter(|k| !["tag", "tags", "value", "index", "acc"].contains(&k.as_str())).collect();
+    out.retain(|k| !rows.iter().any(|cx| cx.cur.props.iter().any(|(p, _)| p.to_lowercase() == *k)));
+    out.sort();
+    out
+}
+
+/// What to ask a base for: one of its views, or its rows by a filter and sort of one's own.
+#[derive(Default)]
+pub struct Ask {
+    pub view: Option<String>,
+    /// An expression the rows must pass too. Without a view, every row of the base is looked at.
+    pub filter: Option<String>,
+    /// (property, descending), instead of the view's sort.
+    pub sort: Vec<(String, bool)>,
 }
 
 /// `base`: its path as the account in `scope` sees it, as are the rows' paths.
-pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::tz::TimeZone, view: Option<&str>) -> ApiResult<Unsup<Query>> {
+pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::tz::TimeZone, ask: &Ask) -> ApiResult<Unsup<Query>> {
     let doc = yaml(text);
     let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
     let views = view_list(&config);
     let names = view_names(&views);
-    let vi = pick_view(&views, view);
-    let v = &views[vi];
+    let extra = match ask.filter.as_deref().map(parse_expr) {
+        Some(Err(d)) => return Ok(Err(format!("the filter isn't right: {d}"))),
+        Some(Ok(e)) => Some(e),
+        None => None,
+    };
+    let vi = pick_view(&views, ask.view.as_deref());
+    let everything = Y::Map(Vec::new());
+    let v = if extra.is_some() && ask.view.is_none() { &everything } else { &views[vi] };
     let files = links::client_files(&st.root, scope)?;
     let list = crate::search::scope_files(&st.root, scope)?;
     let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
@@ -585,28 +634,33 @@ pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::t
             Err(d) => return Ok(Err(d)),
         }
     }
-    let sorts: Vec<(String, bool)> = v
-        .get("sort")
-        .map(arr)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|s| match s {
-            Y::Str(p) => Some((p.clone(), false)),
-            Y::Map(_) => s.get("property").filter(|p| **p != Y::Null).map(|p| (y_string(p), s.get("direction").is_some_and(|d| y_string(d).to_lowercase().starts_with("desc")))),
-            _ => None,
-        })
-        .collect();
+    let unknown = unknown_props(extra.as_ref(), &ask.sort, &hits);
+    if let Some(e) = &extra {
+        let mut kept = Vec::new();
+        for cx in hits {
+            match ev(e, &cx) {
+                Ok(v) if truthy(&v) => kept.push(cx),
+                Ok(_) => {}
+                Err(d) => return Ok(Err(d)),
+            }
+        }
+        hits = kept;
+    }
+    let sorts = if ask.sort.is_empty() { view_sort(v) } else { ask.sort.clone() };
     let mut keyed: Vec<(Vec<V>, Cx)> = hits.into_iter().map(|cx| (sorts.iter().map(|(id, _)| col_value(id, &cx)).collect(), cx)).collect();
     keyed.sort_by(|(a, cx), (b, _)| {
         let each = sorts.iter().zip(a.iter().zip(b)).map(|((_, desc), (x, y))| sort_cmp(x, y, *desc, cx));
         each.fold(std::cmp::Ordering::Equal, std::cmp::Ordering::then)
     });
+    let all = std::ptr::eq(v, &everything);
+    let keys = |of: &str| if let Some(Y::Map(m)) = config.get(of) { m.iter().map(|(k, _)| k.clone()).collect() } else { Vec::new() };
     let mut columns: Vec<String> = v.get("order").map(|o| arr(o).into_iter().map(y_string).collect()).unwrap_or_default();
-    if columns.is_empty()
-        && let Some(Y::Map(p)) = config.get("properties")
-    {
-        columns = p.iter().map(|(k, _)| k.clone()).collect();
+    if all {
+        columns = keys("formulas").into_iter().map(|k| format!("formula.{k}")).collect();
+    } else if columns.is_empty() {
+        columns = keys("properties");
     }
+    columns.extend(ask.sort.iter().map(|(k, _)| k.clone()).filter(|k| !columns.contains(k)).collect::<Vec<_>>());
     // the path says a row's name and folder; a formula or a file's date is named by its id
     columns.retain(|c| !matches!(c.as_str(), "file.name" | "file.basename" | "file.path" | "file.folder" | "file.ext" | "file.file"));
     let own = |c: &str| c.starts_with("file.") || c.starts_with("formula.");
@@ -621,11 +675,11 @@ pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::t
         .collect();
     let columns = columns.iter().map(|c| if own(c) { c.clone() } else { prop_name(c).to_string() }).collect();
     let limit = match v.get("limit") {
-        Some(Y::Num(n)) if *n >= 1.0 => Some(*n as usize),
+        Some(Y::Num(n)) if *n >= 1.0 && extra.is_none() && ask.sort.is_empty() => Some(*n as usize),
         _ => None,
     };
     let problems = full.problems.take().into_iter().collect();
-    Ok(Ok(Query { view: names[vi].clone(), views: names, columns, rows, limit, problems }))
+    Ok(Ok(Query { view: (!all).then(|| names[vi].clone()), views: names, columns, rows, limit, problems, unknown }))
 }
 
 #[derive(Deserialize)]

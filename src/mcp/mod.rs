@@ -46,6 +46,9 @@ const MAX_PER_ACCOUNT: usize = 20;
 const MAX_NAME: usize = 60;
 /// A page Claude writes, at most.
 const MAX_NOTE: usize = 1024 * 1024;
+/// Text one answer holds, about (Claude Code takes 25,000 tokens and files away what's over 50,000
+/// characters).
+const MAX_TEXT: usize = 40_000;
 /// `list_notes` lines, at most.
 const MAX_LIST: usize = 2000;
 const TO_OWNER: &str = "owner";
