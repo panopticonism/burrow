@@ -10,6 +10,8 @@ export async function launch({ tmp, width, height, mobile, until, exited }) {
   if (!CHROME) throw new Error('Chrome not found: set CHROME')
   const profile = path.join(tmp, 'chrome')
   const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, `--window-size=${width},${height}`,
+    // a build server has no mouse, and Chrome then says (hover: none)
+    ...(mobile ? [] : ['--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4']),
     '--no-first-run', '--hide-scrollbars', ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'], { stdio: 'ignore' })
   let target
   await until(async () => {
