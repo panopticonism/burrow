@@ -3,6 +3,7 @@
 mod api;
 mod assets;
 mod auth;
+mod backup;
 mod bases;
 mod comments;
 mod notify;
@@ -93,6 +94,8 @@ pub struct AppState {
     pub fed: fed::Fed,
     /// Shares from connected Burrows that accounts here added (`.burrow/remote-shares.json`).
     pub remote: remote::Remote,
+    /// Nightly backups.
+    pub backup: backup::Backup,
 }
 
 fn max_upload_from_env() -> u64 {
@@ -162,6 +165,7 @@ fn build_state() -> AppState {
     let dir = env::var("BURROW_NOTES_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "./notes".into());
     fs::create_dir_all(&dir).unwrap_or_else(|e| fail(format!("creating {dir}: {e}")));
     let root = fs::canonicalize(&dir).unwrap_or_else(|e| fail(format!("resolving {dir}: {e}")));
+    let backup = backup::Backup::new(env::var("BURROW_BACKUP_DIR").ok(), &root);
     let state_dir = root.join(".burrow");
     let trash = state_dir.join("trash");
     fs::create_dir_all(&trash).unwrap_or_else(|e| fail(format!("creating {}: {e}", trash.display())));
@@ -202,6 +206,7 @@ fn build_state() -> AppState {
         // BURROW_FED_LOOPBACK=1 lets two test servers on one machine connect
         fed: fed::Fed::load(state_dir.join("peers.json"), env::var("BURROW_FED_LOOPBACK").is_ok_and(|v| v.trim() == "1")),
         remote: remote::Remote::load(state_dir.join("remote-shares.json")),
+        backup,
     }
 }
 
@@ -236,6 +241,7 @@ pub fn test_state(root: &Path) -> AppState {
         locks: locks::Locks::new(users::Limiter::new(1000, 60)),
         fed: fed::Fed::load(state_dir.join("peers.json"), true),
         remote: remote::Remote::load(state_dir.join("remote-shares.json")),
+        backup: backup::Backup::default(),
     }
 }
 
@@ -283,6 +289,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/users/lookup", post(shares_api::lookup))
         .route("/api/people/recent", get(shares_api::recent))
         .route("/api/settings", get(users_api::get_settings).post(users_api::set_settings))
+        .route("/api/backup", get(backup::get).post(backup::post))
         .route("/api/fed", get(fed::list).post(fed::change))
         .route("/api/fed/pair", post(fed::pair))
         .route("/api/fed/call", post(fed::incoming))
@@ -420,6 +427,7 @@ fn main() {
             });
         }
         notify::start(state.clone());
+        backup::start(state.clone());
         let addr = addr_from_env();
         let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| fail(format!("binding {addr}: {e}")));
         println!("burrow: serving {} on http://{addr}", state.root.display());

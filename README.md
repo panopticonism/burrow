@@ -29,7 +29,7 @@ The [guide](docs/guide.md) covers each of these in detail.
 ```sh
 git clone https://github.com/panopticonism/burrow.git && cd burrow
 cp .env.example .env      # set UID and GID to yours: `id -u`, `id -g`
-mkdir notes               # so the folder is owned by you, not root
+mkdir notes backups       # so the folders are owned by you, not root
 docker compose up -d
 docker compose logs burrow   # shows the generated password, once
 ```

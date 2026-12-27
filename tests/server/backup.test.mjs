@@ -15,10 +15,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
 const running = []
 
-async function serve(dir) {
+async function serve(dir, env = {}) {
   const port = await freePort(), base = 'http://127.0.0.1:' + port
   // no BURROW_PASSWORD: the generated one has to come along in the backup
-  const p = spawn(BIN, { env: { PATH: process.env.PATH, BURROW_NOTES_DIR: dir, BURROW_ADDR: '127.0.0.1:' + port }, stdio: ['ignore', 'ignore', 'inherit'] })
+  const p = spawn(BIN, { env: { PATH: process.env.PATH, BURROW_NOTES_DIR: dir, BURROW_ADDR: '127.0.0.1:' + port, ...env }, stdio: ['ignore', 'ignore', 'inherit'] })
   running.push(p)
   for (let i = 0; i < 100; i++) { if (await fetch(base + '/healthz').then(r => r.ok, () => false)) break; await sleep(50) }
   return { base, stop: () => new Promise(r => { p.once('exit', r); p.kill() }) }
@@ -52,7 +52,7 @@ const OWNER = ['/api/tree', '/api/note?path=Trips%2FPlan.md', '/api/note?path=%C
 const MAJA = ['/api/me', '/api/tree', '/api/note?path=My%20notes%2FDiary.md', '/api/note?path=Trips%2FPlan.md', '/api/inbox', '/api/favorites']
 // tar keeps whole seconds
 const FILE_TIMES = /"mtime":(\d+)\d{3}/g
-const answers = async (who, urls) => Object.fromEntries(await Promise.all(urls.map(async u => { const r = await who.raw('GET', u); return [u, [r.status, (await r.text()).replaceAll(who.server.base.slice(7), 'ADDRESS').replace(/burrow-backup-\w+\/\w+/, 'FOLDER').replace(FILE_TIMES, '"mtime":$1').replace(/"tookMs":\d+/, '')]] })))
+const answers = async (who, urls) => Object.fromEntries(await Promise.all(urls.map(async u => { const r = await who.raw('GET', u); return [u, [r.status, (await r.text()).replaceAll(who.server.base.slice(7), 'ADDRESS').replace(/burrow-backup-\w+\/\w+/g, 'FOLDER').replace(FILE_TIMES, '"mtime":$1').replace(/"tookMs":\d+/, '')]] })))
 
 let owner, maja, link, claude, was, one
 before(async () => {
@@ -140,4 +140,33 @@ test('copied in the middle of saving, every page is whole', async () => {
     assert.equal(content, text(/^start (\d+)/.exec(content)?.[1]), `Busy ${i}.md`)
   }
   assert.equal((await owner.get('/api/users')).users.length, 1)
+})
+
+test('the copy Burrow makes itself, restored with tar, answers just as the original did', async () => {
+  const from = path.join(tmp, 'busy'), dir = path.join(tmp, 'copies'), to = path.join(tmp, 'unpacked'), env = { BURROW_BACKUP_DIR: dir }
+  await owner.server.stop()
+  owner.server = maja.server = await serve(from, env)
+  const last = async () => { for (;;) { const b = await owner.get('/api/backup'); if (!b.running) return b; await sleep(50) } }
+  // the folder isn't there yet: Settings says so, and the inbox
+  for (let i = 0; i < 100 && !(await last()).error; i++) await sleep(50)
+  assert.match((await last()).error, /doesn’t exist/)
+  assert.deepEqual((await owner.get('/api/inbox')).items.filter(n => n.kind === 'backup').length, 1)
+  assert.equal((await maja.raw('GET', '/api/backup')).status, 403)
+  assert.equal((await maja.raw('POST', '/api/backup')).status, 403)
+
+  fs.mkdirSync(dir)
+  was = { owner: await answers(owner, OWNER), maja: await answers(maja, MAJA) }
+  await owner.post('/api/backup')
+  const b = await last()
+  assert.deepEqual([b.error, b.count], [null, 1])
+  const [file] = fs.readdirSync(dir)
+  assert.equal(fs.statSync(path.join(dir, file)).size, b.last.size)
+  await owner.server.stop()
+  fs.mkdirSync(to); execFileSync('tar', ['-xzpf', path.join(dir, file), '-C', to])
+  owner.server = maja.server = await serve(path.join(to, 'notes'), env)
+  await sleep(300)
+  assert.equal(fs.readdirSync(dir).length, 1, 'a restart makes no second one the same day')
+  const same = a => JSON.parse(JSON.stringify(a).replaceAll('FOLDER/notes', 'FOLDER'))
+  assert.deepEqual(same(await answers(owner, OWNER)), same(was.owner))
+  assert.deepEqual(same(await answers(maja, MAJA)), same(was.maja))
 })

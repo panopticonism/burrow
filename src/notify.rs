@@ -297,6 +297,14 @@ pub fn claimed(st: &AppState, s: &crate::shares::Share, who: &str) {
     });
 }
 
+/// The owner hears that backups stopped working; it opens Settings, where it says more.
+pub fn backup_failed(st: &AppState, why: &str) {
+    deliver(st, TO_OWNER, Notice {
+        id: new_id(), kind: "backup".into(), path: String::new(), by: None, at: now_ms(), text: snippet(why), when: None, read: false,
+        url: Some("/#/.settings/about".into()), title: Some("Backups".into()), who: None,
+    });
+}
+
 fn lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
@@ -355,6 +363,7 @@ fn deliver(st: &AppState, to: &str, n: Notice) {
         }
     };
     let title = match n.kind.as_str() {
+        "backup" => "The backup failed".to_string(),
         "reminder" => format!("Reminder · {page_title}"),
         "comment" => format!("{who} mentioned you in a comment on {page_title}"),
         "share" => format!("{who} shared {page_title} with you"),

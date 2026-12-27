@@ -25,6 +25,8 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-graviola = "0.4"
 graviola = "0.4"
 webpki-roots = "1"
+# Nightly backups (.tar.gz), in pure Rust.
+flate2 = "1.1"
 
 [profile.release]
 opt-level = 3

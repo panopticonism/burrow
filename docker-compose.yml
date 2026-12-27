@@ -21,8 +21,10 @@ services:
       TZ: ${TZ:-UTC}
     volumes:
       # Your notes as plain markdown files. Create the folder first
-      # (`mkdir notes`) so it's owned by you, not root.
+      # (`mkdir notes backups`) so it's owned by you, not root.
       - ./notes:/notes
+      # A backup of everything each night. Another disk is better: set BURROW_BACKUP_DIR in .env.
+      - ${BURROW_BACKUP_DIR:-./backups}:/backups
     # Must be able to write ./notes; match your own uid/gid if it isn't 1000.
     user: "${UID:-1000}:${GID:-1000}"
     deploy:

@@ -5,7 +5,7 @@
 ```sh
 git clone https://github.com/panopticonism/burrow.git && cd burrow
 cp .env.example .env      # set UID/GID (`id -u`, `id -g`); BURROW_PASSWORD is optional
-mkdir notes               # so the folder is owned by you, not root
+mkdir notes backups       # so the folders are owned by you, not root
 docker compose up -d
 docker compose logs burrow   # with BURROW_PASSWORD empty, the generated password is printed here once
 ```
@@ -30,9 +30,28 @@ services:
 
 Then update with `docker compose pull && docker compose up -d`.
 
+### Nightly backups
+
+Burrow saves a copy of everything each night at 3:00 in `backups/`, next to `notes/`. A folder on another disk is better: make one that belongs to the `UID:GID` in `.env`, and set it there as `BURROW_BACKUP_DIR`.
+
+```sh
+sudo mkdir -p /mnt/disk2/burrow && sudo chown 1000:1000 /mnt/disk2/burrow
+```
+
+With your own compose file or a Portainer stack, it's one more volume:
+
+```yaml
+    volumes:
+      - /mnt/disk2/burrow:/backups
+```
+
+The first copy is made right away. Burrow keeps one for each of the last 7 days and 4 weeks. **Settings → About** shows the last one and has **Back up now**; if a backup fails, you get a notice in your inbox. To turn backups off, remove the volume.
+
+A copy is a compressed file like `burrow-2026-12-26-0300.tar.gz`. It isn't encrypted and holds private notes and working share links, so keep it somewhere safe.
+
 ### Back up and restore
 
-Back up the whole `notes/` folder, including the hidden `notes/.burrow/`: it holds history, trash, share links, accounts and everyone's private notes (see **Storage layout**). Burrow can keep running meanwhile:
+To make a copy yourself, back up the whole `notes/` folder, including the hidden `notes/.burrow/`: it holds history, trash, share links, accounts and everyone's private notes (see **Storage layout**). Burrow can keep running meanwhile:
 
 ```sh
 sudo tar -czpf burrow-backup.tar.gz notes
@@ -40,7 +59,7 @@ sudo tar -czpf burrow-backup.tar.gz notes
 
 The archive holds private notes and working share links, so keep it somewhere safe. Keep a copy of `.env` too; a password set there isn't in `notes/`.
 
-To restore, on the same server or a new one, unpack it where `docker-compose.yml` is, with Burrow stopped:
+To restore it or a nightly copy, on the same server or a new one, unpack it where `docker-compose.yml` is, with Burrow stopped:
 
 ```sh
 docker compose down
@@ -74,6 +93,7 @@ BURROW_PASSWORD=change-me ./target/release/burrow
 | `BURROW_BIND`, `BURROW_PORT` | `127.0.0.1`, `8080` | Docker Compose only: the address and port the container is published on. `127.0.0.1` keeps it local, for a reverse proxy on the same machine. |
 | `BURROW_HISTORY_DAYS` | `365` | How long page history is kept (`0` = forever). Recent versions are kept in full, older ones thinned to hourly, daily, then weekly. |
 | `BURROW_TRASH_DAYS` | `0` | Delete items from the trash for good once they've been there this many days, checked at startup and daily (`0` = keep until you empty it). |
+| `BURROW_BACKUP_DIR` | `backups` next to the notes | Folder for [nightly backups](#nightly-backups). Without Docker, `off` turns them off. |
 | `BURROW_FED_LOOPBACK` | `0` | Testing only: `1` lets two Burrows on the same machine connect to each other (see [Between Burrows](guide.md#between-burrows)). Real connections never go to this machine's own address. |
 | `TZ` | `UTC` | Time zone for reminders of someone whose browser hasn't told Burrow theirs yet (for example `Europe/Oslo`). Everyone else's reminders follow the time zone of the browser they use Burrow in. |
 

@@ -739,6 +739,7 @@ function about(ctx, panel) {
   const { el } = ctx
   const body = el('div.set-card', {}, el('p.muted', { text: 'Loading…' }))
   panel.append(el('div.set-sec', {}, el('h2.set-h2', { text: 'About Burrow' }), body))
+  if (ctx.isOwner()) panel.prepend(backups(ctx, panel))
   const draw = s => {
     const env = Array.isArray(s && s.env) ? s.env : []
     // replaceChildren prints false as text: owner-only parts are filtered out
@@ -755,5 +756,37 @@ function about(ctx, panel) {
   }
   if (!ctx.isOwner()) return draw(null)
   settings(ctx).then(s => live(panel) && draw(s), e => live(panel) && body.replaceChildren(el('p.err', { text: 'Couldn’t load: ' + e.message })))
+}
+// Backups: when the last one was made and what went wrong; made each night when there's a folder for them
+function backups(ctx, panel) {
+  const { el } = ctx
+  const card = el('div.set-card', {}, el('p.muted', { text: 'Loading…' }))
+  const day = t => {
+    const d = new Date(t), ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5)
+    return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
+  }
+  const load = (method = 'GET') => ctx.api(method, '/api/backup').then(b => {
+    if (!live(panel)) return
+    draw(b)
+    if (b.running) setTimeout(load, 1000)
+  }, e => { if (live(panel)) card.replaceChildren(el('p.err', { text: 'Couldn’t load: ' + e.message })) })
+  const draw = b => {
+    if (!b.on) {
+      return card.replaceChildren(
+        el('p.muted.set-bk-off', {}, 'Off. Burrow saves a copy of everything each night when it has a folder for it: in Docker, a volume at ', el('code', { text: '/backups' }), '. ',
+          el('a', { href: 'https://github.com/panopticonism/burrow/blob/main/docs/self-hosting.md#nightly-backups', target: '_blank', rel: 'noreferrer', text: 'How to set it up' })))
+    }
+    const row = (k, v) => [el('dt', { text: k }), el('dd', {}, v)]
+    card.replaceChildren(...[
+      b.error && el('p.err.set-bk-err', { role: 'alert', text: 'The last backup failed. ' + b.error + ' Burrow tries again every hour.' }),
+      el('dl.set-dl', {},
+        row('Last backup', b.last ? day(b.last.at) + ' at ' + new Date(b.last.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) + ' · ' + ctx.fmtSize(b.last.size) : 'None yet'),
+        b.count > 1 && row('Kept', `${b.count} copies, the oldest from ${new Date(b.oldest).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`),
+        row('Folder', el('code', { text: b.dir }))),
+      el('div.set-actions', {}, el('button.btn', { type: 'button', disabled: b.running, text: b.running ? 'Backing up…' : 'Back up now', onclick: e => { e.currentTarget.disabled = true; load('POST') } })),
+    ].filter(Boolean))
+  }
+  load()
+  return el('div.set-sec', {}, el('h2.set-h2', { text: 'Backups' }), card)
 }
 const envText = e => (e.value === true ? 'set' : e.value == null || e.value === '' ? 'not set (default)' : String(e.value)) + (e.default ? ' (default)' : '')

@@ -95,6 +95,10 @@
 .set-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 20px; margin: 0; font-size: 14px; align-items: baseline; }
 .set-dl dt { color: var(--muted); }
 .set-dl dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.set-bk-err { margin-bottom: 12px; text-wrap: pretty; }
+.set-dl + .set-actions { margin-top: 14px; }
+.set-bk-off { margin: 0; text-wrap: pretty; }
+.set-bk-off a { color: var(--accent); }
 .set-env-note { font-size: 13px; margin-bottom: 12px; text-wrap: pretty; }
 .set-env dt code { background: none; padding: 0; color: var(--muted); }
 

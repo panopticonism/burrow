@@ -85,11 +85,12 @@ function draw(items) {
     const who = n.who || 'Someone'
     const line = n.kind === 'reminder'
       ? [el('strong', { text: 'Reminder' }), ' in ', el('strong', { text: n.title })]
+      : n.kind === 'backup' ? [el('strong', { text: 'The backup failed' })]
       : n.kind === 'share' ? [el('strong', { text: who }), ' shared ', el('strong', { text: n.title }), ' with you']
       : n.kind === 'claimed' ? [el('strong', { text: who }), ' added ', el('strong', { text: n.title }), ' to their space']
       : n.kind === 'accepted' ? [el('strong', { text: who }), ' accepted your invite to ', el('strong', { text: n.title })]
       : [el('strong', { text: who }), n.kind === 'comment' ? ' mentioned you in a comment on ' : ' mentioned you in ', el('strong', { text: n.title })]
-    const icon = n.kind === 'reminder' ? el('span.ib-ic.ib-alarm', { html: I.alarm }) : el('span.ib-ic.ib-av', { text: initials(who.split(' · ')[0]) })
+    const icon = n.kind === 'reminder' || n.kind === 'backup' ? el('span.ib-ic.ib-alarm', { html: n.kind === 'backup' ? I.warn : I.alarm }) : el('span.ib-ic.ib-av', { text: initials(who.split(' · ')[0]) })
     // n.url: on a connected Burrow (opens at /r/<id>…)
     const row = el('button.ib-row' + (n.read ? '' : '.ib-unread'), { type: 'button', title: n.page || n.url ? 'Open ' + n.title : 'This page is no longer available' },
       icon,
@@ -100,7 +101,7 @@ function draw(items) {
       !n.read && el('span.ib-dot', { 'aria-label': 'Unread' }))
     row.addEventListener('click', async () => {
       if (!n.read) { n.read = true; ctx.api('POST', '/api/inbox', { op: 'read', id: n.id }).then(r => setUnread(r.unread || 0), () => {}) }
-      if (n.url && /^\/r\/[0-9a-f]+(#|$)/.test(n.url)) { ctx.closePop(); location.href = n.url; return }
+      if (n.url && (n.kind === 'backup' || /^\/r\/[0-9a-f]+(#|$)/.test(n.url))) { ctx.closePop(); location.href = n.url; return }
       if (!n.page) return draw(items)
       ctx.closePop()
       ctx.openPage(n.page)

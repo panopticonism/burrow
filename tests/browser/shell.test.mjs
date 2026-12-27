@@ -1,6 +1,8 @@
 // node tests/browser/shell.test.mjs: around the page: the sidebar, the theme, search and the switcher
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { open, sleep, until } from './app.mjs'
 
 let app
@@ -149,6 +151,28 @@ test('headings are headings; a task and a toggle are called by their text', asyn
   assert.equal(await name('.bw-tog'), 'More')
   await app.caretAfter('Ann'); await app.type(' today')
   assert.equal(await name('.bw-check'), 'call Ann today')
+})
+
+test('Settings tells about backups, and makes one', async () => {
+  const card = `document.querySelector('.set-panel .set-sec')`
+  await app.stop(); await app.start({ BURROW_BACKUP_DIR: 'off' })
+  await app.load('#/.settings/about')
+  await app.see(`/Off. Burrow saves/.test(${card}?.textContent)`)
+  await app.shot('backup-off')
+  const dir = path.join(app.tmp, 'copies')
+  await app.stop(); await app.start({ BURROW_BACKUP_DIR: dir })
+  await app.load('#/.settings/about')
+  await app.see(`/The last backup failed. The folder .* doesn’t exist/.test(${card}?.textContent)`)
+  await app.shot('backup-failed')
+  await app.click('.side [aria-label^=Inbox]')
+  await app.see(`/The backup failed/.test(document.querySelector('.ib-row')?.textContent)`)
+  await app.shot('backup-inbox')
+  await app.key('Escape')
+  fs.mkdirSync(dir)
+  await app.ev(`${card}.querySelector('button').click()`)
+  await app.see(`/Last backupToday/.test(${card}?.textContent) && !/failed/.test(${card}.textContent)`)
+  await app.shot('backup-done')
+  assert.equal(fs.readdirSync(dir).length, 1)
 })
 
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
