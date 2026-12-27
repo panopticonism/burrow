@@ -87,3 +87,13 @@ test('formulas show as columns and work in filters, also over a relation', async
   assert.deepEqual(rows(await claude.query_database({ database: 'Work', view: 'Late' })), ['One'])
   assert.match(await claude.query_database({ database: 'Work', view: 'Broken' }), /problems[^]*filter "client == "/)
 })
+
+test("a view's row limit holds, and an unknown view is an error", async () => {
+  put('Top/Top.base', base('Top', 'views:\n  - type: table\n    name: All\n  - type: table\n    name: Best two\n    limit: 2\n    sort:\n      - property: score\n        direction: DESC\n'))
+  for (const n of [1, 2, 3, 4]) put(`Top/N${n}.md`, `---\nscore: ${n}\n---\n`)
+  const best = await claude.query_database({ database: 'Top', view: 'best two' })
+  assert.deepEqual(rows(best), ['N4', 'N3'])
+  assert.match(best, /4 rows\. The view shows only the first 2\./)
+  assert.equal(rows(await claude.query_database({ database: 'Top' })).length, 4)
+  assert.match(await claude.fails('query_database', { database: 'Top', view: 'Best 2' }), /no view "Best 2"\. Its views: All, Best two\./)
+})

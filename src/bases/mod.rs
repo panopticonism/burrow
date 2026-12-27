@@ -187,10 +187,19 @@ fn view_list(config: &Y) -> Vec<Y> {
     }
 }
 
+fn view_names(views: &[Y]) -> Vec<String> {
+    views.iter().enumerate().map(|(i, v)| v.get("name").filter(|n| **n != Y::Null).map_or_else(|| format!("View {}", i + 1), y_string)).collect()
+}
+
+/// The names of a base's views, in order.
+pub fn views_of(text: &str) -> Vec<String> {
+    view_names(&view_list(&yaml(text).v))
+}
+
 /// The view a `view=` parameter names: a name, else an index, else the first.
 fn pick_view(views: &[Y], want: Option<&str>) -> usize {
     let Some(w) = want else { return 0 };
-    let names: Vec<String> = views.iter().enumerate().map(|(i, v)| v.get("name").filter(|n| **n != Y::Null).map_or_else(|| format!("View {}", i + 1), y_string)).collect();
+    let names = view_names(views);
     if let Some(i) = names.iter().position(|n| n == w) {
         return i;
     }
@@ -541,6 +550,8 @@ pub struct Query {
     pub columns: Vec<String>,
     /// (real path, [(key, text)]) of each row.
     pub rows: Vec<(String, Vec<(String, String)>)>,
+    /// How many rows the view shows at most.
+    pub limit: Option<usize>,
     /// What's wrong in the base's own formulas, as the app would say it.
     pub problems: Vec<String>,
 }
@@ -549,7 +560,7 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zo
     let doc = yaml(text);
     let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
     let views = view_list(&config);
-    let names: Vec<String> = views.iter().enumerate().map(|(i, v)| v.get("name").filter(|n| **n != Y::Null).map_or_else(|| format!("View {}", i + 1), y_string)).collect();
+    let names = view_names(&views);
     let vi = pick_view(&views, view);
     let v = &views[vi];
     let mut list = Vec::new();
@@ -622,8 +633,12 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zo
         })
         .collect();
     let columns = columns.iter().map(|c| if own(c) { c.clone() } else { prop_name(c).to_string() }).collect();
+    let limit = match v.get("limit") {
+        Some(Y::Num(n)) if *n >= 1.0 => Some(*n as usize),
+        _ => None,
+    };
     let problems = full.problems.take().into_iter().collect();
-    Ok(Ok(Query { view: names[vi].clone(), views: names, columns, rows, problems }))
+    Ok(Ok(Query { view: names[vi].clone(), views: names, columns, rows, limit, problems }))
 }
 
 #[derive(Deserialize)]

@@ -938,12 +938,24 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str,
         },
     };
     let base_real = scope.to_real(&bp)?;
+    let views = crate::bases::views_of(&text);
+    let view = match view.map(str::trim).filter(|v| !v.is_empty()) {
+        None => None,
+        Some(want) => match views.iter().find(|v| *v == want).or_else(|| views.iter().find(|v| v.to_lowercase() == want.to_lowercase())) {
+            Some(v) => Some(v.as_str()),
+            None => return Ok(fail(format!("{dir} has no view {want:?}. Its views: {}.", views.join(", ")))),
+        },
+    };
     let q = match crate::bases::query(st, &text, &base_real, None, crate::notify::zone_of(st, acct), view)? {
         Ok(q) => q,
         Err(d) => return Ok(fail(format!("Burrow can't compute this view here ({d}). List {dir} with list_notes and read the pages instead."))),
     };
-    let rows: Vec<(String, Vec<(String, String)>)> = q.rows.into_iter().filter_map(|(p, props)| visible(scope, &p).map(|c| (c, props))).collect();
+    let mut rows: Vec<(String, Vec<(String, String)>)> = q.rows.into_iter().filter_map(|(p, props)| visible(scope, &p).map(|c| (c, props))).collect();
     let mut s = format!("{} — view {:?} ({} of {}): {}.", basename(&dir), q.view, q.views.iter().position(|v| *v == q.view).unwrap_or(0) + 1, q.views.len(), rows_word(rows.len()).replace("page", "row"));
+    if let Some(n) = q.limit.filter(|n| *n < rows.len()) {
+        rows.truncate(n);
+        s.push_str(&format!(" The view shows only the first {n}."));
+    }
     if q.views.len() > 1 {
         s.push_str(&format!(" Views: {}.", q.views.join(", ")));
     }
