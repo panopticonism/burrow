@@ -278,10 +278,10 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 /* The table menu's handle: a small ⋯ button on the table's top-right corner, just above it. .bw-table-box is
    exactly as wide as the table (or its scroll area), so the handle follows the table's right edge in every
    width mode. It shows on hover and while the table has the caret; editable tables keep a little room above
-   for it so it never covers the line before. On touch screens it is always there, bigger, with room of its own. */
+   for it so it never covers the line before, and below for the + that adds a row. On touch screens it is always there, bigger, with room of its own. */
 .bw-table-box { position: relative; width: fit-content; max-width: 100%; min-width: 0; }
 .bw-wide .bw-table-box, .bw-xwide .bw-table-box { width: 100%; }
-.bw-editor:not(.bw-ro) .bw-table { padding-top: 24px; }
+.bw-editor:not(.bw-ro) .bw-table { padding-top: 24px; padding-bottom: 18px; }
 .bw-tmenu-btn { position: absolute; right: 0; bottom: calc(100% + 3px); display: grid; place-items: center; width: var(--more); height: var(--more); padding: 0;
   border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--muted); cursor: pointer;
   opacity: 0; transition: opacity .12s, background-color .12s, color .12s; }
@@ -290,7 +290,7 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-tmenu-btn:hover, .bw-tmenu-btn[aria-expanded="true"] { background: var(--hover); color: var(--fg); }
 .bw-tmenu-btn:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (hover: none) {
-  .bw-editor:not(.bw-ro) .bw-table { padding-top: 38px; }
+  .bw-editor:not(.bw-ro) .bw-table { padding-top: 38px; padding-bottom: 30px; }
   .bw-tmenu-btn { opacity: 1; bottom: calc(100% + 4px); border-radius: 6px; }
 }
 /* + to add rows and columns (editor.js renderTable): strips under and right of the table add one at the

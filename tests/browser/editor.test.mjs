@@ -201,4 +201,16 @@ test('numbers stand to the right in a table with formulas, once their cell is le
   await until(() => app.read('Align.md').includes('| Bread | 12 |  |'))
 })
 
+test('the + under a table is clear of the next line, and showing it moves nothing', async () => {
+  app.write('Plus.md', '| A | B |\n| --- | --- |\n| 1 | 2 |\n\nright below\n')
+  await app.go('Plus.md')
+  const at = () => app.ev(`(() => { const [p, n] = ['.bw-tadd-row', '.bw-table + .bw-p'].map(s => document.querySelector(s).getBoundingClientRect()); return [Math.round(p.bottom - n.top), n.top] })()`)
+  const [over, top] = await at()
+  assert.ok(over <= 0, `${over} px over the next line`)
+  const b = await app.box(cell(1, 0)); await app.mouse('mouseMoved', b.x + 20, b.y + 10, { buttons: 0 })
+  await app.see(`getComputedStyle(document.querySelector('.bw-tadd-row')).opacity === '1'`)
+  assert.equal((await at())[1], top)
+  await app.shot('plus')
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
