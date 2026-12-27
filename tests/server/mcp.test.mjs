@@ -73,3 +73,17 @@ test('a sorted column may hold any text', async () => {
   Object.entries({ 1: 'Zebra', 2: 'ærø', 3: 'Apple', 4: 'item 10', 5: 'item 9', 6: '"#1: (best)"', 7: 'Århus' }).forEach(([n, w]) => put(`Words/${n}.md`, `---\nword: ${w}\n---\n`))
   assert.deepEqual(rows(await claude.query_database({ database: 'Words' })), ['6', '3', '5', '4', '1', '2', '7'])
 })
+
+test('formulas show as columns and work in filters, also over a relation', async () => {
+  put('Work/Work.base', base('Work', `formulas:\n  late: if(due < today(), "late", "on time")\n  hours: list(tasks).map(value.asFile().properties.hours).reduce(acc + value, 0)\nviews:\n  - type: table\n    name: All\n    order: [file.name, client, formula.late, formula.hours, file.mtime]\n  - type: table\n    name: Late\n    filters: formula.late == "late"\n  - type: table\n    name: Broken\n    filters: 'client == '\n`))
+  put('Work/One.md', '---\nclient: Ann\ndue: 2020-01-01\ntasks: ["[[Dig]]", "[[Fill]]"]\n---\n')
+  put('Work/Two.md', '---\nclient: Bo\ndue: 2999-01-01\n---\n')
+  put('Tasks/Dig.md', '---\nhours: 2\n---\n')
+  put('Tasks/Fill.md', '---\nhours: 1.5\n---\n')
+  const all = await claude.query_database({ database: 'Work' })
+  assert.match(all, /Columns: client, formula\.late, formula\.hours, file\.mtime\./)
+  assert.match(all, /One\.md — client: Ann; .*formula\.late: late; formula\.hours: 3\.5; file\.mtime: \d{4}-\d\d-\d\d \d\d:\d\d/)
+  assert.match(all, /Two\.md — .*formula\.late: on time/)
+  assert.deepEqual(rows(await claude.query_database({ database: 'Work', view: 'Late' })), ['One'])
+  assert.match(await claude.query_database({ database: 'Work', view: 'Broken' }), /problems[^]*filter "client == "/)
+})

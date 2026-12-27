@@ -467,7 +467,7 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
     let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
     let views = view_list(&config);
     let v = &views[pick_view(&views, view)];
-    let prepared = (|| -> Unsup<(F, F, Need)> { Ok((compile_filter(config.get("filters"))?, compile_filter(v.get("filters"))?, view_needs(&config, v)?)) })();
+    let prepared = (|| -> Unsup<(F, F, Need)> { Ok((compile_filter(config.get("filters"), None)?, compile_filter(v.get("filters"), None)?, view_needs(&config, v)?)) })();
     let (global, local, need) = match prepared {
         Ok(x) => x,
         Err(d) => return Ok(Err(d)),
@@ -537,7 +537,7 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
 pub struct Query {
     pub view: String,
     pub views: Vec<String>,
-    /// The note properties the view shows as columns.
+    /// What the view shows as columns: properties, `formula.x` and `file.x`.
     pub columns: Vec<String>,
     /// (real path, [(key, text)]) of each row.
     pub rows: Vec<(String, Vec<(String, String)>)>,
@@ -552,10 +552,6 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zo
     let names: Vec<String> = views.iter().enumerate().map(|(i, v)| v.get("name").filter(|n| **n != Y::Null).map_or_else(|| format!("View {}", i + 1), y_string)).collect();
     let vi = pick_view(&views, view);
     let v = &views[vi];
-    let (global, local) = match (compile_filter(config.get("filters")), compile_filter(v.get("filters"))) {
-        (Ok(g), Ok(l)) => (g, l),
-        (Err(d), _) | (_, Err(d)) => return Ok(Err(d)),
-    };
     let mut list = Vec::new();
     let files = match space {
         Some(sp) => {
@@ -575,6 +571,10 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zo
     let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
     let this = Note { path: base_real.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
     let full = Full::new(&notes, &config, zone, crate::util::now_ms() as i64);
+    let (global, local) = match (compile_filter(config.get("filters"), Some(&full)), compile_filter(v.get("filters"), Some(&full))) {
+        (Ok(g), Ok(l)) => (g, l),
+        (Err(d), _) | (_, Err(d)) => return Ok(Err(d)),
+    };
     let mut hits: Vec<Cx> = Vec::new();
     for note in &notes {
         if !db_row(base_real, &note.path) {
@@ -609,12 +609,19 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zo
     {
         columns = p.iter().map(|(k, _)| k.clone()).collect();
     }
-    let columns: Vec<String> = columns.into_iter().filter(|c| !c.starts_with("file.") && !c.starts_with("formula.")).map(|c| prop_name(&c).to_string()).collect();
+    // the path says a row's name and folder; a formula or a file's date is named by its id
+    columns.retain(|c| !matches!(c.as_str(), "file.name" | "file.basename" | "file.path" | "file.folder" | "file.ext" | "file.file"));
+    let own = |c: &str| c.starts_with("file.") || c.starts_with("formula.");
+    let text = |v: &V| str_of(v).unwrap_or_else(|_| "?".into());
     let rows = keyed
         .into_iter()
-        .map(|(_, cx)| cx.cur)
-        .map(|n| (n.path.clone(), n.props.iter().map(|(k, v)| (k.clone(), str_of(v).unwrap_or_else(|_| "?".into()))).filter(|(_, t)| !t.is_empty()).collect()))
+        .map(|(_, cx)| {
+            let props = cx.cur.props.iter().map(|(k, v)| (k.clone(), text(v)));
+            let worked_out = columns.iter().filter(|c| own(c)).map(|c| (c.clone(), text(&col_value(c, &cx))));
+            (cx.cur.path.clone(), props.chain(worked_out).filter(|(_, t)| !t.is_empty()).collect())
+        })
         .collect();
+    let columns = columns.iter().map(|c| if own(c) { c.clone() } else { prop_name(c).to_string() }).collect();
     let problems = full.problems.take().into_iter().collect();
     Ok(Ok(Query { view: names[vi].clone(), views: names, columns, rows, problems }))
 }

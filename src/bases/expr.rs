@@ -1387,14 +1387,14 @@ pub(super) fn arr(y: &Y) -> Vec<&Y> {
     }
 }
 
-pub(super) fn compile_filter(f: Option<&Y>) -> Unsup<F> {
+pub(super) fn compile_filter(f: Option<&Y>, full: Option<&Full>) -> Unsup<F> {
     let Some(f) = f else { return Ok(F::True) };
     Ok(match f {
         Y::Null => F::True,
-        Y::List(l) => F::All(l.iter().map(|x| compile_filter(Some(x))).collect::<Unsup<_>>()?),
+        Y::List(l) => F::All(l.iter().map(|x| compile_filter(Some(x), full)).collect::<Unsup<_>>()?),
         Y::Map(_) => {
             let group = |k: &str| -> Unsup<Option<Vec<F>>> {
-                f.get(k).map(|v| arr(v).into_iter().map(|x| compile_filter(Some(x))).collect::<Unsup<Vec<_>>>()).transpose()
+                f.get(k).map(|v| arr(v).into_iter().map(|x| compile_filter(Some(x), full)).collect::<Unsup<Vec<_>>>()).transpose()
             };
             if let Some(g) = group("and")? {
                 F::All(g)
@@ -1408,11 +1408,18 @@ pub(super) fn compile_filter(f: Option<&Y>) -> Unsup<F> {
         }
         other => match parse_expr(&y_string(other)) {
             Ok(e) => {
-                check(&e)?;
+                if full.is_none() {
+                    check(&e)?;
+                }
                 F::Expr(e)
             }
             // A syntax error evaluates to null in JS: the filter fails.
-            Err(_) => F::False,
+            Err(d) => {
+                if let Some(f) = full {
+                    f.note(format!("filter {:?}: {d}", y_string(other)));
+                }
+                F::False
+            }
         },
     })
 }

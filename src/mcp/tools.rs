@@ -959,7 +959,7 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str,
         s.push_str(&format!("\n\n… and {} more (raise limit).", rows.len() - limit));
     }
     if !q.problems.is_empty() {
-        s.push_str(&format!("\n\nThe database's own formulas have problems (those values are empty):\n- {}", q.problems.join("\n- ")));
+        s.push_str(&format!("\n\nThe database's own filters or formulas have problems (what they give counts as empty):\n- {}", q.problems.join("\n- ")));
     }
     Ok(ok(s))
 }
