@@ -125,3 +125,12 @@ test('nothing in a password-locked folder shows, not even as a row or a link', a
   assert.match(await claude.backlinks({ path: 'Open/Ann.md' }), /No page links/)
   assert.match(await claude.fails('read_note', { path: 'Vault/Eve.md' }), /password-locked/)
 })
+
+test('a page from a template takes properties given with its text', async () => {
+  put('Books/Books.base', base('Books', 'views:\n  - type: table\n    name: All\n'))
+  put('Books/Templates/Book.md', '---\nstatus: To read\nrating:\nadded: {{date}}\n---\n## Notes\n')
+  await claude.create_note({ path: 'Books/Solaris.md', template: 'Book', content: '---\nstatus: Reading\nauthor: Lem\n---\nStrange ocean.' })
+  assert.match(read('Books/Solaris.md'), /^---\nstatus: Reading\nrating:\nadded: \d{4}-\d\d-\d\d\nauthor: Lem\n---\n## Notes\n\nStrange ocean\.\n$/)
+  await claude.create_note({ path: 'Books/Dune.md', template: 'Book', content: '---\nstatus: Done\n---' })
+  assert.match(read('Books/Dune.md'), /^---\nstatus: Done\nrating:\nadded: [\d-]+\n---\n## Notes\n$/)
+})

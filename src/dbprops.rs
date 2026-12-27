@@ -24,6 +24,13 @@ fn fm_range(text: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// A page's front matter (its inner text) and what follows it.
+pub fn split_fm(text: &str) -> Option<(&str, &str)> {
+    let (a, b) = fm_range(text)?;
+    let close = text[b..].split_inclusive('\n').next().map_or(0, str::len);
+    Some((&text[a..b], &text[b + close..]))
+}
+
 /// `text` with its front matter changed by `f` (None: nothing to change).
 pub fn with_fm(text: &str, f: impl Fn(&str) -> Option<String>) -> Option<String> {
     let (a, b) = fm_range(text)?;
@@ -84,6 +91,40 @@ pub fn remove_fm(inner: &str, key: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// The front matter with `props` (`key`, its lines) set: in place where it has the key, else at the end.
+/// None: outside the editable subset.
+pub fn set_fm(inner: &str, props: &[(String, String)]) -> Option<String> {
+    let eol = if inner.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = inner.to_string();
+    for (key, lines) in props {
+        let lines = format!("{}{eol}", lines.trim_end().replace("\r\n", "\n").replace('\n', eol));
+        match ents(&out)?.into_iter().find(|(_, e)| e.key == *key) {
+            Some((i, e)) => out.replace_range(i..i + e.lines.len(), &lines),
+            None => {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push_str(eol);
+                }
+                out.push_str(&lines);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `page` with the properties of front matter `from` added to its own; an empty one doesn't replace
+/// a value. None: either is outside the editable subset.
+pub fn merge_fm(page: &str, from: &str) -> Option<String> {
+    let has = |k: &str| split_fm(page).and_then(|(i, _)| ents(i)).is_some_and(|es| es.iter().any(|(_, e)| e.key == k));
+    let props: Vec<(String, String)> = ents(from)?.into_iter().filter(|(_, e)| !matches!(e.kind, FmKind::Empty) || !has(&e.key)).map(|(_, e)| (e.key, e.lines)).collect();
+    match split_fm(page) {
+        Some((inner, _)) => {
+            let next = set_fm(inner, &props)?;
+            with_fm(page, |_| Some(next.clone()))
+        }
+        None => Some(format!("---\n{}---\n{page}", set_fm("", &props)?)),
+    }
 }
 
 /// The front matter with the properties in `order` in that order, in the places they take up now
@@ -711,6 +752,16 @@ mod tests {
         assert_eq!(rewrite(text, &next), "journal: true\nformulas:\n  n: \"1\"\nviews:\n  - type: table\n    name: All\n");
     }
     use super::*;
+
+    #[test]
+    fn front_matter_merges() {
+        let page = "---\n# keep\nstatus: To read\ntags:\n  - book\nrating:\n---\nText\n";
+        assert_eq!(merge_fm(page, "status: Reading\nrating:\ntags: [a, b]\nyear: 1961\n").unwrap(), "---\n# keep\nstatus: Reading\ntags: [a, b]\nrating:\nyear: 1961\n---\nText\n");
+        assert_eq!(merge_fm("Text\n", "a: 1\n").unwrap(), "---\na: 1\n---\nText\n");
+        assert_eq!(merge_fm("---\r\na: 1\r\n---\r\n", "l:\n  - x\n").unwrap(), "---\r\na: 1\r\nl:\r\n  - x\r\n---\r\n");
+        assert_eq!(merge_fm("---\n---\nT", "a: 1\n").unwrap(), "---\na: 1\n---\nT");
+        assert_eq!(split_fm("---\na: 1\n---\nT"), Some(("a: 1\n", "T")));
+    }
 
     #[test]
     fn rows_reorder() {

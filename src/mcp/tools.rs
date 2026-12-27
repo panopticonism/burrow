@@ -54,7 +54,7 @@ pub(super) const TOOLS: &[Tool] = &[
         schema: || {
             json!({ "type": "object", "properties": {
                 "path": { "type": "string", "description": "Where, e.g. \"Projects/Launch plan.md\"." },
-                "content": { "type": "string", "description": "The page's Markdown. Start with the text, not a # title: the file name is the title. With a template, this is added after the template's text." },
+                "content": { "type": "string", "description": "The page's Markdown. Start with the text, not a # title: the file name is the title. With a template, this is added after the template's text, and properties in it (between --- lines at the top) are set among the template's." },
                 "template": { "type": "string", "description": "A template's name from the Templates folder beside the new page, e.g. \"Project brief\" for Projects/Templates/Project brief.md." }
             }, "required": ["path"], "additionalProperties": false })
         },
@@ -706,6 +706,14 @@ pub(super) fn new_page(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: 
         };
         let now = jiff::Zoned::now().with_time_zone(crate::notify::zone_of(st, acct));
         let filled = fill_template(&body, stem(p), &now.strftime("%Y-%m-%d").to_string(), &now.strftime("%H:%M").to_string());
+        // properties in the content are the page's, not text after the template's
+        let (filled, content) = match crate::dbprops::split_fm(content) {
+            None => (filled, content),
+            Some((fm, body)) => match crate::dbprops::merge_fm(&filled, fm) {
+                Some(merged) => (merged, body),
+                None => return Ok(fail("The properties in content can't be combined with the template's. Write each as \"key: value\" or a plain list, or create the page and change them after.")),
+            },
+        };
         text = match content.trim() {
             "" => filled,
             c if filled.ends_with('\n') => format!("{filled}\n{c}\n"),
