@@ -422,7 +422,7 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
         "query_database" => {
             let db = need("database")?;
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 500) as usize;
-            query_database(st, &scope, db, arg(a, "view"), limit).unwrap_or_else(|e| explain(e, db))
+            query_database(st, &scope, &c.to, db, arg(a, "view"), limit).unwrap_or_else(|e| explain(e, db))
         }
         "backlinks" => {
             // a page, or a file as it's named (Attachments/plan.png, Books/Books.base)
@@ -926,7 +926,7 @@ pub(super) fn visible(scope: &Scope, p: &str) -> Option<String> {
     scope.to_real(&c).ok().map(|_| c)
 }
 
-pub(super) fn query_database(st: &AppState, scope: &Scope, db: &str, view: Option<&str>, limit: usize) -> ApiResult<Out> {
+pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str, view: Option<&str>, limit: usize) -> ApiResult<Out> {
     // a database, or any base file (Projects/Meetings.base: a table of notes from anywhere)
     let plain = db.trim().trim_matches('/');
     let named = if plain.to_ascii_lowercase().ends_with(".base") { plain.to_string() } else { format!("{plain}.base") };
@@ -938,7 +938,7 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, db: &str, view: Optio
         },
     };
     let base_real = scope.to_real(&bp)?;
-    let q = match crate::bases::query(st, &text, &base_real, None, view)? {
+    let q = match crate::bases::query(st, &text, &base_real, None, crate::notify::zone_of(st, acct), view)? {
         Ok(q) => q,
         Err(d) => return Ok(fail(format!("Burrow can't compute this view here ({d}). List {dir} with list_notes and read the pages instead."))),
     };
@@ -957,6 +957,9 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, db: &str, view: Optio
     }
     if rows.len() > limit {
         s.push_str(&format!("\n\n… and {} more (raise limit).", rows.len() - limit));
+    }
+    if !q.problems.is_empty() {
+        s.push_str(&format!("\n\nThe database's own formulas have problems (those values are empty):\n- {}", q.problems.join("\n- ")));
     }
     Ok(ok(s))
 }

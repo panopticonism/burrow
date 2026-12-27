@@ -8,7 +8,8 @@
 //! outside the subset is answered with 422 instead of unfiltered rows.
 //!
 //! The port lives beside this file: `yaml` (the YAML subset), `fm` (front matter entries) and `expr`
-//! (values, dates, expressions and filters). Here: new rows, views and the endpoint.
+//! (values, dates, expressions and filters). `full` has the rest of the language, which only Claude's
+//! queries use. Here: new rows, views and the endpoint.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,10 +38,12 @@ type Unsup<T> = Result<T, String>;
 
 mod expr;
 mod fm;
+mod full;
 mod yaml;
 
 pub(crate) use expr::*;
 pub(crate) use fm::*;
+use full::*;
 pub(crate) use yaml::*;
 
 // ============================================================ new rows
@@ -501,7 +504,7 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
         if !db_row(base_real, &note.path) {
             continue;
         }
-        let cx = Cx { cur: note, this, files: &files, base_path: base_real };
+        let cx = Cx::new(note, this, &files, base_real, None);
         let ok = match test(&global, &cx).and_then(|g| if g { test(&local, &cx) } else { Ok(false) }) {
             Ok(b) => b,
             Err(d) => return Ok(Err(d)),
@@ -538,9 +541,11 @@ pub struct Query {
     pub columns: Vec<String>,
     /// (real path, [(key, text)]) of each row.
     pub rows: Vec<(String, Vec<(String, String)>)>,
+    /// What's wrong in the base's own formulas, as the app would say it.
+    pub problems: Vec<String>,
 }
 
-pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, view: Option<&str>) -> ApiResult<Unsup<Query>> {
+pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zone: jiff::tz::TimeZone, view: Option<&str>) -> ApiResult<Unsup<Query>> {
     let doc = yaml(text);
     let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
     let views = view_list(&config);
@@ -569,20 +574,19 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, vi
     list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
     let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
     let this = Note { path: base_real.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
-    let mut hits: Vec<&Note> = Vec::new();
+    let full = Full::new(&notes, &config, zone, crate::util::now_ms() as i64);
+    let mut hits: Vec<Cx> = Vec::new();
     for note in &notes {
         if !db_row(base_real, &note.path) {
             continue;
         }
-        let cx = Cx { cur: note, this: &this, files: &files, base_path: base_real };
+        let cx = Cx::new(note, &this, &files, base_real, Some(&full));
         match test(&global, &cx).and_then(|g| if g { test(&local, &cx) } else { Ok(false) }) {
-            Ok(true) => hits.push(note),
+            Ok(true) => hits.push(cx),
             Ok(false) => {}
             Err(d) => return Ok(Err(d)),
         }
     }
-    // the view's sort: by note properties and the file's name
-    let key_of = |id: &str| id.strip_prefix("note.").unwrap_or(id).to_string();
     let sorts: Vec<(String, bool)> = v
         .get("sort")
         .map(arr)
@@ -593,48 +597,26 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, vi
             Y::Map(_) => s.get("property").filter(|p| **p != Y::Null).map(|p| (y_string(p), s.get("direction").is_some_and(|d| y_string(d).to_lowercase().starts_with("desc")))),
             _ => None,
         })
-        .filter(|(id, _)| !id.starts_with("formula.") && (!id.starts_with("file.") || id == "file.name"))
         .collect();
-    let val = |n: &Note, id: &str| if id == "file.name" { V::Str(strip_md_ci(basename(&n.path)).to_string()) } else { prop(n, &key_of(id)) };
-    let mut bad = None;
-    hits.sort_by(|a, b| {
-        for (id, desc) in &sorts {
-            let (x, y) = (val(a, id), val(b, id));
-            let o = match (is_empty(&x), is_empty(&y)) {
-                (true, true) => std::cmp::Ordering::Equal,
-                (true, false) => return std::cmp::Ordering::Greater,
-                (false, true) => return std::cmp::Ordering::Less,
-                _ => match cmp(&x, &y) {
-                    Ok(Some(c)) => c.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal),
-                    Ok(None) => std::cmp::Ordering::Equal,
-                    Err(d) => {
-                        bad.get_or_insert(d);
-                        std::cmp::Ordering::Equal
-                    }
-                },
-            };
-            let o = if *desc { o.reverse() } else { o };
-            if o != std::cmp::Ordering::Equal {
-                return o;
-            }
-        }
-        std::cmp::Ordering::Equal
+    let mut keyed: Vec<(Vec<V>, Cx)> = hits.into_iter().map(|cx| (sorts.iter().map(|(id, _)| col_value(id, &cx)).collect(), cx)).collect();
+    keyed.sort_by(|(a, cx), (b, _)| {
+        let each = sorts.iter().zip(a.iter().zip(b)).map(|((_, desc), (x, y))| sort_cmp(x, y, *desc, cx));
+        each.fold(std::cmp::Ordering::Equal, std::cmp::Ordering::then)
     });
-    if let Some(d) = bad {
-        return Ok(Err(d));
-    }
     let mut columns: Vec<String> = v.get("order").map(|o| arr(o).into_iter().map(y_string).collect()).unwrap_or_default();
     if columns.is_empty()
         && let Some(Y::Map(p)) = config.get("properties")
     {
         columns = p.iter().map(|(k, _)| k.clone()).collect();
     }
-    let columns: Vec<String> = columns.into_iter().filter(|c| !c.starts_with("file.") && !c.starts_with("formula.")).map(|c| key_of(&c)).collect();
-    let rows = hits
+    let columns: Vec<String> = columns.into_iter().filter(|c| !c.starts_with("file.") && !c.starts_with("formula.")).map(|c| prop_name(&c).to_string()).collect();
+    let rows = keyed
         .into_iter()
+        .map(|(_, cx)| cx.cur)
         .map(|n| (n.path.clone(), n.props.iter().map(|(k, v)| (k.clone(), str_of(v).unwrap_or_else(|_| "?".into()))).filter(|(_, t)| !t.is_empty()).collect()))
         .collect();
-    Ok(Ok(Query { view: names[vi].clone(), views: names, columns, rows }))
+    let problems = full.problems.take().into_iter().collect();
+    Ok(Ok(Query { view: names[vi].clone(), views: names, columns, rows, problems }))
 }
 
 #[derive(Deserialize)]

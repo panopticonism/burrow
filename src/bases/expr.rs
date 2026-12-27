@@ -52,12 +52,15 @@ pub(super) enum NsKind {
     Note,
     File,
     This,
+    Formula,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Who {
     Cur,
     This,
+    /// A page a link points at: its place in `Full::notes`.
+    At(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +72,8 @@ pub(super) enum V {
     List(Vec<V>),
     Link(Box<Link>),
     Date(D),
+    /// A duration: ms, and months (which have no fixed length).
+    Dur(f64, f64),
     Obj(Vec<(String, V)>),
     Ns(NsKind, Who),
 }
@@ -330,6 +335,7 @@ pub(super) fn str_of(v: &V) -> Unsup<String> {
             out.join(", ")
         }
         V::Str(s) => s.clone(),
+        V::Dur(ms, mo) => fmt_dur(*ms, *mo),
         V::Obj(_) | V::Ns(..) => return Err("text of an object".into()),
         V::Null => String::new(),
     })
@@ -344,7 +350,7 @@ pub(super) fn js_string(v: &V) -> Unsup<String> {
         V::Str(s) => s.clone(),
         V::Link(l) => l.text(),
         V::List(l) => l.iter().map(|x| if matches!(x, V::Null) { Ok(String::new()) } else { js_string(x) }).collect::<Unsup<Vec<_>>>()?.join(","),
-        V::Date(_) => return Err("String() of a date".into()),
+        V::Date(_) | V::Dur(..) => return Err("String() of a date".into()),
         V::Obj(_) | V::Ns(..) => "[object Object]".into(),
     })
 }
@@ -732,14 +738,29 @@ pub(super) struct Cx<'a> {
     pub(super) this: &'a Note,
     pub(super) files: &'a Files,
     pub(super) base_path: &'a str,
+    /// The whole language (Claude's queries); None: only the subset a shared page gets.
+    pub(super) full: Option<&'a Full<'a>>,
+    /// `value`, `index` and `acc` inside map(), filter() and reduce().
+    pub(super) vars: Vec<(&'static str, V)>,
 }
 
-impl Cx<'_> {
-    pub(super) fn note(&self, w: Who) -> &Note {
-        match w {
-            Who::Cur => self.cur,
-            Who::This => self.this,
+impl<'a> Cx<'a> {
+    pub(super) fn new(cur: &'a Note, this: &'a Note, files: &'a Files, base_path: &'a str, full: Option<&'a Full<'a>>) -> Self {
+        Cx { cur, this, files, base_path, full, vars: Vec::new() }
+    }
+    pub(super) fn note(&self, w: Who) -> &'a Note {
+        match (w, self.full) {
+            (Who::At(i), Some(f)) => &f.notes[i],
+            (Who::This, _) => self.this,
+            _ => self.cur,
         }
+    }
+    /// Something a formula got wrong: null, and noted, as the app does.
+    pub(super) fn odd(&self, why: String) -> V {
+        if let Some(f) = self.full {
+            f.note(why);
+        }
+        V::Null
     }
 }
 
@@ -833,13 +854,20 @@ pub(super) fn to_link(v: &V, cx: &Cx, from: Option<&str>) -> Unsup<Link> {
     Ok(Link::new(&str_of(v)?, None, Some(from.unwrap_or(&cx.cur.path).to_string())))
 }
 
-pub(super) fn to_date(v: &V) -> Unsup<Option<D>> {
-    match v {
-        V::Date(d) => Ok(Some(*d)),
-        V::Str(s) => parse_date(s),
-        V::Num(n) => Ok(Some(D::Abs(*n as i64))),
-        _ => Ok(None),
-    }
+pub(super) fn to_date(v: &V, cx: &Cx) -> Unsup<Option<D>> {
+    let d = match v {
+        V::Date(d) => Some(*d),
+        V::Str(s) => match parse_date(s) {
+            Err(_) if cx.full.is_some() => None,
+            r => r?,
+        },
+        V::Num(n) => Some(D::Abs(*n as i64)),
+        _ => None,
+    };
+    Ok(match (d, cx.full) {
+        (Some(d), Some(f)) => Some(f.local(d)),
+        _ => d,
+    })
 }
 
 /// Collator `{numeric: true, sensitivity: 'base'}` for the characters whose
@@ -893,16 +921,19 @@ pub(super) fn sign(x: f64) -> f64 {
 }
 
 /// bases.js `cmp`: Some(sign) (possibly NaN) or None when incomparable.
-pub(super) fn cmp(a: &V, b: &V) -> Unsup<Option<f64>> {
+pub(super) fn cmp(a: &V, b: &V, cx: &Cx) -> Unsup<Option<f64>> {
     if matches!(a, V::Null) || matches!(b, V::Null) {
         return Ok(None);
     }
     if matches!(a, V::Date(_)) || matches!(b, V::Date(_)) {
-        let (Some(x), Some(y)) = (to_date(a)?, to_date(b)?) else { return Ok(None) };
+        let (Some(x), Some(y)) = (to_date(a, cx)?, to_date(b, cx)?) else { return Ok(None) };
         return match (x, y) {
             (D::Local(p, _), D::Local(q, _)) | (D::Abs(p), D::Abs(q)) => Ok(Some(sign((p - q) as f64))),
             _ => Err("comparing a local date with an absolute one (time zone dependent)".into()),
         };
+    }
+    if matches!(a, V::Dur(..)) || matches!(b, V::Dur(..)) {
+        return Ok(parse_dur(a).zip(parse_dur(b)).map(|(x, y)| sign(dur_total(x) - dur_total(y))));
     }
     let num = |v: &V| match v {
         V::Num(n) => Some(*n),
@@ -946,7 +977,7 @@ pub(super) fn eq(a: &V, b: &V, cx: &Cx) -> Unsup<bool> {
     let same_type = matches!((a, b), (V::Bool(_), V::Bool(_)) | (V::Num(_), V::Num(_)) | (V::Str(_), V::Str(_)))
         || (matches!(a, V::Obj(_) | V::Ns(..)) && matches!(b, V::Obj(_) | V::Ns(..)));
     if (matches!(a, V::Date(_)) || matches!(b, V::Date(_)) || !same_type)
-        && let Some(c) = cmp(a, b)? {
+        && let Some(c) = cmp(a, b, cx)? {
             return Ok(c == 0.0);
         }
     Ok(match (a, b) {
@@ -962,10 +993,12 @@ pub(super) fn ev(e: &E, cx: &Cx) -> Unsup<V> {
     match e {
         E::Lit(v) => Ok(v.clone()),
         E::Arr(a) => Ok(V::List(a.iter().map(|x| ev(x, cx)).collect::<Unsup<_>>()?)),
+        E::Id(n) if cx.vars.iter().any(|(k, _)| k == n) => Ok(cx.vars.iter().rev().find(|(k, _)| k == n).unwrap().1.clone()),
         E::Id(n) => Ok(match n.as_str() {
             "note" => V::Ns(NsKind::Note, Who::Cur),
             "file" => V::Ns(NsKind::File, Who::Cur),
             "this" => V::Ns(NsKind::This, Who::This),
+            "formula" if cx.full.is_some() => V::Ns(NsKind::Formula, Who::Cur),
             "formula" => return Err("formulas in filters".into()),
             _ => prop(cx.cur, n),
         }),
@@ -975,6 +1008,8 @@ pub(super) fn ev(e: &E, cx: &Cx) -> Unsup<V> {
                 V::Bool(!truthy(&a))
             } else if let V::Num(n) = a {
                 V::Num(-n)
+            } else if let V::Dur(ms, mo) = a {
+                V::Dur(-ms, -mo)
             } else {
                 V::Null
             })
@@ -1010,7 +1045,7 @@ pub(super) fn ev(e: &E, cx: &Cx) -> Unsup<V> {
             match *op {
                 "==" => Ok(V::Bool(eq(&a, &b, cx)?)),
                 "!=" => Ok(V::Bool(!eq(&a, &b, cx)?)),
-                "<" | ">" | "<=" | ">=" => Ok(V::Bool(match cmp(&a, &b)? {
+                "<" | ">" | "<=" | ">=" => Ok(V::Bool(match cmp(&a, &b, cx)? {
                     None => false,
                     Some(c) => match *op {
                         "<" => c < 0.0,
@@ -1019,18 +1054,19 @@ pub(super) fn ev(e: &E, cx: &Cx) -> Unsup<V> {
                         _ => c >= 0.0,
                     },
                 })),
-                _ => arith(op, &a, &b),
+                _ => arith(op, &a, &b, cx),
             }
         }
     }
 }
 
-pub(super) fn arith(op: &str, a: &V, b: &V) -> Unsup<V> {
+pub(super) fn arith(op: &str, a: &V, b: &V, cx: &Cx) -> Unsup<V> {
     if matches!(a, V::Null) || matches!(b, V::Null) {
         return Ok(V::Null);
     }
-    if matches!(a, V::Date(_)) || matches!(b, V::Date(_)) {
-        return Err("date arithmetic".into());
+    if matches!(a, V::Date(_)) || matches!(b, V::Date(_)) || matches!(a, V::Dur(..)) {
+        let Some(f) = cx.full else { return Err("date arithmetic".into()) };
+        return date_arith(op, a, b, f, cx);
     }
     if let (V::Num(x), V::Num(y)) = (a, b) {
         return Ok(match op {
@@ -1060,7 +1096,8 @@ pub(super) fn member(o: &V, k: &str, cx: &Cx) -> Unsup<V> {
             let note = cx.note(*who);
             match kind {
                 NsKind::Note => Ok(prop(note, k)),
-                NsKind::File => file_field(note, k, *who),
+                NsKind::File => file_value(note, k, *who, cx),
+                NsKind::Formula => formula(k, cx),
                 NsKind::This => Ok(match k {
                     "file" => V::Ns(NsKind::File, *who),
                     "note" => V::Ns(NsKind::Note, *who),
@@ -1070,11 +1107,18 @@ pub(super) fn member(o: &V, k: &str, cx: &Cx) -> Unsup<V> {
         }
         V::Str(s) if k == "length" => Ok(V::Num(s.encode_utf16().count() as f64)),
         V::List(l) if k == "length" => Ok(V::Num(l.len() as f64)),
-        V::Date(_) => Err(format!("date property .{k}")),
+        V::Date(d) => match cx.full {
+            Some(f) => Ok(date_part(f.local(*d), k).map_or_else(|| cx.odd(format!("Unknown property \"{k}\" on date")), V::Num)),
+            None => Err(format!("date property .{k}")),
+        },
+        V::Dur(ms, mo) => Ok(dur_part(dur_total((*ms, *mo)), k).map_or_else(|| cx.odd(format!("Unknown property \"{k}\" on duration")), V::Num)),
         V::Link(l) if k == "path" => Ok(link_path(l, cx).map_or(V::Null, V::Str)),
         V::Link(l) if k == "display" => Ok(V::Str(l.text())),
-        V::Obj(m) => Ok(m.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or(V::Null)),
-        _ => Ok(V::Null),
+        V::Obj(m) => {
+            let lk = k.to_lowercase();
+            Ok(m.iter().find(|(x, _)| x == k).or_else(|| m.iter().find(|(x, _)| x.to_lowercase() == lk)).map(|(_, v)| v.clone()).unwrap_or(V::Null))
+        }
+        o => Ok(cx.odd(format!("Unknown property \"{k}\" on {}", type_name(o)))),
     }
 }
 
@@ -1113,18 +1157,28 @@ pub(super) fn call(f: &E, args: &[E], cx: &Cx) -> Unsup<V> {
                     V::Num(_) => a0,
                     V::Bool(b) => V::Num(*b as i8 as f64),
                     V::Date(D::Abs(ms)) => V::Num(*ms as f64),
-                    V::Date(_) => return Err("number() of a local date".into()),
+                    V::Date(d) => match cx.full {
+                        Some(f) => V::Num(f.abs(*d) as f64),
+                        None => return Err("number() of a local date".into()),
+                    },
+                    V::Dur(ms, mo) => V::Num(dur_total((*ms, *mo))),
                     V::Str(s) if !s.trim().is_empty() => js_to_number(s).map_or(V::Null, V::Num),
                     _ => V::Null,
                 }),
-                _ => Err(format!("function {name}()")),
+                _ => match cx.full {
+                    Some(f) => full_function(name, &a, f, cx),
+                    None => Err(format!("function {name}()")),
+                },
             }
         }
         E::Mem(o, m) => {
             let o = ev(o, cx)?;
+            if matches!(m.as_str(), "map" | "filter" | "reduce") {
+                return each(&o, m, args, cx);
+            }
             method(&o, m, &all()?, cx)
         }
-        _ => Ok(V::Null),
+        _ => Ok(cx.odd("That is not a function".into())),
     }
 }
 
@@ -1234,7 +1288,12 @@ pub(super) fn method(o: &V, k: &str, a: &[V], cx: &Cx) -> Unsup<V> {
             _ => {}
         }
     }
-    if matches!(o, V::Date(_)) {
+    if let Some(f) = cx.full
+        && let Some(v) = full_method(o, k, a, f, cx)?
+    {
+        return Ok(v);
+    }
+    if matches!(o, V::Date(_)) && cx.full.is_none() {
         return Err(format!("date method .{k}()"));
     }
     if let V::Num(n) = o
@@ -1283,11 +1342,11 @@ pub(super) fn method(o: &V, k: &str, a: &[V], cx: &Cx) -> Unsup<V> {
                     V::Str(s.split(x.as_str()).collect::<Vec<_>>().join(&to))
                 }
             }
-            _ => V::Null,
+            _ => cx.odd(format!("Unknown method \"{k}()\" on {}", type_name(o))),
         };
         return Ok(r);
     }
-    Ok(V::Null)
+    Ok(cx.odd(format!("Unknown method \"{k}()\" on {}", type_name(o))))
 }
 
 // ---------- filters

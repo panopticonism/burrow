@@ -1069,3 +1069,13 @@ test('filters give the rows the server gives (src/bases/tests.rs runs the same c
     assert.deepEqual(r.view.groups.flatMap(g => g.rows.map(x => x.path)).sort(), rows, filter)
   }
 })
+test('formulas give the values the server gives (src/bases/tests.rs runs the same cases)', () => {
+  const { now, zone, notes, formulas, cases } = JSON.parse(fs.readFileSync(new URL('./base-values.json', import.meta.url), 'utf8'))
+  const was = process.env.TZ
+  process.env.TZ = zone
+  try {
+    const paths = Object.keys(notes), resolve = makeResolver(paths)
+    const all = toNotes(paths.map(p => row(p, /^---\n([\s\S]*?\n)---/.exec(notes[p])?.[1] ?? null)), resolve)
+    for (const [expr, want] of cases) assert.equal(formatValue(evaluate(expr, all[0], { formulas, notes: all, resolve, now }).value).text, want, expr)
+  } finally { if (was == null) delete process.env.TZ; else process.env.TZ = was }
+})

@@ -26,7 +26,7 @@ jobs:
           node-version: 22
       - name: Frontend tests
         run: for t in tests/*.test.mjs; do node "$t" || exit 1; done
-      - name: Backup and browser tests
+      - name: Backup, Claude and browser tests
         run: |
           cargo build --locked
           for t in tests/server/*.test.mjs tests/browser/*.test.mjs; do node "$t" || exit 1; done

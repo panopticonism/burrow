@@ -106,7 +106,7 @@ fn matching(files: &[(&str, &str)], this: &str, base: &str, expr: &str) -> Unsup
     let res = check(&e).and_then(|_| {
         let mut out = Vec::new();
         for n in &notes {
-            let cx = Cx { cur: n, this, files: &f, base_path: base };
+            let cx = Cx::new(n, this, &f, base, None);
             if truthy(&ev(&e, &cx)?) {
                 out.push(n.path.clone());
             }
@@ -317,4 +317,37 @@ fn unsupported_base_is_422_and_cap() {
     assert_eq!(v["rows"].as_array().unwrap().len(), MAX_ROWS);
     assert_eq!(v["truncated"], true);
     let _ = fs::remove_dir_all(d);
+}
+
+/// The same values as `web/bases.js` gives (tests/bases.test.mjs).
+#[test]
+fn values_match_the_app() {
+    #[derive(serde::Deserialize)]
+    struct Values {
+        now: String,
+        zone: String,
+        notes: std::collections::BTreeMap<String, String>,
+        formulas: std::collections::BTreeMap<String, String>,
+        cases: Vec<(String, String)>,
+    }
+    let v: Values = serde_json::from_str(include_str!("../../tests/base-values.json")).unwrap();
+    let files: Vec<(&str, &str)> = v.notes.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let (d, st) = vault("vals", &files);
+    let f = links::vault_files(&st.root).unwrap();
+    let mut list = Vec::new();
+    notes::md_files(&st.root, "", &mut list);
+    let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
+    let config = Y::Map(vec![("formulas".into(), Y::Map(v.formulas.into_iter().map(|(k, x)| (k, Y::Str(x))).collect()))]);
+    let full = Full::new(&notes, &config, jiff::tz::TimeZone::get(&v.zone).unwrap(), v.now.parse::<jiff::Timestamp>().unwrap().as_millisecond());
+    let a = notes.iter().find(|n| n.path == "a.md").unwrap();
+    let wrong: Vec<String> = v
+        .cases
+        .iter()
+        .filter_map(|(expr, want)| {
+            let got = ev(&parse_expr(expr).unwrap(), &Cx::new(a, a, &f, "x.base", Some(&full))).and_then(|v| str_of(&v));
+            (got.as_ref() != Ok(want)).then(|| format!("{expr}: {got:?}, not {want:?}"))
+        })
+        .collect();
+    let _ = fs::remove_dir_all(d);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

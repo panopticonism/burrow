@@ -1,0 +1,69 @@
+// node tests/server/mcp.test.mjs: the tools as Claude calls them, over /mcp. Needs a built burrow (or BURROW_BIN).
+import test, { after, before } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+
+const ROOT = path.join(import.meta.dirname, '../..')
+const BIN = process.env.BURROW_BIN || path.join(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'debug/burrow')
+const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'burrow-mcp-'))
+const put = (p, text, day) => {
+  const abs = path.join(DIR, p)
+  fs.mkdirSync(path.dirname(abs), { recursive: true })
+  fs.writeFileSync(abs, text)
+  if (day) fs.utimesSync(abs, new Date(day), new Date(day))
+}
+const read = p => fs.readFileSync(path.join(DIR, p), 'utf8')
+const base = (folder, rest) => `filters:\n  and:\n    - file.inFolder("${folder}")\n${rest}`
+
+let server, url, claude
+async function login(body) {
+  const r = await fetch(url + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  assert.ok(r.ok, 'signed in')
+  const cookie = r.headers.getSetCookie().map(c => c.split(';')[0]).join('; ')
+  return async (method, u, body) => {
+    const r = await fetch(url + u, { method, headers: { cookie, 'x-requested-with': 'burrow', 'content-type': 'application/json' }, body: body && JSON.stringify(body) }), t = await r.text()
+    assert.ok(r.ok, `${method} ${u}: ${r.status} ${t}`)
+    return t ? JSON.parse(t) : null
+  }
+}
+/** a connection's tools: claude.query_database({...}) -> its text (.fails(name, args): the text of a failure) */
+async function connect(me, body = {}) {
+  const { token } = await me('POST', '/api/claude', { op: 'create', name: 'Test', write: true, ...body })
+  const rpc = async (method, params) => {
+    const r = await fetch(url + '/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
+    return r.json()
+  }
+  const run = async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); return r.error ? { isError: true, text: r.error.message } : { ...r.result, text: r.result.content[0].text } }
+  return new Proxy({ rpc, fails: async (name, args) => { const r = await run(name, args); assert.ok(r.isError, `${name} should fail: ${r.text}`); return r.text } }, {
+    get: (o, name) => o[name] ?? (name === 'then' ? undefined : async (args = {}) => { const r = await run(name, args); assert.ok(!r.isError, `${name}: ${r.text}`); return r.text }),
+  })
+}
+/** the names of a table's rows, in order */
+const rows = text => [...text.matchAll(/^- (?:.*\/)?([^/\n]+?)\.md/gm)].map(m => m[1])
+
+before(async () => {
+  const port = await new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
+  url = 'http://127.0.0.1:' + port
+  server = spawn(BIN, { env: { PATH: process.env.PATH, BURROW_NOTES_DIR: DIR, BURROW_ADDR: '127.0.0.1:' + port, BURROW_PASSWORD: 'owner-pass-1', BURROW_BACKUP_DIR: 'off' }, stdio: ['ignore', 'ignore', 'inherit'] })
+  for (let i = 0; i < 100; i++) { if (await fetch(url + '/healthz').then(r => r.ok, () => false)) break; await new Promise(r => setTimeout(r, 50)) }
+  claude = await connect(await login({ password: 'owner-pass-1' }))
+})
+after(() => { server.kill(); fs.rmSync(DIR, { recursive: true, force: true }) })
+
+test('a view sorted by a formula or a file date is in that order', async () => {
+  const view = (name, property, direction) => `  - type: table\n    name: ${name}\n    order: [file.name, price, qty]\n    sort:\n      - property: ${property}\n        direction: ${direction}\n`
+  put('Shop/Shop.base', base('Shop', `formulas:\n  total: price * qty\n  left: (due - today()).days\n  bad: nope(price)\nviews:\n${view('Total', 'formula.total', 'DESC')}${view('Due', 'formula.left', 'ASC')}${view('Changed', 'file.mtime', 'DESC')}${view('Bad', 'formula.bad', 'ASC')}`))
+  put('Shop/A.md', '---\nprice: 10\nqty: 1\ndue: 2026-03-01\n---\n', '2026-01-02')
+  put('Shop/B.md', '---\nprice: 2\nqty: 50\ndue: 2026-01-01\n---\n', '2026-01-03')
+  put('Shop/C.md', '---\nprice: 4\nqty: 5\n---\n', '2026-01-01')
+  const q = view => claude.query_database({ database: 'Shop', view })
+  assert.deepEqual(rows(await q('Total')), ['B', 'C', 'A'])
+  assert.deepEqual(rows(await q('Due')), ['B', 'A', 'C'], 'an empty one last')
+  assert.deepEqual(rows(await q('Changed')), ['B', 'A', 'C'])
+  assert.match(await q('Bad'), /Unknown function "nope\(\)"/)
+  assert.doesNotMatch(await q('Total'), /nope/)
+})
