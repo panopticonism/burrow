@@ -52,6 +52,11 @@ fn ents(inner: &str) -> Option<Vec<(usize, FmEnt)>> {
     Some(out)
 }
 
+/// The names of a page's properties (none where they're outside the editable subset).
+pub fn props_of(text: &str) -> Vec<String> {
+    split_fm(text).and_then(|(i, _)| ents(i)).map(|es| es.into_iter().map(|(_, e)| e.key).collect()).unwrap_or_default()
+}
+
 /// A property name the front matter can hold as written (md.js `fmKeyOk`).
 pub fn key_ok(k: &str) -> bool {
     !k.is_empty() && k == k.trim() && !k.contains(['\n', '\r']) && fm_key(&format!("{k}:")).is_some_and(|(x, v)| x == k && v.is_empty())
@@ -765,6 +770,73 @@ pub fn set_type_in_base(text: &str, key: &str, ty: &str) -> String {
     rewrite(text, &[("properties".into(), Some(Y::Map(props)))])
 }
 
+/// A base with setting `k` of property `key` put to `v`.
+pub fn set_setting(text: &str, key: &str, k: &str, v: Y) -> String {
+    let doc = yaml(text);
+    let Y::Map(c) = &doc.v else { return text.to_string() };
+    let mut props = map_of(get(c, "properties")).unwrap_or_default();
+    let mut m = map_of(get(&props, key)).unwrap_or_default();
+    set(&mut m, k, Some(v));
+    set(&mut props, key, Some(Y::Map(m)));
+    rewrite(text, &[("properties".into(), Some(Y::Map(props)))])
+}
+
+/// What to change in a view; None leaves a part as it is.
+#[derive(Default)]
+pub struct ViewEdit {
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub columns: Option<Vec<String>>,
+    /// "": no filter of its own.
+    pub filter: Option<String>,
+    pub sort: Option<Vec<(String, bool)>>,
+    /// "": not grouped.
+    pub group_by: Option<(String, bool)>,
+    /// 0: every row.
+    pub limit: Option<u64>,
+}
+
+/// A base with view `i` changed, or with a new one at the end (None).
+pub fn edit_view(text: &str, i: Option<usize>, e: &ViewEdit) -> String {
+    let doc = yaml(text);
+    let Y::Map(c) = &doc.v else { return text.to_string() };
+    let by = |(k, desc): &(String, bool)| Y::Map(vec![("property".into(), Y::Str(k.clone())), ("direction".into(), Y::Str(if *desc { "DESC" } else { "ASC" }.into()))]);
+    let mut views = crate::bases::view_list(&doc.v);
+    if get(c, "views").is_none() && i.is_none() {
+        views.clear();
+    }
+    let mut v = match i {
+        Some(i) => map_of(views.get(i)).unwrap_or_default(),
+        None => vec![("type".into(), Y::Str("table".into()))],
+    };
+    if let Some(k) = &e.kind {
+        set(&mut v, "type", Some(Y::Str(k.clone())));
+    }
+    if let Some(n) = &e.name {
+        set(&mut v, "name", Some(Y::Str(n.clone())));
+    }
+    if let Some(f) = &e.filter {
+        set(&mut v, "filters", (!f.is_empty()).then(|| Y::Map(vec![("and".into(), Y::List(vec![Y::Str(f.clone())]))])));
+    }
+    if let Some(g) = &e.group_by {
+        set(&mut v, "groupBy", (!g.0.is_empty()).then(|| by(g)));
+    }
+    if let Some(l) = &e.columns {
+        set(&mut v, "order", (!l.is_empty()).then(|| Y::List(l.iter().cloned().map(Y::Str).collect())));
+    }
+    if let Some(l) = &e.sort {
+        set(&mut v, "sort", (!l.is_empty()).then(|| Y::List(l.iter().map(by).collect())));
+    }
+    if let Some(n) = e.limit {
+        set(&mut v, "limit", (n > 0).then_some(Y::Num(n as f64)));
+    }
+    match i {
+        Some(i) if i < views.len() => views[i] = Y::Map(v),
+        _ => views.push(Y::Map(v)),
+    }
+    rewrite(text, &[("views".into(), Some(Y::List(views)))])
+}
+
 /// Whether a base's filters or formulas use note property `key`.
 pub fn used_in_base(text: &str, key: &str) -> bool {
     let doc = yaml(text);
@@ -807,6 +879,19 @@ mod tests {
         assert_eq!(rewrite(text, &next), "journal: true\nformulas:\n  n: \"1\"\nviews:\n  - type: table\n    name: All\n");
     }
     use super::*;
+
+    #[test]
+    fn views_change() {
+        let base = "filters: 'x'\nviews:\n  - type: table\n    name: All\n    limit: 5\n  - type: cards\n    name: Cards\nother: 1\n";
+        let e = ViewEdit { columns: Some(vec!["file.name".into(), "status".into()]), filter: Some("status == \"Open\"".into()), sort: Some(vec![("due".into(), true)]), limit: Some(0), ..Default::default() };
+        let all = "  - type: table\n    name: All\n    filters:\n      and:\n        - \"status == \\\"Open\\\"\"\n    order:\n      - file.name\n      - status\n    sort:\n      - property: due\n        direction: DESC\n";
+        assert_eq!(edit_view(base, Some(0), &e), format!("filters: 'x'\nviews:\n{all}  - type: cards\n    name: Cards\nother: 1\n"));
+        let off = ViewEdit { columns: Some(vec![]), filter: Some(String::new()), sort: Some(vec![]), ..Default::default() };
+        assert_eq!(edit_view(&edit_view(base, Some(0), &e), Some(0), &off), base.replace("    limit: 5\n", ""));
+        let new = ViewEdit { name: Some("Late".into()), group_by: Some(("status".into(), false)), ..Default::default() };
+        assert_eq!(edit_view("filters: 'x'\n", None, &new), "filters: 'x'\nviews:\n  - type: table\n    name: Late\n    groupBy:\n      property: status\n      direction: ASC\n");
+        assert!(edit_view(base, None, &new).contains("    name: Cards\n  - type: table\n    name: Late\n"));
+    }
 
     #[test]
     fn values_are_set() {

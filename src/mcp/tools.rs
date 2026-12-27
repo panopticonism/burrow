@@ -110,6 +110,42 @@ pub(super) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "add_property",
+        short: "Add a property to a database",
+        write: true,
+        description: "Add a property to a database: a column in its table, in every row and template, empty until filled in (set_properties). With a formula, each row's value is worked out and kept up to date by Burrow.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\"." },
+                "property": { "type": "string", "description": "Its name." },
+                "type": { "type": "string", "enum": ["text", "number", "select", "multiselect", "checkbox", "date"], "description": "Text when left out." },
+                "options": { "type": "array", "items": { "type": "string" }, "maxItems": 50, "description": "The choices of a select or multiselect." },
+                "formula": { "type": "string", "description": "An Obsidian Bases expression over the row's properties instead of a type, e.g. price * qty, or if(due < today(), \"late\", \"\")." },
+                "view": { "type": "string", "description": "The view to show it in (the first when left out)." }
+            }, "required": ["database", "property"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "change_view",
+        short: "Change or add a view of a database",
+        write: true,
+        description: "Change what a view of a database shows, or make a new view. Only what's given changes. Use it when the user wants the table itself changed; to look something up, use query_database.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "database": { "type": "string", "description": "The database's folder, e.g. \"Books\", or a .base file's path." },
+                "view": { "type": "string", "description": "The view's name." },
+                "create": { "type": "boolean", "description": "Make a new view by that name." },
+                "rename_to": { "type": "string", "description": "A new name." },
+                "type": { "type": "string", "enum": ["table", "cards", "list"] },
+                "columns": { "type": "array", "items": { "type": "string" }, "description": "The columns in order, e.g. [\"file.name\", \"status\", \"rating\"]. file.name is the page's name." },
+                "filter": { "type": "string", "description": "Which rows it shows, written as in query_database. Empty for all." },
+                "sort": { "type": "array", "items": { "type": "string" }, "description": "What to sort by, e.g. [\"rating desc\", \"file.name\"]. Empty for none." },
+                "group_by": { "type": "string", "description": "A property to group by, e.g. \"status\" or \"due desc\". Empty for none." },
+                "limit": { "type": "integer", "minimum": 0, "description": "How many rows it shows at most (0: all)." }
+            }, "required": ["database", "view"], "additionalProperties": false })
+        },
+    },
+    Tool {
         name: "rename_property",
         short: "Rename a database property",
         write: true,
@@ -298,7 +334,7 @@ pub(super) const TOOLS: &[Tool] = &[
 
 pub(super) const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
 
-Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them; to fill in or change a row, set_properties. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so rename, retype, delete or reorder them with rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
+Databases: a folder with a .base file of the same name (Books/Books.base) is a database, shown as a table. Its rows are the pages directly in the folder, and a row's properties are the page's front matter. Its templates are the pages in its Templates folder (Books/Templates/Book.md); they may hold {{title}}, {{date}} and {{time}}, filled in when a row is made from one. To add a row, use create_note in the database's folder with template set to one of them; to fill in or change a row, set_properties. To start a database, use create_database; to add a template, create a page in its Templates folder. A database property's name is in every row and in its table, so add, rename, retype, delete or reorder them with add_property, rename_property, change_property_type, delete_property or reorder_properties, never by editing the pages. change_view changes a table's views (columns, filter, sort) or adds one; deleting a view is for the user. Don't link pages to a base with a property, and don't make template pages anywhere else. To answer a question about a database, use query_database.
 
 Tables in pages are ordinary Markdown tables with spreadsheet formulas: a cell starting with = is a formula (=B2*C2, =SUM(B2:B9), =IF(D7>300, \"Over\", \"OK\"), SUMIFS, XLOOKUP, INDEX/MATCH and the like). The file keeps the formula, not its result, so work the result out from the cells when asked. References are A1 style: row 1 is the header, data starts at row 2, column A is the first. Another table on the same page is referred to by name, like a sheet: =SUM(Trips!B2:B4), or ='Weekly shopping'!D7 when the name has spaces. A table's name is the line <!-- burrow:name Trips --> right above it, or else the nearest heading above it. To name a table, add that line directly above its first row; names are unique on a page and can't contain ! [ ] | < > or --. To rename one, change that line and every reference to the old name on the page in the same edit. Other hidden lines may sit above a table too (<!-- burrow:wide -->, <!-- burrow:extra-wide -->, <!-- burrow:format B=kr:0 C=%:1 -->); keep them with their table. A cell that starts with [ ] or [x] shows a checkbox (tick it by writing [x]); a cell holding only a checkbox counts as TRUE or FALSE, so =COUNTIF(B2:B9, TRUE) counts the ticked ones.
 
@@ -318,7 +354,7 @@ pub(super) fn tool_list(write: bool) -> Vec<Value> {
                 "annotations": {
                     "title": title,
                     "readOnlyHint": !t.write,
-                    "destructiveHint": matches!(t.name, "edit_note" | "set_properties" | "change_property_type" | "delete_property"),
+                    "destructiveHint": matches!(t.name, "edit_note" | "set_properties" | "change_property_type" | "delete_property" | "change_view"),
                     "idempotentHint": !t.write,
                     "openWorldHint": false
                 }
@@ -359,6 +395,11 @@ pub(super) fn explain(e: ApiError, path: &str) -> Out {
 
 pub(super) fn arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str)
+}
+
+/// A list argument's texts, without empty ones.
+fn texts(a: &Map<String, Value>, k: &str) -> Vec<String> {
+    a.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
 /// A page path as Claude may write it: leading slashes off, `.md` added.
@@ -406,6 +447,9 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
     };
     let w = Writer { via: Some(c.name.clone()), ..Writer::from_scope(&scope) };
     Ok(match tool.name {
+        "append_to_note" | "edit_note" | "set_properties" if arg(a, "path").is_some_and(|p| page_path(p).to_ascii_lowercase().ends_with(".base")) => {
+            fail("A .base file isn't a page. Change its views with change_view, and its properties with add_property, rename_property, change_property_type or delete_property.")
+        }
         "search_notes" => {
             let q = need("query")?;
             if q.len() > 500 {
@@ -459,6 +503,32 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
             };
             db_property(st, &scope, &w, db, &op).unwrap_or_else(|e| explain(e, db))
         }
+        "add_property" => {
+            let (db, key) = (need("database")?, need("property")?.trim());
+            let ty = arg(a, "type").unwrap_or("text");
+            if !["text", "number", "select", "multiselect", "checkbox", "date"].contains(&ty) {
+                return Err("type must be text, number, select, multiselect, checkbox or date".into());
+            }
+            let formula = arg(a, "formula").map(str::trim).filter(|f| !f.is_empty());
+            add_property(st, &scope, &w, &c.to, db, key, ty, &texts(a, "options"), formula, arg(a, "view")).unwrap_or_else(|e| explain(e, db))
+        }
+        "change_view" => {
+            let (db, view) = (need("database")?, need("view")?.trim());
+            let kind = arg(a, "type").map(str::to_string);
+            if kind.as_deref().is_some_and(|k| !["table", "cards", "list"].contains(&k)) {
+                return Err("type must be table, cards or list".into());
+            }
+            let e = crate::dbprops::ViewEdit {
+                name: arg(a, "rename_to").map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
+                kind,
+                columns: a.get("columns").filter(|v| v.is_array()).map(|_| texts(a, "columns")),
+                filter: arg(a, "filter").map(|f| f.trim().to_string()),
+                sort: a.get("sort").filter(|v| v.is_array()).map(|_| texts(a, "sort").iter().map(|s| sort_by(s)).collect()),
+                group_by: arg(a, "group_by").map(sort_by),
+                limit: a.get("limit").and_then(Value::as_u64),
+            };
+            change_view(st, &scope, &w, db, view, a.get("create") == Some(&json!(true)), e).unwrap_or_else(|e| explain(e, db))
+        }
         "reorder_properties" => {
             let db = need("database")?;
             let order: Vec<String> = a.get("order").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
@@ -470,7 +540,7 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
         "query_database" => {
             let db = need("database")?;
             let limit = a.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 500) as usize;
-            let sort = a.get("sort").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(sort_by).filter(|(k, _)| !k.is_empty()).collect();
+            let sort = texts(a, "sort").iter().map(|s| sort_by(s)).collect();
             let given = |k: &str| arg(a, k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
             let ask = crate::bases::Ask { view: given("view"), filter: given("filter"), sort };
             let offset = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -854,6 +924,16 @@ pub(super) fn database_of(st: &AppState, scope: &Scope, db: &str) -> Result<(Str
     }
 }
 
+/// A database, or any base file (Projects/Meetings.base: a table of notes from anywhere).
+fn any_base(st: &AppState, scope: &Scope, db: &str) -> Result<(String, String, String), Out> {
+    let plain = db.trim().trim_matches('/');
+    let named = if plain.to_ascii_lowercase().ends_with(".base") { plain.to_string() } else { format!("{plain}.base") };
+    database_of(st, scope, db).or_else(|out| match read_text(st, scope, &named) {
+        Some(t) => Ok((named.trim_end_matches(".base").to_string(), named, t)),
+        None => Err(out),
+    })
+}
+
 /// A database's rows (pages directly in its folder, and the main page of a row with pages inside)
 /// and its templates.
 pub(super) fn db_pages(st: &AppState, scope: &Scope, dir: &str) -> Vec<String> {
@@ -970,6 +1050,127 @@ pub(super) fn db_property(st: &AppState, scope: &Scope, w: &Writer, db: &str, op
     Ok(ok(msg))
 }
 
+/// The view of a base that `want` names, or why there's none.
+fn view_index(dir: &str, text: &str, want: &str) -> Result<usize, Out> {
+    let views = crate::bases::views_of(text);
+    let i = views.iter().position(|v| v == want).or_else(|| views.iter().position(|v| v.to_lowercase() == want.to_lowercase()));
+    i.ok_or_else(|| fail(format!("{dir} has no view {want:?}. Its views: {}.", views.join(", "))))
+}
+
+/// Write a base whose text was `was`.
+fn write_base(st: &AppState, scope: &Scope, w: &Writer, bp: &str, was: &str, next: &str) -> ApiResult<()> {
+    let real = scope.to_real(bp)?;
+    if !scope.can_edit_at(&real) {
+        return Err(ApiError::forbidden("read only"));
+    }
+    if next != was {
+        write_versioned(st, &real, next, Some(&version(was.as_bytes())), w)?;
+    }
+    Ok(())
+}
+
+/// A new property in a database, as the app's Insert column: its settings and a view's column, then
+/// every row and template.
+#[allow(clippy::too_many_arguments)]
+fn add_property(st: &AppState, scope: &Scope, w: &Writer, acct: &str, db: &str, key: &str, ty: &str, options: &[String], formula: Option<&str>, view: Option<&str>) -> ApiResult<Out> {
+    use crate::bases::Y;
+    use crate::dbprops as P;
+    let (dir, bp, text) = match database_of(st, scope, db) {
+        Ok(x) => x,
+        Err(out) => return Ok(out),
+    };
+    if !P::key_ok(key) {
+        return Ok(fail(format!("{key:?} can't be a property name.")));
+    }
+    if let Some(Err(d)) = formula.map(crate::bases::check_expr) {
+        return Ok(fail(format!("That formula can't be read: {d}. Write it like price * qty.")));
+    }
+    let vi = match view.map(str::trim).filter(|v| !v.is_empty()).map(|v| view_index(&dir, &text, v)) {
+        None => 0,
+        Some(Ok(i)) => i,
+        Some(Err(out)) => return Ok(out),
+    };
+    let pages = db_pages(st, scope, &dir);
+    let has = |t: &str| P::props_of(t).iter().any(|k| k.eq_ignore_ascii_case(key));
+    if crate::bases::known_columns(&text).iter().any(|k| k.eq_ignore_ascii_case(key)) || pages.iter().filter_map(|p| read_text(st, scope, p)).any(|t| has(&t)) {
+        return Ok(fail(format!("{} already has a property called {key:?}. To show it in a view, use change_view; to fill it in, set_properties.", basename(&dir))));
+    }
+    let mut columns = crate::bases::columns_of(&text, vi);
+    columns.push(key.to_string());
+    let mut next = P::edit_view(&text, Some(vi), &P::ViewEdit { columns: Some(columns), ..Default::default() });
+    next = match formula {
+        Some(f) => P::set_setting(&next, key, "computed", Y::Str(f.to_string())),
+        None => P::set_type_in_base(&next, key, ty),
+    };
+    if formula.is_none() && !options.is_empty() {
+        let list = options.iter().map(|o| Y::Map(vec![("value".into(), Y::Str(o.clone()))])).collect();
+        next = P::set_setting(&next, key, "options", Y::List(list));
+    }
+    if next == text {
+        return Ok(fail(format!("{bp} isn't written in a way Burrow can change.")));
+    }
+    write_base(st, scope, w, &bp, &text, &next)?;
+    let empty = if ty == "checkbox" && formula.is_none() { json!(false) } else { Value::Null };
+    let mut msg = if formula.is_some() {
+        let n = save_formulas(st, scope, w, acct, &bp, &next, None)?;
+        format!("Added {key:?} to {}, worked out in {}.", basename(&dir), rows_word(n))
+    } else {
+        let (n, failed) = change_pages(st, scope, w, &pages, &|t| P::set_values(t, &[(key.to_string(), empty.clone())]).ok());
+        let mut m = format!("Added {key:?} ({ty}) to {}, in {}.", basename(&dir), rows_word(n));
+        if failed > 0 {
+            m.push_str(&format!(" {} couldn't be changed (locked or read only).", rows_word(failed)));
+        }
+        m
+    };
+    msg.push_str(&format!(" The view {:?} shows it.", crate::bases::views_of(&next)[vi]));
+    Ok(ok(msg))
+}
+
+fn change_view(st: &AppState, scope: &Scope, w: &Writer, db: &str, view: &str, create: bool, mut e: crate::dbprops::ViewEdit) -> ApiResult<Out> {
+    let (dir, bp, text) = match any_base(st, scope, db) {
+        Ok(x) => x,
+        Err(out) => return Ok(out),
+    };
+    let views = crate::bases::views_of(&text);
+    let taken = |n: &str| views.iter().any(|v| v.eq_ignore_ascii_case(n));
+    let at = if create {
+        if view.is_empty() || taken(view) {
+            return Ok(fail(format!("{dir} already has a view {view:?}. Pick another name, or leave create out to change it.")));
+        }
+        e.name = e.name.or(Some(view.to_string()));
+        None
+    } else {
+        match view_index(&dir, &text, view) {
+            Ok(i) => Some(i),
+            Err(out) => return Ok(out),
+        }
+    };
+    if let Some(n) = e.name.as_deref().filter(|n| taken(n) && !at.is_some_and(|i| views[i].eq_ignore_ascii_case(n))) {
+        return Ok(fail(format!("{dir} already has a view {n:?}. Pick another name.")));
+    }
+    if let Some(Err(d)) = e.filter.as_deref().filter(|f| !f.is_empty()).map(crate::bases::check_expr) {
+        return Ok(fail(format!("That filter can't be read: {d}. Write it like status == \"Done\" && rating >= 4.")));
+    }
+    // a column nothing has is a misspelling, not a wish
+    let named = || e.columns.iter().flatten().chain(e.sort.iter().flatten().map(|(k, _)| k)).chain(e.group_by.iter().map(|(k, _)| k)).filter(|k| !k.is_empty() && !k.starts_with("file."));
+    if named().next().is_some() {
+        let mut known = crate::bases::known_columns(&text);
+        known.extend(crate::bases::row_props(st, scope, &text, &bp)?);
+        if let Some(k) = named().find(|k| !known.iter().any(|x| x == crate::bases::prop_name(k))) {
+            known.sort();
+            known.dedup();
+            return Ok(fail(format!("{dir} has no property {k:?}. It has: {}. Use add_property to add one.", known.join(", "))));
+        }
+    }
+    let next = crate::dbprops::edit_view(&text, at, &e);
+    if next == text {
+        return Ok(ok("It's already like that; nothing changed."));
+    }
+    write_base(st, scope, w, &bp, &text, &next)?;
+    let name = e.name.as_deref().unwrap_or_else(|| at.map_or(view, |i| views[i].as_str()));
+    Ok(ok(format!("{} the view {name:?} of {}. Read it with query_database to check it.", if create { "Added" } else { "Changed" }, basename(&dir))))
+}
+
 /// Put a database's properties in a new order in every row and template.
 pub(super) fn reorder_properties(st: &AppState, scope: &Scope, w: &Writer, db: &str, order: &[String]) -> ApiResult<Out> {
     use crate::dbprops as P;
@@ -1030,21 +1231,14 @@ fn sort_by(s: &str) -> (String, bool) {
 }
 
 pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str, mut ask: crate::bases::Ask, offset: usize, limit: usize) -> ApiResult<Out> {
-    // a database, or any base file (Projects/Meetings.base: a table of notes from anywhere)
-    let plain = db.trim().trim_matches('/');
-    let named = if plain.to_ascii_lowercase().ends_with(".base") { plain.to_string() } else { format!("{plain}.base") };
-    let (dir, bp, text) = match database_of(st, scope, db) {
+    let (dir, bp, text) = match any_base(st, scope, db) {
         Ok(x) => x,
-        Err(out) => match read_text(st, scope, &named) {
-            Some(t) => (named.trim_end_matches(".base").to_string(), named.clone(), t),
-            None => return Ok(out),
-        },
+        Err(out) => return Ok(out),
     };
-    let views = crate::bases::views_of(&text);
     if let Some(want) = ask.view.take() {
-        ask.view = views.iter().find(|v| **v == want).or_else(|| views.iter().find(|v| v.to_lowercase() == want.to_lowercase())).cloned();
-        if ask.view.is_none() {
-            return Ok(fail(format!("{dir} has no view {want:?}. Its views: {}.", views.join(", "))));
+        match view_index(&dir, &text, &want) {
+            Ok(i) => ask.view = Some(crate::bases::views_of(&text).swap_remove(i)),
+            Err(out) => return Ok(out),
         }
     }
     if let Some(Err(d)) = ask.filter.as_deref().map(crate::bases::check_expr) {

@@ -180,7 +180,7 @@ pub fn new_note_props(base_text: &str) -> Vec<(String, String)> {
 
 // ============================================================ views and displayed keys
 
-fn view_list(config: &Y) -> Vec<Y> {
+pub(crate) fn view_list(config: &Y) -> Vec<Y> {
     match config.get("views") {
         Some(Y::List(l)) if !l.is_empty() => l.iter().map(|v| if v.is_map() { v.clone() } else { Y::Map(Vec::new()) }).collect(),
         _ => vec![Y::Map(vec![("type".into(), Y::Str("table".into())), ("name".into(), Y::Str("Table".into()))])],
@@ -194,6 +194,28 @@ fn view_names(views: &[Y]) -> Vec<String> {
 /// The names of a base's views, in order.
 pub fn views_of(text: &str) -> Vec<String> {
     view_names(&view_list(&yaml(text).v))
+}
+
+/// The columns view `i` shows, by their ids (the page's name when it doesn't say).
+pub fn columns_of(text: &str, i: usize) -> Vec<String> {
+    let config = yaml(text).v;
+    let mut ids: Vec<String> = view_list(&config).get(i).and_then(|v| v.get("order")).map(|o| arr(o).into_iter().map(y_string).collect()).unwrap_or_default();
+    if ids.is_empty() {
+        ids = keys_of(&config, "properties");
+    }
+    if ids.is_empty() { vec!["file.name".into()] } else { ids }
+}
+
+fn keys_of(config: &Y, of: &str) -> Vec<String> {
+    if let Some(Y::Map(m)) = config.get(of) { m.iter().map(|(k, _)| k.clone()).collect() } else { Vec::new() }
+}
+
+/// What a base's columns can be, besides the properties its rows have: the ones it has settings for
+/// and its formulas.
+pub fn known_columns(text: &str) -> Vec<String> {
+    let config = yaml(text).v;
+    let formulas = keys_of(&config, "formulas").into_iter().map(|k| format!("formula.{k}"));
+    keys_of(&config, "properties").into_iter().map(|k| prop_name(&k).to_string()).chain(formulas).collect()
 }
 
 /// The view a `view=` parameter names: a name, else an index, else the first.
@@ -210,7 +232,7 @@ fn pick_view(views: &[Y], want: Option<&str>) -> usize {
 }
 
 /// `propName`: `note.x`, `note["x"]` or a bare `x` → `x`.
-fn prop_name(id: &str) -> &str {
+pub(crate) fn prop_name(id: &str) -> &str {
     if let Some(r) = id.strip_prefix("note[")
         && let Some(inner) = r.strip_suffix(']') {
             let q = inner.chars().next();
@@ -557,6 +579,8 @@ pub struct Query {
     pub problems: Vec<String>,
     /// Properties the asked filter or sort names that no row has.
     pub unknown: Vec<String>,
+    /// Every property its rows have, empty ones too.
+    pub props: Vec<String>,
 }
 
 /// A view's sort: (property, descending).
@@ -616,6 +640,13 @@ pub fn saved_values(st: &AppState, scope: &Scope, text: &str, base: &str, zone: 
     }
     let fresh = fresh_values(&config, base, &notes, &files, zone).into_iter().map(|(i, k, v)| (notes[i].path.clone(), k, json_of(&v)));
     Ok(fresh.filter(|(p, _, _)| only.is_none_or(|o| o == p)).collect())
+}
+
+/// The names of the properties a base's rows have.
+pub fn row_props(st: &AppState, scope: &Scope, text: &str, base: &str) -> ApiResult<Vec<String>> {
+    let ask = Ask { filter: Some("true".into()), ..Default::default() };
+    let q = query(st, scope, text, base, jiff::tz::TimeZone::UTC, &ask)?;
+    Ok(q.map(|q| q.props).unwrap_or_default())
 }
 
 /// What to ask a base for: one of its views, or its rows by a filter and sort of one's own.
@@ -689,18 +720,19 @@ pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::t
         each.fold(std::cmp::Ordering::Equal, std::cmp::Ordering::then)
     });
     let all = std::ptr::eq(v, &everything);
-    let keys = |of: &str| if let Some(Y::Map(m)) = config.get(of) { m.iter().map(|(k, _)| k.clone()).collect() } else { Vec::new() };
     let mut columns: Vec<String> = v.get("order").map(|o| arr(o).into_iter().map(y_string).collect()).unwrap_or_default();
     if all {
-        columns = keys("formulas").into_iter().map(|k| format!("formula.{k}")).collect();
+        columns = keys_of(&config, "formulas").into_iter().map(|k| format!("formula.{k}")).collect();
     } else if columns.is_empty() {
-        columns = keys("properties");
+        columns = keys_of(&config, "properties");
     }
     columns.extend(ask.sort.iter().map(|(k, _)| k.clone()).filter(|k| !columns.contains(k)).collect::<Vec<_>>());
     // the path says a row's name and folder; a formula or a file's date is named by its id
     columns.retain(|c| !matches!(c.as_str(), "file.name" | "file.basename" | "file.path" | "file.folder" | "file.ext" | "file.file"));
     let own = |c: &str| c.starts_with("file.") || c.starts_with("formula.");
     let text = |v: &V| str_of(v).unwrap_or_else(|_| "?".into());
+    let props: std::collections::BTreeSet<String> = keyed.iter().flat_map(|(_, cx)| cx.cur.props.iter().map(|(k, _)| k.clone())).collect();
+    let props = props.into_iter().collect();
     let rows = keyed
         .into_iter()
         .map(|(_, cx)| {
@@ -715,7 +747,7 @@ pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::t
         _ => None,
     };
     let problems = full.problems.take().into_iter().collect();
-    Ok(Ok(Query { view: (!all).then(|| names[vi].clone()), views: names, columns, rows, limit, problems, unknown }))
+    Ok(Ok(Query { view: (!all).then(|| names[vi].clone()), views: names, columns, rows, limit, problems, unknown, props }))
 }
 
 #[derive(Deserialize)]
