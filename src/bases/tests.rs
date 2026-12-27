@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::*;
-use crate::shares::{Perm, Scope, Share};
+use crate::shares::{Perm, Share};
 
 fn vault(tag: &str, files: &[(&str, &str)]) -> (PathBuf, AppState) {
     let d = std::env::temp_dir().join(format!("burrow-bases-{tag}-{}", crate::auth::random_hex(6)));

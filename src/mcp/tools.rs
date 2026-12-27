@@ -920,12 +920,6 @@ pub(super) fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
-/// Whether the connection can see the note at real path `p` (inside its account, not locked).
-pub(super) fn visible(scope: &Scope, p: &str) -> Option<String> {
-    let c = scope.to_client(p)?;
-    scope.to_real(&c).ok().map(|_| c)
-}
-
 pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str, view: Option<&str>, limit: usize) -> ApiResult<Out> {
     // a database, or any base file (Projects/Meetings.base: a table of notes from anywhere)
     let plain = db.trim().trim_matches('/');
@@ -937,7 +931,6 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str,
             None => return Ok(out),
         },
     };
-    let base_real = scope.to_real(&bp)?;
     let views = crate::bases::views_of(&text);
     let view = match view.map(str::trim).filter(|v| !v.is_empty()) {
         None => None,
@@ -946,11 +939,11 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str,
             None => return Ok(fail(format!("{dir} has no view {want:?}. Its views: {}.", views.join(", ")))),
         },
     };
-    let q = match crate::bases::query(st, &text, &base_real, None, crate::notify::zone_of(st, acct), view)? {
+    let q = match crate::bases::query(st, scope, &text, &bp, crate::notify::zone_of(st, acct), view)? {
         Ok(q) => q,
         Err(d) => return Ok(fail(format!("Burrow can't compute this view here ({d}). List {dir} with list_notes and read the pages instead."))),
     };
-    let mut rows: Vec<(String, Vec<(String, String)>)> = q.rows.into_iter().filter_map(|(p, props)| visible(scope, &p).map(|c| (c, props))).collect();
+    let mut rows = q.rows;
     let mut s = format!("{} — view {:?} ({} of {}): {}.", basename(&dir), q.view, q.views.iter().position(|v| *v == q.view).unwrap_or(0) + 1, q.views.len(), rows_word(rows.len()).replace("page", "row"));
     if let Some(n) = q.limit.filter(|n| *n < rows.len()) {
         rows.truncate(n);
@@ -982,14 +975,12 @@ pub(super) fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out>
         return Err(ApiError::not_found("not found"));
     }
     let files = crate::links::note_files(&st.root, scope, &real)?;
-    let mut list = Vec::new();
-    crate::notes::md_files(&st.root, "", &mut list);
     let mut hits = Vec::new();
-    for (np, abs) in list {
+    for (c, abs) in crate::search::scope_files(&st.root, scope)? {
+        let Ok(np) = scope.to_real(&c) else { continue };
         if np == real {
             continue;
         }
-        let Some(c) = visible(scope, &np) else { continue };
         let Ok(text) = fs::read_to_string(abs) else { continue };
         if !text.contains("[[") && !text.contains("](") {
             continue;
@@ -1003,7 +994,7 @@ pub(super) fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out>
         return Ok(ok(format!("No page links to {p}.")));
     }
     hits.sort();
-    Ok(ok(format!("{} link to {p}:\n\n{}", rows_word(hits.len()), hits.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n"))))
+    Ok(ok(format!("{} link{} to {p}:\n\n{}", rows_word(hits.len()), if hits.len() == 1 { "s" } else { "" }, hits.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n"))))
 }
 
 pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out> {

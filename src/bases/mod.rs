@@ -27,7 +27,7 @@ use crate::error::{ApiError, ApiResult, Q};
 use crate::links::{self, Files, Target};
 use crate::notes::{self, basename, resolve};
 use crate::props::PropRow;
-use crate::shares::Root;
+use crate::shares::{Root, Scope};
 
 /// Most rows one response carries.
 pub const MAX_ROWS: usize = 2000;
@@ -548,7 +548,7 @@ pub struct Query {
     pub views: Vec<String>,
     /// What the view shows as columns: properties, `formula.x` and `file.x`.
     pub columns: Vec<String>,
-    /// (real path, [(key, text)]) of each row.
+    /// (path, [(key, text)]) of each row.
     pub rows: Vec<(String, Vec<(String, String)>)>,
     /// How many rows the view shows at most.
     pub limit: Option<usize>,
@@ -556,31 +556,18 @@ pub struct Query {
     pub problems: Vec<String>,
 }
 
-pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zone: jiff::tz::TimeZone, view: Option<&str>) -> ApiResult<Unsup<Query>> {
+/// `base`: its path as the account in `scope` sees it, as are the rows' paths.
+pub fn query(st: &AppState, scope: &Scope, text: &str, base: &str, zone: jiff::tz::TimeZone, view: Option<&str>) -> ApiResult<Unsup<Query>> {
     let doc = yaml(text);
     let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
     let views = view_list(&config);
     let names = view_names(&views);
     let vi = pick_view(&views, view);
     let v = &views[vi];
-    let mut list = Vec::new();
-    let files = match space {
-        Some(sp) => {
-            let abs = resolve(&st.root, sp)?;
-            if abs.is_dir() {
-                notes::md_files(&abs, sp, &mut list);
-            }
-            links::space_files(&st.root, sp)?
-        }
-        None => {
-            notes::md_files(&st.root, "", &mut list);
-            links::vault_files(&st.root)?
-        }
-    };
-    let locks = st.locks.all(st);
-    list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
+    let files = links::client_files(&st.root, scope)?;
+    let list = crate::search::scope_files(&st.root, scope)?;
     let notes: Vec<Note> = crate::props::rows(&st.root, list).into_iter().map(to_note).collect();
-    let this = Note { path: base_real.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
+    let this = Note { path: base.to_string(), props: Vec::new(), size: 0, mtime: 0, ctime: 0, lines: Vec::new(), has_fm: false };
     let full = Full::new(&notes, &config, zone, crate::util::now_ms() as i64);
     let (global, local) = match (compile_filter(config.get("filters"), Some(&full)), compile_filter(v.get("filters"), Some(&full))) {
         (Ok(g), Ok(l)) => (g, l),
@@ -588,10 +575,10 @@ pub fn query(st: &AppState, text: &str, base_real: &str, space: Option<&str>, zo
     };
     let mut hits: Vec<Cx> = Vec::new();
     for note in &notes {
-        if !db_row(base_real, &note.path) {
+        if !db_row(base, &note.path) {
             continue;
         }
-        let cx = Cx::new(note, &this, &files, base_real, Some(&full));
+        let cx = Cx::new(note, &this, &files, base, Some(&full));
         match test(&global, &cx).and_then(|g| if g { test(&local, &cx) } else { Ok(false) }) {
             Ok(true) => hits.push(cx),
             Ok(false) => {}

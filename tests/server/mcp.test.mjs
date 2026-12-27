@@ -97,3 +97,31 @@ test("a view's row limit holds, and an unknown view is an error", async () => {
   assert.equal(rows(await claude.query_database({ database: 'Top' })).length, 4)
   assert.match(await claude.fails('query_database', { database: 'Top', view: 'Best 2' }), /no view "Best 2"\. Its views: All, Best two\./)
 })
+
+test("a member's own database and links work as the owner's do", async () => {
+  const owner = await login({ password: 'owner-pass-1' })
+  await owner('POST', '/api/users', { username: 'maja', name: 'Maja', password: 'maja-pass-1' })
+  put('Private/Log.md', 'the owner saw [[Alien]]\n')
+  const maja = await connect(await login({ username: 'maja', password: 'maja-pass-1' }))
+  await maja.create_database({ folder: 'My notes/Films', columns: ['year'] })
+  await maja.create_note({ path: 'My notes/Films/Alien.md', content: '---\nyear: 1979\nby: "[[Scott]]"\n---\n' })
+  await maja.create_note({ path: 'My notes/Scott.md', content: 'A director.' })
+  await maja.create_note({ path: 'My notes/Log.md', content: 'saw [[Alien]]' })
+  assert.match(await maja.query_database({ database: 'My notes/Films' }), /1 row[^]*- My notes\/Films\/Alien\.md — year: 1979; by: Scott/)
+  assert.match(await maja.backlinks({ path: 'My notes/Films/Alien.md' }), /^1 page links to [^]*- My notes\/Log\.md$/)
+  assert.match(await maja.backlinks({ path: 'My notes/Scott.md' }), /- My notes\/Films\/Alien\.md/)
+  // nothing of a member's own shows for the owner
+  assert.doesNotMatch(await claude.search_notes({ query: 'saw' }), /My notes|spaces/)
+})
+
+test('nothing in a password-locked folder shows, not even as a row or a link', async () => {
+  const owner = await login({ password: 'owner-pass-1' })
+  put('People.base', 'filters:\n  and:\n    - file.hasTag("person")\nviews:\n  - type: table\n    name: All\n')
+  put('Open/Ann.md', '---\ntags: [person]\n---\nknows [[Eve]]\n')
+  put('Vault/Eve.md', '---\ntags: [person]\n---\nknows [[Ann]]\n')
+  assert.deepEqual(rows(await claude.query_database({ database: 'People.base' })).sort(), ['Ann', 'Eve'])
+  await owner('POST', '/api/lock', { path: 'Vault', password: 'vault-pass-1' })
+  assert.deepEqual(rows(await claude.query_database({ database: 'People.base' })), ['Ann'])
+  assert.match(await claude.backlinks({ path: 'Open/Ann.md' }), /No page links/)
+  assert.match(await claude.fails('read_note', { path: 'Vault/Eve.md' }), /password-locked/)
+})

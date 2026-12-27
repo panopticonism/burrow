@@ -810,6 +810,14 @@ pub fn scope_files(root: &Path, scope: &crate::shares::Scope) -> std::io::Result
     Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
 }
 
+/// The same index by the paths the account itself sees (`My notes/…`), for bases: their filters
+/// name folders that way.
+pub fn client_files(root: &Path, scope: &crate::shares::Scope) -> std::io::Result<Files> {
+    let items = index_items(root, scope.private_space())?;
+    let seen: Vec<(String, bool)> = items.iter().filter(|(p, _)| !scope.hidden(p)).filter_map(|(p, d)| Some((scope.to_client(p)?, *d))).collect();
+    Ok(Files::from_paths(seen.iter().map(|(p, d)| (p.as_str(), *d))))
+}
+
 /// Index of one private space alone (its items under their real paths).
 pub fn space_files(root: &Path, space: &str) -> std::io::Result<Files> {
     let abs = notes::resolve(root, space).map_err(|e| std::io::Error::other(e.msg))?;
