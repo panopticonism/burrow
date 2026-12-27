@@ -67,3 +67,9 @@ test('a view sorted by a formula or a file date is in that order', async () => {
   assert.match(await q('Bad'), /Unknown function "nope\(\)"/)
   assert.doesNotMatch(await q('Total'), /nope/)
 })
+
+test('a sorted column may hold any text', async () => {
+  put('Words/Words.base', base('Words', 'views:\n  - type: table\n    name: A\n    sort:\n      - property: word\n        direction: ASC\n'))
+  Object.entries({ 1: 'Zebra', 2: 'ærø', 3: 'Apple', 4: 'item 10', 5: 'item 9', 6: '"#1: (best)"', 7: 'Århus' }).forEach(([n, w]) => put(`Words/${n}.md`, `---\nword: ${w}\n---\n`))
+  assert.deepEqual(rows(await claude.query_database({ database: 'Words' })), ['6', '3', '5', '4', '1', '2', '7'])
+})

@@ -870,10 +870,16 @@ pub(super) fn to_date(v: &V, cx: &Cx) -> Unsup<Option<D>> {
     })
 }
 
-/// Collator `{numeric: true, sensitivity: 'base'}` for the characters whose
-/// root-locale order is known (letters, digits, spaces); 422 otherwise.
-pub(super) fn collate(a: &str, b: &str) -> Unsup<f64> {
-    fn toks(s: &str) -> Unsup<Vec<(u8, String)>> {
+/// Collator `{numeric: true, sensitivity: 'base'}`. Without `any`, only for the characters every
+/// locale orders alike (letters, digits, spaces), and 422 otherwise; with it, for all: accents don't
+/// count, and æ, ø and å come after z.
+pub(super) fn collate(a: &str, b: &str, any: bool) -> Unsup<f64> {
+    const PUNCT: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    const SPACE: u8 = 0;
+    const SIGN: u8 = 1;
+    const NUMBER: u8 = 2;
+    const LETTER: u8 = 3;
+    fn toks(s: &str, any: bool) -> Unsup<Vec<(u8, String)>> {
         let mut out = Vec::new();
         let c: Vec<char> = s.chars().collect();
         let mut i = 0;
@@ -886,23 +892,35 @@ pub(super) fn collate(a: &str, b: &str) -> Unsup<f64> {
                 }
                 let d: String = c[st..i].iter().collect();
                 let d = d.trim_start_matches('0');
-                out.push((1, if d.is_empty() { "0".into() } else { d.to_string() }));
+                out.push((NUMBER, if d.is_empty() { "0".into() } else { d.to_string() }));
                 continue;
             }
-            if ch == ' ' {
-                out.push((0, String::new()));
-            } else if ch.is_ascii_alphabetic() {
-                out.push((2, ch.to_ascii_lowercase().to_string()));
-            } else {
-                return Err(format!("ordering text containing {ch:?}"));
-            }
             i += 1;
+            if ch == ' ' {
+                out.push((SPACE, String::new()));
+            } else if ch.is_ascii_alphabetic() && c.get(i) != Some(&'\u{30a}') {
+                out.push((LETTER, ch.to_ascii_lowercase().to_string()));
+            } else if !any {
+                return Err(format!("ordering text containing {ch:?}"));
+            } else {
+                match ch {
+                    'æ' | 'Æ' => out.push((LETTER, "z1".into())),
+                    'ø' | 'Ø' => out.push((LETTER, "z2".into())),
+                    'å' | 'Å' | 'a' | 'A' => out.push((LETTER, "z3".into())),
+                    _ => out.extend(crate::search::fold(&ch.to_string()).chars().map(|f| match PUNCT.chars().position(|p| p == f) {
+                        _ if f.is_whitespace() => (SPACE, String::new()),
+                        Some(n) => (SIGN, char::from(n as u8 + 1).to_string()),
+                        None if f.is_alphanumeric() => (LETTER, f.to_string()),
+                        None => (SIGN, f.to_string()),
+                    })),
+                }
+            }
         }
         Ok(out)
     }
-    let (x, y) = (toks(a)?, toks(b)?);
+    let (x, y) = (toks(a, any)?, toks(b, any)?);
     for (p, q) in x.iter().zip(&y) {
-        let o = p.0.cmp(&q.0).then_with(|| if p.0 == 1 { p.1.len().cmp(&q.1.len()).then_with(|| p.1.cmp(&q.1)) } else { p.1.cmp(&q.1) });
+        let o = p.0.cmp(&q.0).then_with(|| if p.0 == NUMBER { p.1.len().cmp(&q.1.len()).then_with(|| p.1.cmp(&q.1)) } else { p.1.cmp(&q.1) });
         if o != std::cmp::Ordering::Equal {
             return Ok(if o == std::cmp::Ordering::Less { -1.0 } else { 1.0 });
         }
@@ -950,7 +968,7 @@ pub(super) fn cmp(a: &V, b: &V, cx: &Cx) -> Unsup<Option<f64>> {
         return Ok(Some(*x as i8 as f64 - *y as i8 as f64));
     }
     if matches!(a, V::Str(_) | V::Link(_)) && matches!(b, V::Str(_) | V::Link(_)) {
-        return Ok(Some(collate(&str_of(a)?, &str_of(b)?)?));
+        return Ok(Some(collate(&str_of(a)?, &str_of(b)?, cx.full.is_some())?));
     }
     Ok(None)
 }

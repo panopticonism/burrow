@@ -351,3 +351,15 @@ fn values_match_the_app() {
     let _ = fs::remove_dir_all(d);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn text_order() {
+    let want = ["", " x", "-dash", "(b)", "2", "10", "10 b", "Äpple", "banana", "Émile", "emu", "Zebra", "Æble", "ørken", "Ål", "яблоко"];
+    let mut got = want.to_vec();
+    got.reverse();
+    got.sort_by(|a, b| collate(a, b, true).unwrap().partial_cmp(&0.0).unwrap());
+    assert_eq!(got, want);
+    // "å" as macOS writes it in file names
+    assert_eq!(collate("a\u{30a}l", "Ål", true), Ok(0.0));
+    assert!(collate("Æble", "a", false).is_err());
+}
