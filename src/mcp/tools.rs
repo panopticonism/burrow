@@ -353,9 +353,37 @@ pub(super) fn page_path(p: &str) -> String {
     if l.ends_with(".md") || l.ends_with(".base") { p.to_string() } else { format!("{p}.md") }
 }
 
+/// What's wrong with a call's arguments, going by the tool's schema: a name it doesn't have, or the
+/// wrong kind of value. Ignored, they'd give an answer to another question than the one asked.
+fn misfit(tool: &Tool, a: &Map<String, Value>) -> Option<String> {
+    let schema = (tool.schema)();
+    let props = schema["properties"].as_object()?;
+    for (k, v) in a.iter().filter(|(_, v)| !v.is_null()) {
+        let Some(p) = props.get(k) else {
+            let names: Vec<&str> = props.keys().map(String::as_str).collect();
+            return Some(format!("{} has no argument {k:?}, so nothing was done. Its arguments: {}.", tool.name, names.join(", ")));
+        };
+        let (fits, kind) = match p["type"].as_str() {
+            Some("string") => (v.is_string(), "text"),
+            Some("integer") => (v.is_u64(), "a whole number"),
+            Some("boolean") => (v.is_boolean(), "true or false"),
+            Some("array") => (v.is_array(), "a list"),
+            Some("object") => (v.is_object(), "an object"),
+            _ => (true, ""),
+        };
+        if !fits {
+            return Some(format!("{k} must be {kind}, so nothing was done."));
+        }
+    }
+    None
+}
+
 /// Run tool `name`. `Err` is a protocol error (unknown tool, bad arguments).
 pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) -> Result<Out, String> {
     let tool = TOOLS.iter().find(|t| t.name == name && (c.write || !t.write)).ok_or_else(|| format!("Unknown tool: {name}"))?;
+    if let Some(why) = misfit(tool, a) {
+        return Ok(fail(why));
+    }
     let need = |k: &str| arg(a, k).ok_or_else(|| format!("{k} is required"));
     let scope = match st.connection_scope(&kind_of(&c.to)) {
         Ok(s) => s,

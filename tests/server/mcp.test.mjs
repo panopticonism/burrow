@@ -134,3 +134,12 @@ test('a page from a template takes properties given with its text', async () => 
   await claude.create_note({ path: 'Books/Dune.md', template: 'Book', content: '---\nstatus: Done\n---' })
   assert.match(read('Books/Dune.md'), /^---\nstatus: Done\nrating:\nadded: [\d-]+\n---\n## Notes\n$/)
 })
+
+test('an argument a tool does not have, or of the wrong kind, is refused', async () => {
+  put('Args.md', 'text\n')
+  assert.match(await claude.fails('append_to_note', { path: 'Args.md', text: 'more', section: 'Notes' }), /no argument "section".*Its arguments: .*heading/)
+  assert.match(await claude.fails('query_database', { database: 'Top', limit: 'ten' }), /limit must be a whole number/)
+  assert.equal(read('Args.md'), 'text\n')
+  assert.equal(await claude.read_note({ path: 'Args.md' }), 'text\n')
+  await claude.search_notes({ query: 'text', limit: null })
+})
