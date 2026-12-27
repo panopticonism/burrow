@@ -169,6 +169,46 @@ fn section(lines: &[&str], heads: &[(usize, usize)], want: &str) -> Result<std::
     Ok(at..heads.iter().find(|(i, l)| *i > at && *l <= lv).map_or(lines.len(), |(i, _)| *i))
 }
 
+/// A task in a page: `- [ ] Call Ann 📅 2026-12-30`.
+#[derive(Debug, PartialEq)]
+pub struct Task {
+    /// 1 is the page's first line.
+    pub line: usize,
+    pub done: bool,
+    pub text: String,
+    /// Its 📅 date, else its reminder's.
+    pub due: Option<String>,
+}
+
+/// The tasks of a page, outside its front matter and code.
+pub fn tasks(text: &str) -> Vec<Task> {
+    let skip = crate::dbprops::split_fm(text).map_or(0, |(_, body)| text[..text.len() - body.len()].lines().count());
+    let mut fence = false;
+    let mut out = Vec::new();
+    for (i, l) in text.lines().enumerate().skip(skip) {
+        let t = l.trim_start_matches([' ', '\t', '>']);
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
+            continue;
+        }
+        let after = t.strip_prefix(['-', '*', '+']).or_else(|| t.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']).filter(|_| t.starts_with(|c: char| c.is_ascii_digit())));
+        let Some(rest) = after.filter(|r| !fence && r.starts_with(' ')).map(str::trim_start) else { continue };
+        let done = rest.starts_with("[x] ") || rest.starts_with("[X] ");
+        if !done && !rest.starts_with("[ ] ") {
+            continue;
+        }
+        let text = rest[4..].trim();
+        let date = |mark: char| {
+            let d: String = text.split_once(mark)?.1.trim_start_matches(['\u{fe0f}', ' ']).chars().take(10).collect();
+            d.parse::<jiff::civil::Date>().ok().map(|_| d)
+        };
+        if !text.is_empty() {
+            out.push(Task { line: i + 1, done, text: text.to_string(), due: date('📅').or_else(|| date('⏰')) });
+        }
+    }
+    out
+}
+
 /// Part of a text: from line `offset` (1 is the first), or the section under `heading`, at most
 /// `limit` lines and about `max` bytes, with a line in front saying which part it is. All of it, as it
 /// is, when it fits and nothing else was asked.
@@ -273,6 +313,13 @@ pub fn replace_once(cur: &str, old: &str, new: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_tasks() {
+        let got = tasks("---\na:\n  - [ ] no\n---\n- [ ] Call 📅 2026-12-30 ⏰ 2026-12-29 09:00\n  1. [x] Done\n> * [ ] Quoted ⏰ 2026-12-28\n```\n- [ ] code\n```\n- [ ]\n- [link](x)\n| [ ] a |\n- [ ] Odd 📅 soon\n");
+        let t = |line, done, text: &str, due: Option<&str>| Task { line, done, text: text.into(), due: due.map(Into::into) };
+        assert_eq!(got, [t(5, false, "Call 📅 2026-12-30 ⏰ 2026-12-29 09:00", Some("2026-12-30")), t(6, true, "Done", None), t(7, false, "Quoted ⏰ 2026-12-28", Some("2026-12-28")), t(14, false, "Odd 📅 soon", None)]);
+    }
 
     #[test]
     fn parts_of_a_page() {

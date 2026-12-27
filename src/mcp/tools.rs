@@ -215,6 +215,33 @@ pub(super) const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "recent_notes",
+        short: "List recently changed pages",
+        write: false,
+        description: "The pages changed most recently, newest first, with when. Use it for \"what did I work on this week?\".",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "days": { "type": "integer", "minimum": 1, "description": "Only pages changed in the last this many days." },
+                "folder": { "type": "string", "description": "Only pages in this folder." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Pages to return (default 20)." }
+            }, "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "list_tasks",
+        short: "List tasks",
+        write: false,
+        description: "The tasks (- [ ] lines) on all pages, the ones with a date first, each with its page and line. Tick one with edit_note: - [ ] becomes - [x].",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "due_by": { "type": "string", "description": "Only tasks due on this day or before, e.g. \"2026-12-31\" (a 📅 date, or else a ⏰ reminder)." },
+                "done": { "type": "boolean", "description": "The finished ones instead of the open ones." },
+                "folder": { "type": "string", "description": "Only pages in this folder." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Tasks to return (default 100)." }
+            }, "additionalProperties": false })
+        },
+    },
+    Tool {
         name: "backlinks",
         short: "Find links to a page",
         write: false,
@@ -345,7 +372,7 @@ Databases: a folder with a .base file of the same name (Books/Books.base) is a d
 
 Tables in pages are ordinary Markdown tables with spreadsheet formulas: a cell starting with = is a formula (=B2*C2, =SUM(B2:B9), =IF(D7>300, \"Over\", \"OK\"), SUMIFS, XLOOKUP, INDEX/MATCH and the like). The file keeps the formula, not its result, so work the result out from the cells when asked. References are A1 style: row 1 is the header, data starts at row 2, column A is the first. Another table on the same page is referred to by name, like a sheet: =SUM(Trips!B2:B4), or ='Weekly shopping'!D7 when the name has spaces. A table's name is the line <!-- burrow:name Trips --> right above it, or else the nearest heading above it. To name a table, add that line directly above its first row; names are unique on a page and can't contain ! [ ] | < > or --. To rename one, change that line and every reference to the old name on the page in the same edit. Other hidden lines may sit above a table too (<!-- burrow:wide -->, <!-- burrow:extra-wide -->, <!-- burrow:format B=kr:0 C=%:1 -->); keep them with their table. A cell that starts with [ ] or [x] shows a checkbox (tick it by writing [x]); a cell holding only a checkbox counts as TRUE or FALSE, so =COUNTIF(B2:B9, TRUE) counts the ticked ones.
 
-Also: backlinks finds what links to a page; read_file reads an attachment (images and text files); read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. Nothing can be deleted from here: ask the user to delete pages in Burrow.";
+Also: recent_notes lists what changed lately; list_tasks the open tasks on every page; backlinks finds what links to a page; read_file reads an attachment (images and text files); read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. Nothing can be deleted from here: ask the user to delete pages in Burrow.";
 
 pub(super) fn tool_list(write: bool) -> Vec<Value> {
     TOOLS
@@ -562,6 +589,21 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
             let ask = crate::bases::Ask { view: given("view"), filter: given("filter"), sort };
             let offset = a.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
             query_database(st, &scope, &c.to, db, ask, offset, limit).unwrap_or_else(|e| explain(e, db))
+        }
+        "recent_notes" | "list_tasks" => {
+            let folder = arg(a, "folder").unwrap_or("").trim().trim_matches('/');
+            let n = |k: &str| a.get(k).and_then(Value::as_u64).map(|n| n as usize);
+            let r = if tool.name == "recent_notes" {
+                recent(st, &scope, &c.to, folder, n("days"), n("limit").unwrap_or(20).clamp(1, 200))
+            } else {
+                let by = arg(a, "due_by").map(str::trim).filter(|d| !d.is_empty());
+                if by.is_some_and(|d| d.len() != 10 || d.parse::<jiff::civil::Date>().is_err()) {
+                    return Ok(fail("due_by must be a date like 2026-12-31."));
+                }
+                let done = a.get("done") == Some(&json!(true));
+                tasks(st, &scope, &c.to, folder, by, done, n("limit").unwrap_or(100).clamp(1, 500))
+            };
+            r.unwrap_or_else(|e| explain(e, if folder.is_empty() { "the notes" } else { folder }))
         }
         "backlinks" => {
             // a page, or a file as it's named (Attachments/plan.png, Books/Books.base)
@@ -1304,6 +1346,62 @@ pub(super) fn query_database(st: &AppState, scope: &Scope, acct: &str, db: &str,
     }
     if !q.problems.is_empty() {
         s.push_str(&format!("\n\nA filter or formula has problems (what it gives counts as empty):\n- {}", q.problems.join("\n- ")));
+    }
+    Ok(ok(s))
+}
+
+/// The pages in client folder `folder` (all when empty): (path, absolute path).
+fn pages_in(st: &AppState, scope: &Scope, folder: &str) -> ApiResult<Vec<(String, std::path::PathBuf)>> {
+    let mut all = crate::search::scope_files(&st.root, scope)?;
+    if !folder.is_empty() {
+        // (someone's top level folders, "My notes" and what's shared, aren't folders on the disk)
+        if !resolve(&st.root, &scope.to_real(folder)?)?.is_dir() {
+            return Err(ApiError::not_found("not found"));
+        }
+        all.retain(|(p, _)| crate::notes::is_at_or_under(p, folder));
+    }
+    Ok(all)
+}
+
+fn recent(st: &AppState, scope: &Scope, acct: &str, folder: &str, days: Option<usize>, limit: usize) -> ApiResult<Out> {
+    let now = crate::util::now_ms();
+    let since = days.map_or(0, |d| now.saturating_sub(d as u64 * 86_400_000));
+    let changed = |abs: &std::path::Path| Some(fs::metadata(abs).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64);
+    let mut pages: Vec<(u64, String)> = pages_in(st, scope, folder)?.into_iter().filter_map(|(p, abs)| Some((changed(&abs)?, p))).filter(|(t, _)| *t >= since).collect();
+    pages.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut s = format!("{} changed{}, newest first (it's {} now):\n", rows_word(pages.len()), days.map_or(String::new(), |d| format!(" in the last {d} days")), when(st, acct, now));
+    for (t, p) in pages.iter().take(limit) {
+        s.push_str(&format!("\n- {}: {p}", when(st, acct, *t)));
+    }
+    if pages.len() > limit {
+        s.push_str(&format!("\n\n… and {} more (raise limit).", pages.len() - limit));
+    }
+    Ok(ok(s))
+}
+
+fn tasks(st: &AppState, scope: &Scope, acct: &str, folder: &str, by: Option<&str>, done: bool, limit: usize) -> ApiResult<Out> {
+    let mut found = Vec::new();
+    for (p, abs) in pages_in(st, scope, folder)? {
+        if p.starts_with("Templates/") || p.contains("/Templates/") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(abs) else { continue };
+        for t in crate::pagetext::tasks(&text) {
+            if t.done == done && by.is_none_or(|b| t.due.as_deref().is_some_and(|d| d <= b)) {
+                found.push((t.due.is_none(), t.due, p.clone(), t.line, t.text));
+            }
+        }
+    }
+    found.sort();
+    let what = if found.len() == 1 { "task" } else { "tasks" };
+    let mut s = format!("{} {} {what}{} (it's {} now){}", found.len(), if done { "finished" } else { "open" }, by.map_or(String::new(), |b| format!(" due by {b}")), when(st, acct, crate::util::now_ms()), if found.is_empty() { "." } else { ":\n" });
+    for (shown, (_, _, p, line, text)) in found.iter().enumerate() {
+        let l = format!("\n- {p}, line {line}: {}", clip(text, 300));
+        if shown == limit || s.len() + l.len() > MAX_TEXT {
+            s.push_str(&format!("\n\n… and {} more: narrow it with folder or due_by.", found.len() - shown));
+            break;
+        }
+        s.push_str(&l);
     }
     Ok(ok(s))
 }
