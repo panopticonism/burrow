@@ -209,6 +209,35 @@ pub fn tasks(text: &str) -> Vec<Task> {
     out
 }
 
+/// What tells whether two copies of a file are the same: its size, its SHA-256 and its invisible
+/// characters, in a line of its own.
+pub fn fingerprint(b: &[u8]) -> String {
+    use sha2::Digest;
+    let text = String::from_utf8_lossy(b);
+    let mut odd: std::collections::BTreeMap<char, (usize, Vec<usize>)> = Default::default();
+    for (i, l) in text.split('\n').enumerate() {
+        for c in l.chars() {
+            let unseen = c != ' ' && c != '\t' && (c.is_whitespace() || c.is_control()) || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
+            if unseen {
+                let e = odd.entry(c).or_default();
+                e.0 += 1;
+                if e.1.last() != Some(&(i + 1)) {
+                    e.1.push(i + 1);
+                }
+            }
+        }
+    }
+    let list: Vec<String> = odd
+        .iter()
+        .map(|(c, (n, at))| {
+            let lines: Vec<String> = at.iter().take(20).map(usize::to_string).collect();
+            format!("U+{:04X} {n}× (line {}{})", *c as u32, lines.join(", "), if at.len() > 20 { ", …" } else { "" })
+        })
+        .collect();
+    let end = if text.ends_with('\n') { "Ends with a new line" } else { "Doesn't end with a new line" };
+    format!("[The whole file: {} bytes, SHA-256 {}. {end}. Invisible characters: {}.]\n\n", b.len(), crate::auth::hex(&sha2::Sha256::digest(b)), if list.is_empty() { "none".into() } else { list.join("; ") })
+}
+
 /// Part of a text: from line `offset` (1 is the first), or the section under `heading`, at most
 /// `limit` lines and about `max` bytes, with a line in front saying which part it is. All of it, as it
 /// is, when it fits and nothing else was asked.
@@ -254,7 +283,8 @@ pub fn part(text: &str, offset: Option<usize>, limit: Option<usize>, heading: Op
 }
 
 /// `text` added at the end of `cur`, or at the end of the section under `heading`.
-pub fn append(cur: &str, text: &str, heading: Option<&str>) -> Result<String, String> {
+/// `sep`: "blank line", "new line" or "" (a blank line, except between two list items).
+pub fn append(cur: &str, text: &str, heading: Option<&str>, sep: &str) -> Result<String, String> {
     let add = text.trim_matches('\n');
     if add.trim().is_empty() {
         return Err("text is empty.".into());
@@ -282,7 +312,7 @@ pub fn append(cur: &str, text: &str, heading: Option<&str>) -> Result<String, St
         // a list item right after a list item: no blank line between them
         let last = out.trim_end().lines().last().unwrap_or("").trim_start();
         let is_item = |s: &str| s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") || s.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if !(is_item(last) && is_item(block.trim_start())) {
+        if sep == "blank line" || sep.is_empty() && !(is_item(last) && is_item(block.trim_start())) {
             out.push_str(nl);
         }
     }
@@ -388,19 +418,19 @@ mod tests {
 
     #[test]
     fn appends() {
-        assert_eq!(append("a\n", "b", None).unwrap(), "a\n\nb\n");
-        assert_eq!(append("", "b", None).unwrap(), "b\n");
-        assert_eq!(append("- x\n", "- y", None).unwrap(), "- x\n- y\n");
+        assert_eq!(append("a\n", "b", None, "").unwrap(), "a\n\nb\n");
+        assert_eq!(append("", "b", None, "").unwrap(), "b\n");
+        assert_eq!(append("- x\n", "- y", None, "").unwrap(), "- x\n- y\n");
         let page = "# Top\n\n## Todo\n- a\n\n## Done\n- z\n";
-        assert_eq!(append(page, "- b", Some("Todo")).unwrap(), "# Top\n\n## Todo\n- a\n- b\n\n## Done\n- z\n");
-        assert_eq!(append(page, "- y", Some("## done")).unwrap(), "# Top\n\n## Todo\n- a\n\n## Done\n- z\n- y\n");
+        assert_eq!(append(page, "- b", Some("Todo"), "").unwrap(), "# Top\n\n## Todo\n- a\n- b\n\n## Done\n- z\n");
+        assert_eq!(append(page, "- y", Some("## done"), "").unwrap(), "# Top\n\n## Todo\n- a\n\n## Done\n- z\n- y\n");
         // a subsection belongs to its section
-        assert_eq!(append("## A\nx\n### A1\ny\n## B\n", "z", Some("A")).unwrap(), "## A\nx\n### A1\ny\n\nz\n\n## B\n");
-        assert!(append(page, "x", Some("Nope")).is_err());
+        assert_eq!(append("## A\nx\n### A1\ny\n## B\n", "z", Some("A"), "").unwrap(), "## A\nx\n### A1\ny\n\nz\n\n## B\n");
+        assert!(append(page, "x", Some("Nope"), "").is_err());
         // a # line in code isn't a heading
-        assert_eq!(append("## A\n```\n# no\n```\n## B\n", "z", Some("A")).unwrap(), "## A\n```\n# no\n```\n\nz\n\n## B\n");
-        assert_eq!(append("a\r\n", "b\nc", None).unwrap(), "a\r\n\r\nb\r\nc\r\n");
-        assert!(append("a", "  \n", None).is_err());
+        assert_eq!(append("## A\n```\n# no\n```\n## B\n", "z", Some("A"), "").unwrap(), "## A\n```\n# no\n```\n\nz\n\n## B\n");
+        assert_eq!(append("a\r\n", "b\nc", None, "").unwrap(), "a\r\n\r\nb\r\nc\r\n");
+        assert!(append("a", "  \n", None, "").is_err());
     }
 
 

@@ -333,7 +333,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/mention", post(notify::mention))
         .route("/api/claude", get(mcp::list).post(mcp::change))
         .route("/api/claude/extension", get(mcp::extension))
-        .route("/mcp", post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed))
+        .route("/mcp", post(mcp::post).get(mcp::not_allowed).delete(mcp::not_allowed).layer(DefaultBodyLimit::max(8 << 20)))
         .route("/api/history/version", get(history::get_version))
         .route("/api/history/restore", post(history::restore))
         .route("/api/trash", get(trash::list))

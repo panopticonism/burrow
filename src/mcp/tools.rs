@@ -45,7 +45,8 @@ pub(super) const TOOLS: &[Tool] = &[
                 "path": { "type": "string", "description": "The page's path, e.g. \"Projects/Plan.md\", or a base file's, e.g. \"Projects/Projects.base\"." },
                 "heading": { "type": "string", "description": "Only the section under this heading (its text, without the #)." },
                 "offset": { "type": "integer", "minimum": 1, "description": "The line to start at (1 is the first)." },
-                "limit": { "type": "integer", "minimum": 1, "description": "How many lines." }
+                "limit": { "type": "integer", "minimum": 1, "description": "How many lines." },
+                "exact": { "type": "boolean", "description": "Also give the file's size and SHA-256, and where it has invisible characters (such as non-breaking spaces), to check a copy." }
             }, "required": ["path"], "additionalProperties": false })
         },
     },
@@ -53,13 +54,27 @@ pub(super) const TOOLS: &[Tool] = &[
         name: "create_note",
         short: "Create a page",
         write: true,
-        description: "Create a new page. Missing folders on the way are created. Fails if the page exists (use append_to_note or edit_note to change it). To add a row to a database, create the page in the database's folder, from one of its templates when it has them: Burrow fills in the template and the properties the database needs, as its New button does.",
+        description: "Create a new page, of up to 1 MB: a long one needs no splitting. Its content is kept exactly as given. Missing folders on the way are created. Fails if the page exists (use append_to_note or edit_note to change it). To add a row to a database, create the page in the database's folder, from one of its templates when it has them: Burrow fills in the template and the properties the database needs, as its New button does.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "path": { "type": "string", "description": "Where, e.g. \"Projects/Launch plan.md\"." },
                 "content": { "type": "string", "description": "The page's Markdown. Start with the text, not a # title: the file name is the title. With a template, this is added after the template's text, and properties in it (between --- lines at the top) are set among the template's." },
                 "template": { "type": "string", "description": "A template's name from the Templates folder beside the new page, e.g. \"Project brief\" for Projects/Templates/Project brief.md." }
             }, "required": ["path"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "create_notes",
+        short: "Create several pages",
+        write: true,
+        description: "Create up to 50 pages in one call, e.g. to bring notes in from elsewhere. Each is made as create_note makes it; one that can't be created is reported, and the others still are. Up to 1 MB a page and 6 MB a call.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "pages": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "object", "properties": {
+                    "path": { "type": "string", "description": "Where, e.g. \"Projects/Launch plan.md\"." },
+                    "content": { "type": "string", "description": "The page's Markdown." }
+                }, "required": ["path", "content"], "additionalProperties": false } }
+            }, "required": ["pages"], "additionalProperties": false })
         },
     },
     Tool {
@@ -71,7 +86,8 @@ pub(super) const TOOLS: &[Tool] = &[
             json!({ "type": "object", "properties": {
                 "path": { "type": "string", "description": "The page's path." },
                 "text": { "type": "string", "description": "Markdown to add." },
-                "heading": { "type": "string", "description": "Add at the end of the section under this heading instead (its text, without the #)." }
+                "heading": { "type": "string", "description": "Add at the end of the section under this heading instead (its text, without the #)." },
+                "separator": { "type": "string", "enum": ["blank line", "new line", "none"], "description": "What goes between the page's text and yours. A blank line when left out (a new line between two list items). With none, the text is added exactly as given, right after the page's last character; not with heading." }
             }, "required": ["path", "text"], "additionalProperties": false })
         },
     },
@@ -530,7 +546,10 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
             let real = if p.to_ascii_lowercase().ends_with(".base") { scope.to_real(&p) } else { note_real(&scope, &p) };
             match real.and_then(|real| read_note(st, &real)) {
                 Ok(b) if b.is_empty() => ok(format!("{p} is empty.")),
-                Ok(b) => some_of(a, "", &String::from_utf8_lossy(&b)),
+                Ok(b) => {
+                    let intro = if a.get("exact") == Some(&json!(true)) { crate::pagetext::fingerprint(&b) } else { String::new() };
+                    some_of(a, &intro, &String::from_utf8_lossy(&b))
+                }
                 Err(e) => explain(e, &p),
             }
         }
@@ -545,6 +564,28 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
                 return Err("content is required (or a template)".into());
             }
             new_page(st, &scope, &w, &c.to, &p, template, content.unwrap_or("")).unwrap_or_else(|e| explain(e, &p))
+        }
+        "create_notes" => {
+            let pages = a.get("pages").and_then(Value::as_array).ok_or("pages is required")?;
+            if pages.is_empty() || pages.len() > 50 {
+                return Err("give 1 to 50 pages".into());
+            }
+            let get = |p: &Value, k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+            let list: Vec<(String, String)> = pages.iter().map(|p| Some((get(p, "path")?, get(p, "content")?))).collect::<Option<_>>().ok_or("each page needs a path and content, both text")?;
+            let (mut made, mut not) = (Vec::new(), Vec::new());
+            for (p, content) in list {
+                let p = page_path(&p);
+                let out = if p.to_ascii_lowercase().ends_with(".base") { fail("Use create_database to make a database.") } else { new_page(st, &scope, &w, &c.to, &p, None, &content).unwrap_or_else(|e| explain(e, &p)) };
+                if out.error { not.push(format!("- {p}: {}", out.text)) } else { made.push(format!("- {p}")) }
+            }
+            let mut s = format!("Created {}.", rows_word(made.len()));
+            if !not.is_empty() {
+                s.push_str(&format!(" {} couldn't be created:\n{}", rows_word(not.len()), not.join("\n")));
+                if !made.is_empty() {
+                    s.push_str(&format!("\n\nCreated:\n{}", made.join("\n")));
+                }
+            }
+            if made.is_empty() { fail(s) } else { ok(s) }
         }
         "set_properties" => {
             let p = page_path(need("path")?);
@@ -673,7 +714,14 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
             let p = page_path(need("path")?);
             let text = need("text")?;
             let heading = arg(a, "heading").map(str::trim).filter(|h| !h.is_empty());
-            change_note(st, &scope, &w, &p, |cur| append(cur, text, heading)).unwrap_or_else(|e| explain(e, &p))
+            let sep = arg(a, "separator").unwrap_or("");
+            if !["", "blank line", "new line", "none"].contains(&sep) {
+                return Err("separator must be blank line, new line or none".into());
+            }
+            if sep == "none" && heading.is_some() {
+                return Err("separator none adds to the very end of the page: leave heading out".into());
+            }
+            change_note(st, &scope, &w, &p, |cur| if sep == "none" { Ok(format!("{cur}{text}")) } else { append(cur, text, heading, sep) }).unwrap_or_else(|e| explain(e, &p))
         }
         "edit_note" => {
             let p = page_path(need("path")?);

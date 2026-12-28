@@ -2,6 +2,7 @@
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -296,4 +297,25 @@ test('a folder made a database gives its pages the columns, keeping what they ha
   await claude.set_properties({ path: 'Review/One.md', properties: { Stage: 'Draft' } })
   assert.match(read('Review/One.md'), /^---\nStage: Draft\n/)
   assert.equal(await claude.change_property_type({ database: 'Review', property: 'Stage', type: 'select' }), '"Stage" in Review is now select. No page had a value to convert.')
+})
+
+test('several pages at once, text added exactly, and a copy checked', async () => {
+  const pages = ['A', 'B', 'C'].map(n => ({ path: `Import/Sub/${n}.md`, content: `page\u00a0${n}\n` }))
+  put('Import/Sub/B.md', 'here already')
+  const out = await claude.create_notes({ pages })
+  assert.match(out, /^Created 2 pages\. 1 page couldn't be created:\n- Import\/Sub\/B\.md: .*already exists/)
+  assert.equal(read('Import/Sub/C.md'), 'page\u00a0C\n')
+  assert.match(await claude.fails('create_notes', { pages: [{ path: 'x' }] }), /path and content/)
+  const big = 'long line of text\n'.repeat(50000)
+  await claude.create_note({ path: 'Import/Big.md', content: big })
+  assert.equal(read('Import/Big.md'), big)
+
+  const path = 'Import/Sub/A.md'
+  await claude.append_to_note({ path, text: 'mid', separator: 'none' })
+  await claude.append_to_note({ path, text: 'dle  ', separator: 'none' })
+  assert.equal(read(path), 'page\u00a0A\nmiddle  ')
+  await claude.append_to_note({ path, text: 'next', separator: 'new line' })
+  assert.equal(read(path), 'page\u00a0A\nmiddle  \nnext\n')
+  const sha = createHash('sha256').update(read(path)).digest('hex')
+  assert.equal((await claude.read_note({ path, exact: true })).split('\n')[0], `[The whole file: ${Buffer.byteLength(read(path))} bytes, SHA-256 ${sha}. Ends with a new line. Invisible characters: U+00A0 1× (line 1).]`)
 })
