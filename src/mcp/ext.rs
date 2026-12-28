@@ -19,7 +19,7 @@ pub fn manifest(url: &str) -> Value {
         "display_name": "Burrow",
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Read, search and write your Burrow notes.",
-        "long_description": "Connects Claude to your Burrow server. Claude can search and read your notes, create pages, append to them, replace text in them, set their properties, move them, comment on them and restore earlier versions, and read, fill in and change your databases. It can't delete or share anything, and password-locked folders stay closed. Every change is kept in the page's history.",
+        "long_description": "Connects Claude to your Burrow server. Claude can search and read your notes, create pages, append to them, replace text in them, set their properties, move them, add attachments, comment on them and restore earlier versions, and read, fill in and change your databases. It can't delete or share anything, and password-locked folders stay closed. Every change is kept in the page's history.",
         "author": { "name": "Burrow" },
         "icon": "icon.png",
         "server": {

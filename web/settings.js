@@ -519,7 +519,7 @@ function claude(ctx, panel) {
     local && el('p.cl-warn', { text: 'This address only works on this computer. On other devices, open Burrow by this computer’s network address (like http://192.168.1.20:8080) and copy it from there.' }))
   panel.append(
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Claude' }),
-      el('p.muted.cl-intro', { text: 'Let Claude read and write your notes from Claude Code or Claude Desktop, on any device that can reach this server. It can search and read what you can see, create pages, add to them and change text in them. It can’t delete, move or share anything, and password-locked folders stay closed. Every change is kept in the page’s history, marked with the connection’s name.' }),
+      el('p.muted.cl-intro', { text: 'Let Claude read and write your notes from Claude Code or Claude Desktop, on any device that can reach this server. It can search and read what you can see, create, change and move pages, and work with databases. It can’t share anything or delete your pages, and password-locked folders stay closed. Every change is kept in the page’s history, marked with the connection’s name.' }),
       where),
     el('div.set-sec', {}, el('h2.set-h2.set-h2-act', {}, el('span', { text: 'Connections' }), newBtn), formHost,
       el('div.set-users-wrap', { role: 'list' }, list)))

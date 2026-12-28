@@ -267,10 +267,12 @@ Burrow is an MCP server, so Claude can search, read and write your notes. Under 
 Each runs on the device and talks to Burrow directly, so a server on your home network (`http://192.168.x.x:8080`) works. claude.ai and the Claude phone apps can't use it: they connect from Anthropic's servers, which can't reach your network.
 
 A connection acts as the account that made it, with limits:
-- **It can** search, list and read what the account can see (a long page part by part), list recently changed pages and the tasks on every page, create pages (and the folders on the way), add to the end of a page or of one of its sections, replace an exact piece of a page's text, and set a page's properties. A heading it renames takes the links to it along, as in the editor.
+- **It can** search, list and read what the account can see (a long page part by part), list recently changed pages and the tasks on every page, create pages (and the folders on the way), create up to 50 pages in one go, add to the end of a page or of one of its sections, replace an exact piece of a page's text, and set a page's properties. A heading it renames takes the links to it along, as in the editor.
 - **It knows databases:** it can make a folder a database, add a row from one of the database's templates (filled in as **New ▾** does, `{{title}}`, `{{date}}` and `{{time}}` included), and add templates to its `Templates` folder. It adds (also as a formula), renames, retypes, deletes or reorders a database's properties in every row and in the table at once, as the web app does. It adds views and changes their columns, filter, sorting, grouping and row limit; deleting a view is up to you. To answer questions about a database it reads a view as the table shows it, or the rows by a filter and sort of its own. In a [journal](#journals) it names days by their date.
-- **It can also** move and rename pages, folders, databases and files (links follow, and a page with pages inside or a database goes with its folder), find what links to a page, look at images and read text attachments (CSV, TXT), read, add, reply to and resolve comments, and list, read and restore a page's earlier versions.
-- **It can't** delete or share anything, rewrite a whole page, or open a password-locked folder (even one you've unlocked in your browser).
+- **It can also** move and rename pages, folders, databases and files (links follow, and a page with pages inside or a database goes with its folder), find what links to a page, look at images and read text attachments (CSV, TXT), add attachments (Claude Code sends a file from your computer with `curl`), read, add, reply to and resolve comments, and list, read and restore a page's earlier versions.
+- **It can't** share anything, delete your pages, rewrite a whole page, or open a password-locked folder (even one you've unlocked in your browser).
+- **It can put a page in the trash** only if it created that page itself in the last day and nobody has changed it since.
+- **In folders others share with you** it can do what you can. It can also move one of your own pages into a shared folder: the page's earlier versions and comments stay private, with the original in your trash.
 - **Every change is in the page's history**, marked "via" the connection's name, and the text from before a connection's first change is always kept.
 - **@mentions it writes notify people**, as yours do.
 
@@ -329,6 +331,9 @@ Point `BURROW_NOTES_DIR` at an existing Obsidian vault: notes you don't edit sta
 - callouts with titles and fold markers (`> [!tip]- Title`);
 - front matter, as editable properties;
 - `.base` files, as table, card and list views (filters, formulas, sorting, grouping);
-- `$math$` and ` ```mermaid ` blocks.
+- `==highlights==`, `$math$` and ` ```mermaid ` blocks;
+- lists written `-`, `*`, `+`, `1.` or `1)`, and a single new line as a line break.
+
+Footnotes, `%%comments%%` and most HTML show as the text they are.
 
 The `.obsidian` folder is ignored, and burrow keeps its own state in `.burrow`, which Obsidian ignores in turn.

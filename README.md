@@ -20,7 +20,7 @@ Notion is pleasant to use, but your notes live in someone else's database. Obsid
 - **Comments, mentions and reminders,** with push notifications.
 - **Version history and trash:** compare any earlier version and restore it.
 - **Phone and offline:** installs as an app, and keeps your edits until the server is back.
-- **Claude:** a built-in MCP server lets Claude search, read and write your notes, with a token you can revoke. It can't delete or share anything.
+- **Claude:** a built-in MCP server lets Claude search, read and write your notes, with a token you can revoke. It can't delete your pages or share anything.
 
 The [guide](docs/guide.md) covers each of these in detail.
 
