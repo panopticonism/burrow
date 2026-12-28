@@ -61,6 +61,10 @@ It's saved in Obsidian's syntax. The original gets an id at the end of its line 
 
 **The sidebar** is a folder tree with drag and drop, renaming, upload, and new pages and folders. What you share is marked, with who has access in its tooltip. **Add to Favorites** in a **⋯** menu pins a page, folder or database to the top; each account has its own favorites, kept on the server. **Duplicate** copies a page beside it.
 
+**Several at once.** ⌘ or Ctrl and a click select more rows, Shift and a click everything between; on a phone, hold a row, tap **Select**, then tap the others. Drag any of them to move them all, or use **Move** and **Trash** at the bottom of the sidebar. **Move to** is in every row's **⋯** menu too.
+
+**Into a shared folder.** Drag your own pages, files or folders into a folder someone shares with you (with editing). Burrow asks first, as everyone there will see them. Earlier versions and comments stay private, with the originals in your trash. What others share with you can't be moved into your own notes.
+
 **Images and files.** Paste or drop files to upload them, or type `/file` to pick them. `![[image.png]]` shows the image, PDFs get a preview, and every attachment opens in a viewer. Excalidraw drawings (`![[Plan.excalidraw]]`) show as pictures too; click one to open it, and again to enlarge it and drag it around.
 
 **Pages inside pages.** `/page` (or **New page inside**) adds a page inside the open one. On disk that's a folder holding a page or base of its own name (`Ideas/Ideas.md`, `Projects/Projects.base`). It shows as one item, like a Notion page or database: it opens on click and folds open to show what's inside. Renaming one renames its folder too. The path at the top of the window links to the parent pages.
@@ -272,7 +276,7 @@ A connection acts as the account that made it, with limits:
 - **It can also** move and rename pages, folders, databases and files (links follow, and a page with pages inside or a database goes with its folder), find what links to a page, look at images and read text attachments (CSV, TXT, Excalidraw), download any attachment and add new ones (Claude Code moves the files with `curl`), read, add, reply to and resolve comments, and list, read and restore a page's earlier versions.
 - **It can't** share anything, delete your pages, rewrite a whole page, or open a password-locked folder (even one you've unlocked in your browser).
 - **It can put a page in the trash** only if it created that page itself in the last day and nobody has changed it since.
-- **In folders others share with you** it can do what you can. It can also move one of your own pages into a shared folder: the page's earlier versions and comments stay private, with the original in your trash.
+- **In folders others share with you** it can do what you can. It can also move one of your own pages or files into a shared folder: a page's earlier versions and comments stay private, with the original in your trash.
 - **Every change is in the page's history**, marked "via" the connection's name, and the text from before a connection's first change is always kept.
 - **@mentions it writes notify people**, as yours do.
 

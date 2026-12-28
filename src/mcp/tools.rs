@@ -1750,10 +1750,10 @@ pub(super) fn move_page(st: &AppState, scope: &Scope, w: &Writer, from: &str, to
     }
     if !scope.same_root(&rs, &rd) {
         let own = scope.root_of(&rs).is_some_and(|r| r.own || r.vault);
-        if own && !is_dir && lead_dir.is_none() && ext(&src) == ".md" {
+        if own && !is_dir && lead_dir.is_none() && ext(&src) != ".base" {
             return hand_over(st, scope, w, &src, &dst);
         }
-        let what = if own { "only single pages can move from the account's own notes to a shared folder" } else { "what others share stays in the folder it's shared from" };
+        let what = if own { "only single pages and files can move from the account's own notes to a shared folder" } else { "what others share stays in the folder it's shared from" };
         return Ok(fail(format!("{src} can't move to {dst}: {what}. Create a copy there instead, and ask the user to delete the original if it should go.")));
     }
     if let Err(out) = make_dirs(st, scope, parent(&rd))? {
@@ -1778,18 +1778,21 @@ pub(super) fn move_page(st: &AppState, scope: &Scope, w: &Writer, from: &str, to
     Ok(ok(s))
 }
 
-/// A page from the account's own notes into a folder someone else shares: a copy goes there, and the
-/// original, with its private history and comments, goes to the account's trash.
+/// A page or file from the account's own notes into a folder someone else shares.
 fn hand_over(st: &AppState, scope: &Scope, w: &Writer, src: &str, dst: &str) -> ApiResult<Out> {
-    let real = note_real(scope, src)?;
-    let text = String::from_utf8_lossy(&read_note(st, &real)?).into_owned();
-    if let Err(out) = create_file(st, scope, w, dst, &text)? {
+    let (real, to) = (scope.to_real(src)?, scope.to_real(dst)?);
+    let page = crate::notes::is_md(&real);
+    let shows = page && String::from_utf8_lossy(&read_note(st, &real)?).contains("![");
+    if let Err(out) = make_dirs(st, scope, parent(&to))? {
         return Ok(out);
     }
-    crate::api::delete_real(st, &real, &w.by)?;
-    made::forget_page(st, &scope.to_real(dst)?); // the user's page, not one made here
+    crate::api::hand_over(st, &real, &to, w)?;
+    made::forget_page(st, &to); // the user's page, not one made here
+    if !page {
+        return Ok(ok(format!("Moved {src} to {dst}. The original is in the user's trash. Pages that show it weren't changed.")));
+    }
     let mut s = format!("Moved {src} to {dst}. That folder is shared, so the page's earlier versions, comments and share links didn't go along: they're with the original, in the user's trash. Links to it on other pages weren't changed.");
-    if text.contains("![") {
+    if shows {
         s.push_str(" Files the page shows weren't moved: check that they still show.");
     }
     Ok(ok(s))

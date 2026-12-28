@@ -680,7 +680,6 @@ async fn user_scope_on_every_endpoint() {
         ("/api/folder", json!({ "path": "Mine" })),
         ("/api/move", json!({ "from": "My notes", "to": "Mine" })),
         ("/api/move", json!({ "from": "My notes/Mine.md", "to": "Mine.md" })),
-        ("/api/move", json!({ "from": "My notes/Mine.md", "to": "Recipes/Mine.md" })),
         ("/api/move", json!({ "from": "Recipes/Pancakes.md", "to": "My notes/Pancakes.md" })),
         ("/api/delete", json!({ "path": "My notes" })),
         ("/api/delete", json!({ "path": "Recipes" })),

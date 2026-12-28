@@ -23,6 +23,8 @@ export function moveOk(from, dest) {
   if (a != null || b != null) return a != null && b != null && itemMove(S.inItems, a, b);
   return manageIn(dest);
 }
+// from your own notes into a folder someone shares with you: theirs from then on (the server leaves its history out)
+export const handOver = (from, dest) => canShareAt(from) && othersAt(dest) && manageIn(dest);
 // someone else's item, shared with you (a user's or the owner's "Shared with you")
 export const othersAt = p => (S.user ? !inside(p, S.home) : inRel(p) != null);
 // share `p`: only what you own (the owner's vault, a user's My notes); never on a share link

@@ -100,10 +100,12 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
     await mouse('mouseMoved', x, y, { buttons: 0 }); await mouse('mousePressed', x, y, o); await mouse('mouseReleased', x, y, o)
     await sleep(80)
   }
-  const drag = async (from, to) => {
+  // `rest`: how long to stay over the target; dragging and dropping needs some
+  const drag = async (from, to, rest = 0) => {
     const a = await box(from), b = await box(to), at = (r, k) => r[k] + (k === 'x' ? r.w : r.h) / 2
     await mouse('mouseMoved', at(a, 'x'), at(a, 'y'), { buttons: 0 }); await mouse('mousePressed', at(a, 'x'), at(a, 'y'))
     for (let i = 1; i <= 8; i++) { await mouse('mouseMoved', at(a, 'x') + (at(b, 'x') - at(a, 'x')) * i / 8, at(a, 'y') + (at(b, 'y') - at(a, 'y')) * i / 8); await sleep(16) }
+    if (rest) { await sleep(rest); await mouse('mouseMoved', at(b, 'x') + 1, at(b, 'y')); await sleep(rest) }
     await mouse('mouseReleased', at(b, 'x'), at(b, 'y'))
     await sleep(80)
   }

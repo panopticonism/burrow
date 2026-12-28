@@ -233,7 +233,22 @@ a.side-btn, a.btn { text-decoration: none; }
 .row.active .ico { color: var(--accent); }
 .row.drop { background-color: var(--accent-tint); box-shadow: inset 0 0 0 1px var(--accent); }
 .row.dragging { opacity: .45; }
+.row.sel { background-color: color-mix(in srgb, var(--accent) 26%, transparent); }
+/* while rows are selected, the open page isn't tinted as if it were one of them */
+.tree:has(.row.sel) .row.active:not(.sel, :hover) { background-color: transparent; }
 .row:focus-visible { outline-offset: -2px; }
+.sel-bar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 4px; padding: 6px 2px 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); box-shadow: 0 4px 16px -6px rgba(0, 0, 0, .4); }
+.sel-bar .btn { padding-inline: 7px; }
+.sel-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.drag-n { position: fixed; top: -100px; left: 0; padding: 4px 10px; border-radius: 6px; background: var(--accent); color: var(--accent-fg); font-size: 13px; font-weight: 600; }
+.mv-find { width: 100%; box-sizing: border-box; height: 36px; padding: 0 2px; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--fg); font: inherit; outline: none; }
+.mv-list { height: min(320px, 45vh); margin: 6px -10px 0; overflow: auto; }
+.mv-opt { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border-radius: var(--radius); cursor: pointer; }
+.mv-opt.is-act, .mv-opt:hover { background: var(--hover); }
+.mv-name { flex: none; max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mv-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+.mv-none { padding: 8px 10px; }
+@media (hover: none) and (pointer: coarse) { .mv-opt { min-height: 44px; } .mv-find { font-size: 16px; } }
 .twisty { width: 18px; height: 18px; display: grid; place-items: center; color: var(--faint); flex: none; }
 .twisty svg { width: 12px; height: 12px; transition: transform .15s ease-out; }
 /* a page or base with things inside: the row opens it, the arrow folds */

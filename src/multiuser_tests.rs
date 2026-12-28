@@ -284,7 +284,7 @@ async fn shares_in_every_direction() {
     assert!(t.space("maja").join("Garden/Owner.md").is_file());
     assert_eq!(t.post("/api/move", &t.o(), json!({ "from": ".shared/Garden/Owner.md", "to": ".shared/Garden/img/Owner.md" })).await.s, 200);
     assert_eq!(t.post("/api/move", &t.o(), json!({ "from": ".shared/Garden/img/Owner.md", "to": "Owner.md" })).await.s, 403);
-    assert_eq!(t.post("/api/move", &t.o(), json!({ "from": "Secret.md", "to": ".shared/Garden/Secret.md" })).await.s, 403);
+    assert_eq!(t.post("/api/move", &t.o(), json!({ "from": "Secret.md", "to": ".shared/Nowhere/Secret.md" })).await.s, 404);
     assert!(t.get("/api/history?path=.shared%2FGarden%2FSpring.md", &t.o()).await.s == 200);
     assert_eq!(t.get("/api/history?path=.shared%2FPage.md", &t.o()).await.s, 403);
     // Search and props cover the owner's shared items under `.shared`.
@@ -677,6 +677,52 @@ async fn deletes_go_to_the_right_trash() {
     assert_eq!(t.post("/api/delete", &t.s(), json!({ "path": "Garden" })).await.s, 403);
     assert_eq!(t.post("/api/delete", &t.o(), json!({ "path": ".shared/Page.md" })).await.s, 403);
     assert!(t.space("maja").join("Page.md").is_file());
+}
+
+/// Your own things move into a folder someone shares with you, and leave their past behind.
+#[tokio::test]
+async fn own_items_move_to_a_shared_folder() {
+    let t = setup("hand").await;
+    standard(&t).await;
+    let sp = t.space("maja");
+    let mv = |from: &str, to: &str| json!({ "from": from, "to": to });
+    fs::create_dir_all(sp.join("Books/Extra")).unwrap();
+    fs::write(sp.join("Books/Books.base"), "filters: file.inFolder(\"Books\")\n").unwrap();
+    fs::write(sp.join("Books/Dune.md"), "sand").unwrap();
+    fs::write(sp.join("Books/.hidden"), "h").unwrap();
+    fs::write(sp.join("Books/Extra/map.png"), "PNG").unwrap();
+    fs::write(sp.join("Note.md"), "first private text").unwrap();
+    assert_eq!(t.put_note("My notes/Note.md", &t.m(), "final").await, 200);
+
+    let r = t.post("/api/move", &t.m(), mv("My notes/Note.md", "Recipes/Note.md")).await;
+    assert_eq!((r.s, r.v["handed_over"].as_bool()), (200, Some(true)));
+    assert_eq!(t.post("/api/move", &t.m(), mv("My notes/Books", "Recipes/Books")).await.s, 200);
+    let read = |p: &str| fs::read_to_string(t.dir.join("Recipes").join(p)).unwrap();
+    assert_eq!((read("Note.md"), read("Books/Dune.md"), read("Books/Extra/map.png")), ("final".into(), "sand".into(), "PNG".into()));
+    assert_eq!(read("Books/Books.base"), "filters: file.inFolder(\"Recipes/Books\")\n");
+    assert!(!t.dir.join("Recipes/Books/.hidden").exists() && !sp.join("Note.md").exists() && !sp.join("Books").exists());
+    let h = t.get("/api/history?path=Recipes%2FNote.md", &t.o()).await;
+    no(&h.body, &["first private"]);
+    assert!(!t.dir.join(".burrow/history/Recipes/Note.md").read_dir().is_ok_and(|mut d| d.any(|e| e.unwrap().path().extension().is_some_and(|x| x == "md"))));
+
+    // Never over something, out of a shared folder, between two, or into one that's view only.
+    fs::write(sp.join("Pancakes.md"), "mine").unwrap();
+    for (from, to, s) in [
+        ("My notes/Pancakes.md", "Recipes/Pancakes.md", 409),
+        ("Recipes/Note.md", "My notes/Note.md", 403),
+        ("My notes/Pancakes.md", "Recipes (2)/Pancakes.md", 403),
+        ("My notes/Pancakes.md", "Recipes/Pancakes.txt", 400),
+    ] {
+        assert_eq!(t.post("/api/move", &t.m(), mv(from, to)).await.s, s, "{from} -> {to}");
+    }
+    assert_eq!(read("Pancakes.md"), "# Pancakes\nshared word\n");
+    // The owner too, but not a locked folder.
+    assert_eq!(t.post("/api/move", &t.o(), mv("Secret.md", ".shared/Garden/Secret.md")).await.s, 200);
+    assert!(sp.join("Garden/Secret.md").is_file() && !t.dir.join("Secret.md").exists());
+    fs::create_dir_all(t.dir.join("Safe/In")).unwrap();
+    assert_eq!(t.post("/api/lock", &t.o(), json!({ "path": "Safe/In", "password": "in-pass-1" })).await.s, 200);
+    assert_eq!(t.post("/api/move", &t.o(), mv("Safe", ".shared/Garden/Safe")).await.s, 400);
+    assert!(t.dir.join("Safe/In").is_dir() && fs::read_dir(sp.join("Garden")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with('.')));
 }
 
 #[tokio::test]

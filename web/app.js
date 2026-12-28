@@ -12,13 +12,14 @@ import { el, LOGO, I, fill, edges } from './dom.js';
 import { shareTitle, stem, isNotePath, label, isNote, base, isLead, leadOf, nodeIcon, isFile, encPath, inside, join, cleanName, leadExt, remap, lockOf, apiPath, fmtSize, pageName, shown, fileUrl, fileKind, typeLabel, KIND_ICON } from './paths.js';
 import { linkScore, relHref, resolveHref, resolveWikilink, resolveAnyWikilink } from './pagelinks.js';
 import { sharedMap, bySharer, acctOf, grantFor, isAccount, isPerson, shareKind, sharesItems, suggestPeople, usernameClean, displayName, usernameError, usernameFrom, passwordError } from './accounts.js';
-import { canShareAt, manageIn, othersAt, inRel, editAt, fromAt, owner, alterAt, itemEdit, itemOf, moveOk, histAt } from './access.js';
+import { canShareAt, manageIn, othersAt, inRel, editAt, fromAt, owner, alterAt, itemEdit, itemOf, moveOk, handOver, histAt } from './access.js';
 import { api, useInApi } from './api.js';
 import { closePop, ensureToasts, modal, field, askConfirm, toastErr, toast, openMenu, pop, tidyItems, placePop, avatar, copyText, dropdown } from './menus.js';
 import { offQueue, OFF_ME, offline, offFlush, offPrefetch, setOffline, offSet, offGet, offForget, offDone, offWaiting, offFlushing, offNote, offOn, useInOffline } from './offline.js';
 import { syncRef, headingsAfterSave, flushSynced, sendHeadRen, mountSynced, SYNCED, useInSynced } from './synced.js';
 import { baseText, templatesIn, propsChanged, refreshFields, fmHead, PROPS, computedForOpen, mountBase, showBase, useInDatabases } from './databases.js';
 import { showInvite, askClaim, joinFoot, useInSignup } from './signup.js';
+import { useInTreesel, together, clearSel, selectRow, paintSel, selClick, selKey, dragImage, moveDialog, things } from './treesel.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
 
@@ -717,6 +718,7 @@ function markActive() {
   U.tree.querySelectorAll('.row.active, .row[aria-current]').forEach(r => { r.classList.remove('active'); r.removeAttribute('aria-current'); });
   if (cur) { const r = rowFor(cur.path); if (r) { r.classList.add('active'); r.setAttribute('aria-current', 'page'); } }
   U.tree.querySelectorAll('.row.in-fav').forEach(r => r.classList.toggle('active', !!cur && (r.dataset.path === cur.path || r.dataset.lead === cur.path)));
+  paintSel();
 }
 // Scroll the open page's row into view in the sidebar (only if it's out of sight).
 function revealActive() {
@@ -751,6 +753,7 @@ function expandTo(path) {
 
 function bindTree() {
   const t = U.tree;
+  t.addEventListener('mousedown', e => { if (e.shiftKey && e.target.closest('.row')) e.preventDefault(); }); // no text selected
   t.addEventListener('click', e => {
     const g = e.target.closest('.row[data-group]');
     if (g) return toggleDir(g.dataset.group);
@@ -772,6 +775,7 @@ function bindTree() {
     if (!row || e.target.closest('input')) return;
     const n = S.nodes.get(row.dataset.path); if (!n) return;
     if (e.target.closest('.more')) { e.stopPropagation(); return itemMenu(n, e.target.closest('.more')); }
+    if (selClick(e, row)) return;
     // the second click of a double-click renames it (a folder's first click folded it: undo that)
     const key = openKey(n.path, row.classList.contains('in-fav'));
     if (e.detail === 2 && alterAt(n.path) && !e.target.closest('.twisty') && !S.renaming && !row.classList.contains('in-fav')) {
@@ -826,7 +830,8 @@ function bindTree() {
     if (!row || e.target !== row) return;
     const rows = [...t.querySelectorAll('.row[data-path], .row[data-group]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
     const key = row.dataset.group || (n && openKey(n.path, row.classList.contains('in-fav')));
-    if (e.key === 'ArrowDown' && rows[i + 1]) rows[i + 1].focus();
+    if (selKey(e, row, e.key === 'ArrowDown' ? rows[i + 1] : e.key === 'ArrowUp' ? rows[i - 1] : null)) ;
+    else if (e.key === 'ArrowDown' && rows[i + 1]) rows[i + 1].focus();
     else if (e.key === 'ArrowUp' && rows[i - 1]) rows[i - 1].focus();
     else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) toggleDir(key, true);
     else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) toggleDir(key, false);
@@ -845,9 +850,6 @@ function bindTree() {
     const n = S.nodes.get(row.dataset.path);
     return n && n.dir ? n.path : parentOf(row.dataset.path);
   };
-  // a person share: only within the same edit folder item
-  const canDrop = (from, dest) => from && !inside(dest, from) && parentOf(from) !== dest && moveOk(from, dest);
-
   const mark = dest => {
     t.querySelectorAll('.drop').forEach(x => x.classList.remove('drop'));
     t.classList.remove('drop-root');
@@ -856,10 +858,12 @@ function bindTree() {
   };
   t.addEventListener('dragstart', e => {
     const row = e.target.closest('.row[data-path]'); if (!row || S.renaming) return e.preventDefault();
-    S.drag = row.dataset.path;
+    S.drag = together(row.dataset.path);
+    if (S.drag.length === 1) clearSel();
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', S.drag);
-    row.classList.add('dragging');
+    e.dataTransfer.setData('text/plain', S.drag.join('\n'));
+    dragImage(e, S.drag.length);
+    for (const p of S.drag) rowFor(p)?.classList.add('dragging');
   });
   const osFiles = e => !S.drag && e.dataTransfer && [...e.dataTransfer.types].includes('Files');
   t.addEventListener('dragover', e => {
@@ -874,9 +878,8 @@ function bindTree() {
     const from = S.drag, dest = destFor(e);
     e.preventDefault(); mark(null);
     if (!from && e.dataTransfer.files.length) return manageIn(dest) && uploadFiles([...e.dataTransfer.files], dest);
-    if (!canDrop(from, dest)) return;
     S.drag = null;
-    move(from, join(dest, base(from))).then(ok => ok && dest && toggleDir(dest, true));
+    if (from) moveInto(from, dest);
   });
   t.addEventListener('dragend', () => { S.drag = null; mark(null); t.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging')); });
 }
@@ -1148,33 +1151,73 @@ function renameInline(n, after) {
 }
 
 async function move(from, to) {
-  if (from === to) return true;
+  return from === to || (await moveAll([[from, to]])).length === 1;
+}
+// Move each [from, to]; returns the ones that moved, and says why another didn't.
+async function moveAll(pairs) {
   await flush();
+  const done = [], failed = [], updated = new Set();
+  let n = 0, handed = false;
   S.moving = true;
-  let r;
-  try { r = await api('POST', '/api/move', { from, to }); }
-  catch (e) { toastErr(e, e.status === 409 ? 'Something with that name already exists there.' : null); return false; }
-  finally { S.moving = false; }
-  if (cur && inside(cur.path, from)) {
-    cur.path = remap(cur.path, from, to);
+  try {
+    for (const [from, to] of pairs) {
+      try {
+        const r = await api('POST', '/api/move', { from, to });
+        done.push([from, to]);
+        n += (r && r.updated_count) || 0;
+        for (const p of (r && r.updated) || []) updated.add(p);
+        handed ||= !!(r && r.handed_over);
+      } catch (e) { failed.push([from, e]); }
+    }
+  } finally { S.moving = false; }
+  if (failed.length) {
+    const [p, e] = failed[0], why = e.status === 409 ? 'Something with that name already exists there.' : null;
+    pairs.length === 1 ? toastErr(e, why) : toast(failed.length === 1 ? `${things([p])} wasn’t moved. ${why || e.message}` : `${failed.length} items weren’t moved. ${why || e.message}`, 'err');
+  }
+  if (!done.length) return done;
+  const to2 = p => done.reduce((q, [from, to]) => (q === p ? remap(p, from, to) : q), p);
+  const here = cur && done.some(([from]) => inside(cur.path, from));
+  if (here) {
+    cur.path = to2(cur.path);
     setHash(cur.path, true); lsSet('last', cur.path); updateHeader();
   }
   // The server rewrote links to the moved item across the vault.
-  const n = (r && r.updated_count) || 0;
   if (n) toast(`Updated links in ${n} page${n === 1 ? '' : 's'}`);
   propsChanged();
-  const s = openSet(), ns = new Set([...s].map(p => remap(p, from, to)));
-  saveOpen(ns);
-  lsSet('recent', lsGet('recent', []).map(p => remap(p, from, to)));
-  if (S.favs?.some(p => inside(p, from))) { S.favs = S.favs.map(p => remap(p, from, to)); saveFavs(); }
+  saveOpen(new Set([...openSet()].map(to2)));
+  lsSet('recent', lsGet('recent', []).map(to2));
+  if (S.favs?.some(p => to2(p) !== p)) { S.favs = S.favs.map(to2); saveFavs(); }
   try { await loadTree(); } catch (e) { toastErr(e); }
   updateHeader(); // a page and its folder are one item: the path reads right once the tree is in
-  if (cur && !cur.file && r && Array.isArray(r.updated) && r.updated.includes(cur.path)) {
+  if (here && handed) { await openPath(cur.path, { force: true, replace: true }); return done; } // someone else's page now
+  if (cur && !cur.file && updated.has(cur.path)) {
     if (cur.dirty || saveP) { clearTimeout(saveTimer); cur.conflict = true; setStatus('Not saved', 'err'); banner('conflict'); }
     else await reloadNote();
   } else await refsChanged();
-  if (cur && cur.file && inside(cur.path, to)) renderViewer();
-  return true;
+  if (here && cur && cur.file) renderViewer();
+  return done;
+}
+const canDrop = (list, dest) => {
+  const go = list.filter(p => parentOf(p) !== dest);
+  return go.length > 0 && list.every(p => !inside(dest, p)) && go.every(p => alterAt(p) && (moveOk(p, dest) || handOver(p, dest)));
+};
+// Move sidebar items into folder `dest`, asking first when others will see them there.
+async function moveInto(list, dest) {
+  if (!canDrop(list, dest)) return;
+  const go = list.filter(p => parentOf(p) !== dest), given = go.some(p => handOver(p, dest)), into = label(dest, true);
+  if (given && !await askConfirm({
+    title: `Move ${things(go)} to “${into}”?`,
+    body: `Everyone who can open “${into}” will see ${go.length === 1 ? 'it' : 'them'} there. Earlier versions and comments stay private, in your trash.` +
+      (go.some(isNotePath) ? ' Images and files on a page stay where they are unless you move them too.' : '') +
+      ([...S.shared?.keys() || []].some(k => go.some(p => inside(k, p))) ? ' Links you shared stop working.' : ''),
+    ok: 'Move',
+  })) return;
+  const done = await moveAll(go.map(p => [p, join(dest, base(p))]));
+  if (!done.length) return;
+  clearSel();
+  if (dest) toggleDir(dest, true);
+  if (given) trashCount();
+  toast(`Moved ${done.length === 1 ? `“${label(done[0][1], !!S.nodes.get(done[0][1])?.dir)}”` : done.length + ' items'} to “${into}”`);
 }
 
 // Where a deleted item goes: your own trash, or the trash of whoever shared its folder with you.
@@ -1184,15 +1227,22 @@ function trashText(p) {
   const from = fromAt(p);
   return from ? `It goes to ${from}’s trash.` : 'The owner can restore it from their trash.';
 }
-async function del(n) {
-  const what = label(n.path, n.dir);
-  if (!await askConfirm({ title: `Move “${what}” to the trash?`, body: (leadOf(n) ? 'The page and everything inside it go to the trash. ' : n.dir ? 'The folder and everything inside it go to the trash. ' : '') + trashText(n.path), ok: 'Move to trash', danger: true })) return;
-  const affected = cur && inside(cur.path, n.path);
-  if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
-  try { await api('POST', '/api/delete', { path: n.path }); }
-  catch (e) { return toastErr(e); }
-  if (affected && cur && inside(cur.path, n.path)) closeNote();
-  toast(`Moved “${what}” to the trash`);
+async function del(paths) {
+  const what = things(paths), n = S.nodes.get(paths[0]), inIt = paths.length > 1 ? (paths.some(p => S.nodes.get(p)?.dir) ? 'Everything inside them goes too. ' : '')
+    : leadOf(n) ? 'The page and everything inside it go to the trash. ' : n.dir ? 'The folder and everything inside it go to the trash. ' : '';
+  const where = [...new Set(paths.map(trashText))];
+  if (!await askConfirm({ title: `Move ${what} to the trash?`, body: inIt + (where.length === 1 ? where[0] : 'Each goes to the trash of whoever owns it.'), ok: 'Move to trash', danger: true })) return;
+  let gone = 0;
+  for (const p of paths) {
+    const affected = cur && inside(cur.path, p);
+    if (affected) { clearTimeout(saveTimer); if (saveP) await saveP.catch(() => {}); }
+    try { await api('POST', '/api/delete', { path: p }); } catch (e) { toastErr(e); break; }
+    gone++;
+    if (affected && cur && inside(cur.path, p)) closeNote();
+  }
+  if (!gone) return;
+  clearSel();
+  toast(`Moved ${gone === paths.length ? what : gone + ' of ' + paths.length + ' items'} to the trash`);
   trashCount();
   propsChanged();
   try { await loadTree(); } catch {}
@@ -1373,17 +1423,20 @@ function rootItems() {
 }
 
 function itemMenu(n, anchor, at) {
+  const many = together(n.path);
+  if (many.length > 1) return openMenu([['Move to', () => moveDialog(many)], ['Move to trash', () => del(many), 'danger'], null, ['Clear selection', clearSel]], anchor, at);
   const items = [];
   if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['New database inside', () => createDatabase(n.path)], ['New journal inside', () => createJournal(n.path)], ['Upload files', () => pickUpload(n.path)], null);
   else if (!n.dir && isNote(n) && alterAt(n.path) && manageIn(parentOf(n.path))) items.push(['New page inside', () => pageInside(n.path)], null);
   if (isFile(n)) items.push(['Download', () => download(n.path)]);
   if (n.dir && canZip()) items.push(['Export folder (.zip)', () => exportZip(n.path)], null);
-  if (alterAt(n.path)) items.push(['Rename', () => renameInline(n)]);
+  if (alterAt(n.path)) items.push(['Rename', () => renameInline(n)], ['Move to', () => moveDialog([n.path])]);
+  if (alterAt(n.path) && coarse()) items.push(['Select', () => selectRow(n.path)]);
   if (!n.dir && canDup(n.path)) items.push(['Duplicate', () => duplicateNote(n.path)]);
   const fav = favItem(n.path); if (fav) items.push(fav);
   if (n.dir) items.push(...lockItems(n));
   if (canShareAt(n.path)) items.push(['Share', () => shareDialog(n.path, n.dir)]);
-  if (alterAt(n.path)) items.push(null, ['Move to trash', () => del(n), 'danger']);
+  if (alterAt(n.path)) items.push(null, ['Move to trash', () => del([n.path]), 'danger']);
   openMenu(items, anchor, at);
 }
 
@@ -2590,6 +2643,7 @@ document.addEventListener('visibilitychange', () => {
 
 useInApi({ authLost, teardown, showInvalid });
 useInOffline({ setStatus, loadTree });
+useInTreesel({ tree: () => U.tree, moveInto, canDrop, trash: del });
 useInSynced({ makePageLink, FILES, linkSearch, followLink, followWiki });
 useInDatabases({ JOURNALS, flush, reloadNote, loadTree, openNote, setHash, newDay, deleteRow, duplicateNote, move, renamePage, fileCard });
 useInSignup({ card, pwForm, boot, closeSide });

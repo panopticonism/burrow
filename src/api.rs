@@ -493,14 +493,89 @@ pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> 
     }
     let from = scope.to_real(&b.from)?;
     let to = scope.to_real(&b.to)?;
-    // Only within one edit folder item.
-    if !scope.can_manage_at(&from) || !scope.can_manage_at(&to) || !scope.same_root(&from, &to) {
+    if !scope.can_manage_at(&from) || !scope.can_manage_at(&to) {
         return Err(ApiError::forbidden("not allowed"));
+    }
+    // Within one edit folder item, or from the account's own notes to one; what others share stays with them.
+    if !scope.same_root(&from, &to) {
+        if !scope.root_of(&from).is_some_and(|r| r.own || r.vault) {
+            return Err(ApiError::forbidden("not allowed"));
+        }
+        let w = Writer::from_scope(&scope);
+        blocking(move || hand_over(&st, &from, &to, &w)).await?;
+        return Ok(Json(json!({ "ok": true, "updated": [], "updated_count": 0, "handed_over": true })));
     }
     let updated = blocking(move || move_real(&st, &from, &to)).await?;
     // Every rewritten note counts; only the ones inside the caller's scope are named.
     let visible: Vec<String> = updated.iter().filter_map(|p| scope.to_client(p)).collect();
     Ok(Json(json!({ "ok": true, "updated": visible, "updated_count": updated.len() })))
+}
+
+/// Move `from`, a file or folder of the account's own, to `to` in a folder someone else shares: a copy
+/// goes there, and the original, with its private history and comments, goes to the account's trash.
+pub(crate) fn hand_over(st: &AppState, from: &str, to: &str, w: &Writer) -> ApiResult<()> {
+    let _w = st.write_lock.lock().unwrap();
+    let (af, at) = (resolve(&st.root, from)?, resolve(&st.root, to)?);
+    let meta = fs::symlink_metadata(&af).map_err(|_| ApiError::not_found("not found"))?;
+    if !meta.is_dir() && notes::is_md(from) && !notes::is_md(to) {
+        return Err(ApiError::bad("notes must end in .md"));
+    }
+    if fs::symlink_metadata(&at).is_ok() {
+        return Err(ApiError::conflict("exists"));
+    }
+    let Some(dir) = at.parent().filter(|p| p.is_dir()) else {
+        return Err(ApiError::not_found("folder not found"));
+    };
+    if st.locks.all(st).iter().any(|l| notes::is_at_or_under(&l.path, from)) {
+        return Err(ApiError::bad("A password-locked folder can't move to a shared one. Remove its password first."));
+    }
+    let tmp = dir.join(format!(".burrow-move-{}", auth::random_hex(8)));
+    let mut files = Vec::new();
+    if let Err(e) = copy_tree(&af, &tmp, "", &mut files).and_then(|_| Ok(fs::rename(&tmp, &at)?)) {
+        let _ = if meta.is_dir() { fs::remove_dir_all(&tmp) } else { fs::remove_file(&tmp) };
+        return Err(e);
+    }
+    // a base names its folder as its space's owner sees it
+    let seen = |p: &str| match crate::users::space_owner(p) {
+        Some(id) => p.strip_prefix(&format!("{}/", crate::users::space_of(id))).unwrap_or(p).to_string(),
+        None => p.to_string(),
+    };
+    for rel in &files {
+        let (real, abs) = if rel.is_empty() { (to.to_string(), at.clone()) } else { (format!("{to}/{rel}"), at.join(rel)) };
+        if notes::is_md(&real) {
+            let _ = history::set_author(&st.root, &real, w);
+        } else if real.ends_with(".base")
+            && let Ok(text) = fs::read_to_string(&abs)
+            && let Some(new) = crate::links::rewrite_base_folders(&text, &seen(from), &seen(to))
+        {
+            notes::atomic_write(&abs, new.as_bytes())?;
+        }
+    }
+    trash_real(st, from, &w.by)?;
+    Ok(())
+}
+
+/// Copy `from` to `to`, hidden files left out; `files` gets each file's path under `from`.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path, rel: &str, files: &mut Vec<String>) -> ApiResult<()> {
+    let meta = fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        fs::create_dir(to)?;
+        for e in fs::read_dir(from)? {
+            let name = e?.file_name();
+            let Some(n) = name.to_str().filter(|n| !n.starts_with('.')) else { continue };
+            copy_tree(&from.join(n), &to.join(n), &if rel.is_empty() { n.to_string() } else { format!("{rel}/{n}") }, files)?;
+        }
+        return Ok(());
+    }
+    if !meta.is_file() {
+        return Err(ApiError::bad("Links to other files can't move to a shared folder."));
+    }
+    fs::copy(from, to)?;
+    if let Ok(t) = meta.modified() {
+        let _ = fs::File::options().write(true).open(to).and_then(|f| f.set_modified(t));
+    }
+    files.push(rel.to_string());
+    Ok(())
 }
 
 /// Move/rename real path `from` → `to` (folders, notes and other files).
@@ -619,6 +694,11 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
 /// it came from and who deleted it (`by`, a `Writer::by`); returns its trash entry.
 pub(crate) fn delete_real(st: &AppState, real: &str, by: &str) -> ApiResult<std::path::PathBuf> {
     let _w = st.write_lock.lock().unwrap();
+    trash_real(st, real, by)
+}
+
+/// `delete_real`, with the write lock held.
+fn trash_real(st: &AppState, real: &str, by: &str) -> ApiResult<std::path::PathBuf> {
     let abs = resolve(&st.root, real)?;
     // A user's private deletes go to their own trash, never the owner's.
     let trash = match crate::users::space_owner(real) {

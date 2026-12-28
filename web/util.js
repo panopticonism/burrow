@@ -42,3 +42,11 @@ export function rel(t, weeks = false) {
   if (s < 45) return 'just now'
   for (const [u, n] of UNITS) if ((weeks || u !== 'week') && (s >= n || u === 'minute')) return RTF.format(-Math.round(s / n), u)
 }
+
+/** `paths` without those inside another of them. */
+export const outermost = paths => paths.filter(p => !paths.some(q => p.startsWith(q + '/')))
+/** The items from `a` to `b` (either way round) in `list`; only `b` when `a` isn't in it. */
+export function between(list, a, b) {
+  const i = list.indexOf(a), j = list.indexOf(b)
+  return j < 0 ? [] : i < 0 ? [b] : list.slice(Math.min(i, j), Math.max(i, j) + 1)
+}
