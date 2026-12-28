@@ -28,7 +28,7 @@ pub(super) const TOOLS: &[Tool] = &[
         name: "list_notes",
         short: "List pages and folders",
         write: false,
-        description: "List the pages and folders, as paths. Databases are marked (database), or (journal) when their pages are days, with their base file and their templates folder (templates). Give a folder to list only what's inside it.",
+        description: "List the pages and folders, as paths. Databases are marked (database), or (journal) when their pages are days, with their base file and their templates folder (templates). Give a folder to list only what's inside it. Without one it also says which folders you can create pages in, when that isn't all of them.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "folder": { "type": "string", "description": "A folder path, e.g. \"Projects\". Leave out for everything." }
@@ -356,7 +356,7 @@ pub(super) const TOOLS: &[Tool] = &[
         name: "move_page",
         short: "Move or rename a page",
         write: true,
-        description: "Move or rename a page, a folder, a database or an attachment. Links to it everywhere follow, and its history and comments go with it. A page with pages inside (Ideas/Ideas.md) or a database moves and renames with its folder. Missing folders on the way are created.",
+        description: "Move or rename a page, a folder, a database or an attachment. Links to it everywhere follow, and its history and comments go with it. A page with pages inside (Ideas/Ideas.md) or a database moves and renames with its folder. Missing folders on the way are created. A page moved from the account's own notes to a folder someone shares leaves its history in the trash.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "from": { "type": "string", "description": "What to move, e.g. \"Inbox/Idea.md\" or \"Books\"." },
@@ -419,12 +419,34 @@ pub(super) fn explain(e: ApiError, path: &str) -> Out {
     fail(match (e.status, m) {
         (StatusCode::NOT_FOUND, _) => format!("{path} doesn't exist. Use search_notes or list_notes to find the right path."),
         (StatusCode::LOCKED, _) => format!("{path} is in a password-locked folder, which can't be opened from here."),
-        (StatusCode::FORBIDDEN, _) => format!("This connection can't change {path}: the account can only read it."),
+        (StatusCode::FORBIDDEN, "read only") => format!("This connection can't change {path}: the account can only read it."),
+        (StatusCode::FORBIDDEN, _) => format!("This connection isn't allowed to do that with {path}. list_notes says which folders it can change."),
         (StatusCode::CONFLICT, "changed") => format!("{path} changed while you were editing it. Read it again and retry."),
         (StatusCode::CONFLICT, _) => format!("{path} already exists. Read it, then use append_to_note or edit_note."),
         _ if e.status.is_client_error() => format!("Can't do that with {path}: {m}"),
         _ => format!("Something went wrong with {path} on the server."),
     })
+}
+
+/// The folders an account that isn't the owner may put pages in ("My notes/, Work/").
+fn writable(scope: &Scope) -> String {
+    let l: Vec<String> = scope.roots.iter().filter(|r| r.edit && !r.file).map(|r| format!("{}/", r.label)).collect();
+    l.join(", ")
+}
+
+/// Why client path `p` can't be created (None: it can).
+fn no_place(scope: &Scope, p: &str) -> ApiResult<Option<String>> {
+    let real = match scope.to_real(p) {
+        _ if scope.at_virtual_root(p) || scope.client_clean(p)?.is_empty() => None,
+        Ok(r) => Some(r),
+        Err(e) if e.status == StatusCode::NOT_FOUND => None,
+        Err(e) => return Err(e),
+    };
+    if real.as_ref().is_some_and(|r| scope.can_manage_at(r)) {
+        return Ok(None);
+    }
+    let why = if real.is_some() { "it's shared with this account as view only" } else { "the top level holds only this account's own folder and what others share with it" };
+    Ok(Some(if scope.is_owner() { format!("Can't create {p} there.") } else { format!("Can't create {p}: {why}. This connection can create pages in: {}.", writable(scope)) }))
 }
 
 pub(super) fn arg<'a>(a: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
@@ -636,7 +658,7 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
         }
         "move_page" => {
             let (from, to) = (need("from")?, need("to")?);
-            move_page(st, &scope, from, to).unwrap_or_else(|e| explain(e, from))
+            move_page(st, &scope, &w, from, to).unwrap_or_else(|e| explain(e, from))
         }
         "create_database" => {
             let f = need("folder")?.trim().trim_matches('/').to_string();
@@ -763,6 +785,9 @@ pub(super) fn list_notes(st: &AppState, scope: &Scope, folder: &str) -> Out {
     let n = lines.len();
     lines.truncate(MAX_LIST);
     let mut s = lines.join("\n");
+    if folder.is_empty() && !scope.is_owner() {
+        s = format!("This connection can create and change pages in: {}. The rest it can read, or edit where a page was shared for editing.\n\n{s}", writable(scope));
+    }
     if n > MAX_LIST {
         s.push_str(&format!("\n… and {} more. List a folder to see the rest.", n - MAX_LIST));
     }
@@ -775,14 +800,10 @@ pub(super) fn create_file(st: &AppState, scope: &Scope, w: &Writer, p: &str, con
     if content.len() > MAX_NOTE {
         return Ok(Err(fail("That's too long for one page (1 MB at most).")));
     }
-    if scope.at_virtual_root(p) || scope.client_clean(p)?.is_empty() {
-        let hint = if scope.is_owner() { String::new() } else { " Put it inside a folder you can edit, such as \"My notes/\".".into() };
-        return Ok(Err(fail(format!("Can't create {p} there.{hint}"))));
+    if let Some(why) = no_place(scope, p)? {
+        return Ok(Err(fail(why)));
     }
     let real = scope.to_real(p)?;
-    if !scope.can_manage_at(&real) {
-        return Err(ApiError::forbidden("not allowed"));
-    }
     // the folder chain: each step must be a folder (or missing) inside what the account can manage
     let mut dirs = Vec::new();
     let mut d = parent(&real).to_string();
@@ -1098,7 +1119,7 @@ pub(super) fn db_property(st: &AppState, scope: &Scope, w: &Writer, db: &str, op
             }
             m
         }
-        PropOp::Retype(_, ty) => format!("{key:?} in {name} is now {ty}: its column is, and {} had a value converted. Values that don't convert were kept.", rows_word(changed)),
+        PropOp::Retype(_, ty) => format!("{key:?} in {name} is now {ty}. {}", if changed == 0 { "No page had a value to convert.".into() } else { format!("Converted its value in {}; values that don't convert were kept.", rows_word(changed)) }),
         PropOp::Delete(_) => {
             let mut m = format!("Deleted {key:?} from {name}: from its table and from {}. Each page keeps the old value in its history.", rows_word(changed));
             if P::used_in_base(&text, key) {
@@ -1577,7 +1598,7 @@ pub(super) fn make_dirs(st: &AppState, scope: &Scope, d: &str) -> ApiResult<Resu
 
 /// Move or rename `from` to `to`, as the web app does: links follow (the server rewrites them), and
 /// a page with pages inside, or a database, goes with its folder.
-pub(super) fn move_page(st: &AppState, scope: &Scope, from: &str, to: &str) -> ApiResult<Out> {
+pub(super) fn move_page(st: &AppState, scope: &Scope, w: &Writer, from: &str, to: &str) -> ApiResult<Out> {
     let clean = |p: &str| p.trim().trim_matches('/').to_string();
     let (mut from, mut to) = (clean(from), clean(to));
     if from.is_empty() || to.is_empty() || scope.client_clean(&from)?.is_empty() || scope.client_clean(&to)?.is_empty() {
@@ -1619,19 +1640,27 @@ pub(super) fn move_page(st: &AppState, scope: &Scope, from: &str, to: &str) -> A
     if src == dst && inner.is_none() {
         return Ok(ok("It's already there."));
     }
-    if scope.at_virtual_root(&src) || scope.at_virtual_root(&dst) {
-        return Err(ApiError::forbidden("not allowed"));
-    }
     let rs = scope.to_real(&src)?;
-    let rd = match scope.to_real(&dst) {
-        Ok(r) => r,
-        Err(e) => return Ok(explain(e, &dst)),
-    };
-    if !scope.can_manage_at(&rs) || !scope.can_manage_at(&rd) || !scope.same_root(&rs, &rd) {
-        return Err(ApiError::forbidden("not allowed"));
+    if scope.at_virtual_root(&src) || !scope.can_manage_at(&rs) {
+        let why = if scope.can_edit_at(&rs) { "it was shared on its own, so it stays where its owner keeps it" } else { "this account can only read it" };
+        return Ok(fail(format!("{src} can't be moved: {why}.")));
     }
+    match no_place(scope, &dst) {
+        Ok(None) => {}
+        Ok(Some(why)) => return Ok(fail(why)),
+        Err(e) => return Ok(explain(e, &dst)),
+    }
+    let rd = scope.to_real(&dst)?;
     if src != dst && resolve(&st.root, &rd)?.exists() {
         return Ok(fail(format!("{dst} already exists. Pick another name.")));
+    }
+    if !scope.same_root(&rs, &rd) {
+        let own = scope.root_of(&rs).is_some_and(|r| r.own || r.vault);
+        if own && !is_dir && lead_dir.is_none() && ext(&src) == ".md" {
+            return hand_over(st, scope, w, &src, &dst);
+        }
+        let what = if own { "only single pages can move from the account's own notes to a shared folder" } else { "what others share stays in the folder it's shared from" };
+        return Ok(fail(format!("{src} can't move to {dst}: {what}. Create a copy there instead, and ask the user to delete the original if it should go.")));
     }
     if let Err(out) = make_dirs(st, scope, parent(&rd))? {
         return Ok(out);
@@ -1649,6 +1678,22 @@ pub(super) fn move_page(st: &AppState, scope: &Scope, from: &str, to: &str) -> A
     let mut s = format!("Moved {from} to {where_now}.");
     if !updated.is_empty() {
         s.push_str(&format!(" Links in {} were updated.", rows_word(updated.len())));
+    }
+    Ok(ok(s))
+}
+
+/// A page from the account's own notes into a folder someone else shares: a copy goes there, and the
+/// original, with its private history and comments, goes to the account's trash.
+fn hand_over(st: &AppState, scope: &Scope, w: &Writer, src: &str, dst: &str) -> ApiResult<Out> {
+    let real = note_real(scope, src)?;
+    let text = String::from_utf8_lossy(&read_note(st, &real)?).into_owned();
+    if let Err(out) = create_file(st, scope, w, dst, &text)? {
+        return Ok(out);
+    }
+    crate::api::delete_real(st, &real, &w.by)?;
+    let mut s = format!("Moved {src} to {dst}. That folder is shared, so the page's earlier versions, comments and share links didn't go along: they're with the original, in the user's trash. Links to it on other pages weren't changed.");
+    if text.contains("![") {
+        s.push_str(" Files the page shows weren't moved: check that they still show.");
     }
     Ok(ok(s))
 }
