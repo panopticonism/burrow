@@ -1733,6 +1733,19 @@ pub(super) fn create_database(st: &AppState, scope: &Scope, w: &Writer, folder: 
         .count();
     let ts = templates_in(st, scope, folder);
     let mut msg = format!("Created the {name} database ({path}). Its rows are the pages directly in {folder}/: {rows} so far.");
+    // the pages already there get the columns as properties, empty
+    let keys: Vec<&String> = seen.iter().filter(|k| !k.starts_with("file.") && !k.starts_with("formula.") && crate::dbprops::key_ok(k)).collect();
+    let (filled, failed) = change_pages(st, scope, w, &db_pages(st, scope, folder), &|t| {
+        let has = crate::dbprops::props_of(t);
+        let add: Vec<(String, Value)> = keys.iter().filter(|k| !has.contains(k)).map(|k| (k.to_string(), Value::Null)).collect();
+        if add.is_empty() { None } else { crate::dbprops::set_values(t, &add).ok() }
+    });
+    if filled > 0 {
+        msg.push_str(&format!(" Added the columns, empty, to the properties of {}: fill them in with set_properties.", rows_word(filled)));
+    }
+    if failed > 0 {
+        msg.push_str(&format!(" {} couldn't be changed (locked or read only).", rows_word(failed)));
+    }
     if ts.is_empty() {
         msg.push_str(&format!(" To give it a template, create a page in {folder}/Templates/ (it may use {{{{title}}}}, {{{{date}}}} and {{{{time}}}})."));
     } else {

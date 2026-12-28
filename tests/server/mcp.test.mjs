@@ -286,3 +286,14 @@ test('an account with shared folders: where it can write is said, and its pages 
   assert.match(await maja.fails('move_page', { from: 'Read/Rules.md', to: 'Work/Rules.md' }), /can only read it/)
   assert.equal(read('Work/Plan.md'), 'plan\n')
 })
+
+test('a folder made a database gives its pages the columns, keeping what they have', async () => {
+  put('Review/One.md', '\nstarts with an empty line\n')
+  put('Review/Two.md', '---\nStage: Done\n---\ntext\n')
+  assert.match(await claude.create_database({ folder: 'Review', columns: ['Stage', 'With'] }), /Added the columns, empty, to the properties of 2 pages/)
+  assert.equal(read('Review/One.md'), '---\nStage:\nWith:\n---\n\nstarts with an empty line\n')
+  assert.equal(read('Review/Two.md'), '---\nStage: Done\nWith:\n---\ntext\n')
+  await claude.set_properties({ path: 'Review/One.md', properties: { Stage: 'Draft' } })
+  assert.match(read('Review/One.md'), /^---\nStage: Draft\n/)
+  assert.equal(await claude.change_property_type({ database: 'Review', property: 'Stage', type: 'select' }), '"Stage" in Review is now select. No page had a value to convert.')
+})
