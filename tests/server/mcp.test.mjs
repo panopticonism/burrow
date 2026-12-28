@@ -238,6 +238,8 @@ test('a long page is read in parts', async () => {
   assert.equal(await claude.read_note({ path: 'Long.md', heading: 'End' }), '[Lines 5002-5003 of 5003.]\n\n# End\nThe last word\n')
   put('data.csv', 'a,b\n1,2\n3,4\n')
   assert.equal(await claude.read_file({ path: 'data.csv', offset: 2, limit: 1 }), '[Lines 2-2 of 3. Read on with offset 3.]\n\n1,2\n')
+  put('Plan.excalidraw', '{"elements":[]}')
+  assert.equal(await claude.read_file({ path: 'Plan.excalidraw' }), '{"elements":[]}')
 })
 
 test('recently changed pages, and tasks from every page', async () => {
@@ -338,6 +340,20 @@ test('an attachment, in the call or sent to an address that takes one file once'
   assert.deepEqual(fs.readFileSync(path.join(DIR, 'Files/New/Screenshot at 09.03.png')), png)
   assert.equal((await send(address)).status, 404, 'only once')
   assert.equal((await send(url + '/mcp/file/abc')).status, 404)
+
+  // and back again: any file, once, also for a connection that only reads
+  const reader = await connect(await login({ password: 'owner-pass-1' }), { name: 'Reader', write: false })
+  const from = async a => /curl -f -o "[^"]+" (http\S+\/mcp\/file\/\w+)/.exec(await reader.read_file(a))[1]
+  put('Files/song.mp3', 'la la'); put('Vault/key.bin', 'x')
+  const song = await from({ path: 'Files/song.mp3' })
+  assert.equal((await send(song)).status, 404, 'not for sending')
+  const got = await fetch(song)
+  assert.equal(await got.text(), 'la la'); assert.match(got.headers.get('content-disposition'), /^attachment/)
+  assert.equal((await fetch(song)).status, 404, 'only once')
+  assert.deepEqual(Buffer.from(await (await fetch(await from({ path: 'Files/dot.png', download: true }))).arrayBuffer()), png)
+  assert.equal((await fetch(await (async () => { const u = await from({ path: 'Files/song.mp3' }); fs.rmSync(path.join(DIR, 'Files/song.mp3')); return u })())).status, 404, 'gone since')
+  assert.ok(await reader.fails('read_file', { path: 'Vault/key.bin', download: true }))
+  assert.ok(await reader.fails('read_file', { path: '../../etc/hosts', download: true }))
 
   // a connection revoked before the file comes
   const me = await login({ password: 'owner-pass-1' }), gone = await connect(me, { name: 'Gone' })

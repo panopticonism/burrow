@@ -64,7 +64,7 @@ mod upload;
 
 pub(crate) use conn::*;
 pub(crate) use ext::*;
-pub(crate) use upload::put_file;
+pub(crate) use upload::{get_file, put_file};
 use tools::*;
 
 

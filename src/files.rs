@@ -277,6 +277,12 @@ pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> 
     if real.is_empty() {
         return Err(ApiError::not_found("not found"));
     }
+    let download = q.download.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
+    send_file(st, real, &headers, download).await
+}
+
+/// The file at real path `real`, which the caller has checked may be read.
+pub(crate) async fn send_file(st: std::sync::Arc<AppState>, real: String, headers: &HeaderMap, download: bool) -> ApiResult<Response> {
     let name = basename(&real).to_string();
     let (file, size, mtime) = blocking(move || {
         let abs = resolve(&st.root, &real)?;
@@ -293,7 +299,6 @@ pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> 
     .await?;
 
     let etag = format!("\"{size:x}-{mtime:x}\"");
-    let download = q.download.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
     let mut h = file_headers(&name, download);
     h.insert(header::ETAG, hv(&etag));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));

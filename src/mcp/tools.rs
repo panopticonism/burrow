@@ -272,12 +272,13 @@ pub(super) const TOOLS: &[Tool] = &[
         name: "read_file",
         short: "Read an attachment",
         write: false,
-        description: "Read an attachment: an image is shown, a text file (CSV, TXT, JSON) returned as text. Other files (PDFs, audio, video) are described but can't be read from here. list_notes lists attachments with their kind.",
+        description: "Read an attachment: an image is shown, a text file (CSV, TXT, JSON, Excalidraw) returned as text. For any other file (a PDF, audio, video), or any file with download, you get a curl command that downloads it. list_notes lists attachments with their kind.",
         schema: || {
             json!({ "type": "object", "properties": {
                 "path": { "type": "string", "description": "The file's path, e.g. \"Attachments/plan.png\"." },
                 "offset": { "type": "integer", "minimum": 1, "description": "A text file's line to start at (1 is the first)." },
-                "limit": { "type": "integer", "minimum": 1, "description": "How many lines." }
+                "limit": { "type": "integer", "minimum": 1, "description": "How many lines." },
+                "download": { "type": "boolean", "description": "Get the file itself, to save on this computer." }
             }, "required": ["path"], "additionalProperties": false })
         },
     },
@@ -412,7 +413,7 @@ Databases: a folder with a .base file of the same name (Books/Books.base) is a d
 
 Tables in pages are ordinary Markdown tables with spreadsheet formulas: a cell starting with = is a formula (=B2*C2, =SUM(B2:B9), =IF(D7>300, \"Over\", \"OK\"), SUMIFS, XLOOKUP, INDEX/MATCH and the like). The file keeps the formula, not its result, so work the result out from the cells when asked. References are A1 style: row 1 is the header, data starts at row 2, column A is the first. Another table on the same page is referred to by name, like a sheet: =SUM(Trips!B2:B4), or ='Weekly shopping'!D7 when the name has spaces. A table's name is the line <!-- burrow:name Trips --> right above it, or else the nearest heading above it. To name a table, add that line directly above its first row; names are unique on a page and can't contain ! [ ] | < > or --. To rename one, change that line and every reference to the old name on the page in the same edit. Other hidden lines may sit above a table too (<!-- burrow:wide -->, <!-- burrow:extra-wide -->, <!-- burrow:format B=kr:0 C=%:1 -->); keep them with their table. A cell that starts with [ ] or [x] shows a checkbox (tick it by writing [x]); a cell holding only a checkbox counts as TRUE or FALSE, so =COUNTIF(B2:B9, TRUE) counts the ticked ones.
 
-Also: recent_notes lists what changed lately; list_tasks the open tasks on every page; backlinks finds what links to a page; read_file reads an attachment (images and text files); read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. add_file adds an attachment. A page you made by mistake can go to the trash (trash_page); any other only the user can delete.";
+Also: recent_notes lists what changed lately; list_tasks the open tasks on every page; backlinks finds what links to a page; read_file reads or downloads an attachment; read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. add_file adds an attachment. A page you made by mistake can go to the trash (trash_page); any other only the user can delete.";
 
 pub(super) fn tool_list(write: bool) -> Vec<Value> {
     TOOLS
@@ -715,7 +716,7 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
         }
         "read_file" => {
             let p = need("path")?.trim().trim_start_matches('/').to_string();
-            read_file(st, &scope, &p, a).unwrap_or_else(|e| explain(e, &p))
+            read_file(st, &scope, c, &p, a).unwrap_or_else(|e| explain(e, &p))
         }
         "read_comments" | "add_comment" | "reply_to_comment" | "resolve_comment" => {
             let p = page_path(need("path")?);
@@ -1549,7 +1550,7 @@ pub(super) fn backlinks(st: &AppState, scope: &Scope, p: &str) -> ApiResult<Out>
     Ok(ok(format!("{} link{} to {p}:\n\n{}", rows_word(hits.len()), if hits.len() == 1 { "s" } else { "" }, hits.iter().map(|h| format!("- {h}")).collect::<Vec<_>>().join("\n"))))
 }
 
-pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str, a: &Map<String, Value>) -> ApiResult<Out> {
+pub(super) fn read_file(st: &AppState, scope: &Scope, c: &Conn, p: &str, a: &Map<String, Value>) -> ApiResult<Out> {
     let real = scope.to_real(p)?;
     let abs = resolve(&st.root, &real)?;
     let meta = fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
@@ -1558,16 +1559,19 @@ pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str, a: &Map<String, V
     }
     let size = meta.len();
     let kb = |n: u64| if n >= 1 << 20 { format!("{:.1} MB", n as f64 / 1048576.0) } else { format!("{} KB", n.div_ceil(1024)) };
+    if a.get("download").and_then(Value::as_bool) == Some(true) {
+        return Ok(ok(format!("{p} is {}. {}", kb(size), upload::download(st, c, p))));
+    }
     let mime = crate::files::mime_for(&real);
-    if crate::notes::is_md(&real) || crate::files::is_text_file(&real) || mime.starts_with("text/") || mime == "image/svg+xml" {
+    if crate::notes::is_md(&real) || crate::files::is_text_file(&real) || mime.starts_with("text/") || mime == "image/svg+xml" || mime.ends_with("+json") {
         if size > MAX_NOTE as u64 {
-            return Ok(fail(format!("{p} is too big to read here ({}).", kb(size))));
+            return Ok(ok(format!("{p} is too big to read here ({}). {}", kb(size), upload::download(st, c, p))));
         }
         return Ok(some_of(a, "", &String::from_utf8_lossy(&fs::read(&abs)?)));
     }
     if matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
         if size > 5 << 20 {
-            return Ok(fail(format!("{p} is an image of {}, too big to show here (5 MB at most).", kb(size))));
+            return Ok(ok(format!("{p} is an image of {}, too big to show here (5 MB at most). {}", kb(size), upload::download(st, c, p))));
         }
         let mut o = ok(format!("{p} (an image, {})", kb(size)));
         o.image = Some((mime.to_string(), b64_std(&fs::read(&abs)?)));
@@ -1579,7 +1583,7 @@ pub(super) fn read_file(st: &AppState, scope: &Scope, p: &str, a: &Map<String, V
         _ if mime == "application/pdf" => "a PDF".to_string(),
         _ => format!("a file ({mime})"),
     };
-    Ok(ok(format!("{p} is {kind} of {}. Its contents can't be read from here; the user can open it in Burrow.", kb(size))))
+    Ok(ok(format!("{p} is {kind} of {}, which can't be shown here. {}", kb(size), upload::download(st, c, p))))
 }
 
 /// Read a page's comments, or make a change to them (then show them).
