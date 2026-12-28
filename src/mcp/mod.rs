@@ -5,7 +5,8 @@
 //! A connection is an access token an account creates in Settings → Claude (`.burrow/mcp.json` keeps
 //! only its SHA-256). It acts as that account, with two limits: password-locked folders stay locked,
 //! and it can read, search, create, append, replace exact text, move, comment and restore versions
-//! (never delete, share or rewrite a page wholesale). A read-only connection gets the read tools only.
+//! (never share or rewrite a page wholesale, nor delete, except to put in the trash a page it made
+//! itself in the last day that nobody changed since) A read-only connection gets the read tools only.
 //! Every write goes through `write_versioned`, so history keeps the text from before it, labelled
 //! "… · via <connection name>".
 //!
@@ -13,10 +14,12 @@
 //! revisions for older clients. Nothing is kept between requests: no sessions, no streams.
 //!
 //! Beside this file: `conn` (connections and their tokens), `ext` (the Claude Desktop extension) and
-//! `tools` (what each tool does). Here: the endpoint.
+//! `tools` (what each tool does), with `upload` and `made`. Here: the endpoint.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Json;
@@ -55,10 +58,13 @@ const TO_OWNER: &str = "owner";
 
 mod conn;
 mod ext;
+mod made;
 mod tools;
+mod upload;
 
 pub(crate) use conn::*;
 pub(crate) use ext::*;
+pub(crate) use upload::put_file;
 use tools::*;
 
 
@@ -148,9 +154,11 @@ pub async fn post(State(st): St, headers: HeaderMap, body: Bytes) -> Response {
     let Some(token) = token else { return unauthorized("Add an access token from Burrow (Settings → Claude) as: Authorization: Bearer <token>") };
     let st2 = st.clone();
     let tok = token.to_string();
-    let Some(conn) = tokio::task::spawn_blocking(move || find(&st2, &tok)).await.ok().flatten() else {
+    let Some(mut conn) = tokio::task::spawn_blocking(move || find(&st2, &tok)).await.ok().flatten() else {
         return unauthorized("This access token is wrong or was revoked.");
     };
+    let https = st.secure || header_value(&headers, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"));
+    conn.at = format!("{}://{}", if https { "https" } else { "http" }, header_value(&headers, "host").filter(|h| h.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-_[]".contains(&b))).unwrap_or_default());
     let msg: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => return reply(StatusCode::BAD_REQUEST, rpc_error(&Value::Null, -32700, "Parse error", None)),
@@ -349,6 +357,6 @@ mod tests {
     fn read_only_tools() {
         let names = |w| tool_list(w).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(names(false), ["search_notes", "list_notes", "read_note", "query_database", "recent_notes", "list_tasks", "backlinks", "read_file", "read_comments", "list_versions", "read_version"]);
-        assert_eq!(names(true).len(), 28);
+        assert_eq!(names(true).len(), 30);
     }
 }

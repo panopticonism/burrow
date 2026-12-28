@@ -497,6 +497,14 @@ pub async fn upload(State(st): St, headers: HeaderMap, Q(q): Q<UploadQuery>, bod
     if !scope.can_manage_at(&join(&dir_real, &name)) {
         return Err(ApiError::forbidden("not allowed"));
     }
+    let (path, size) = receive(st, &scope, dir_real, name, &headers, body).await?;
+    let name = basename(&path).to_string();
+    Ok(Json(json!({ "path": path, "mime": mime_for(&name), "name": name, "size": size })))
+}
+
+/// Save a request's raw body as `name` (numbered if taken) in the existing real folder `dir_real`,
+/// where the caller may create files. (its client path, its size)
+pub(crate) async fn receive(st: Arc<AppState>, scope: &Scope, dir_real: String, name: String, headers: &HeaderMap, body: Body) -> ApiResult<(String, u64)> {
     let max = st.max_upload;
     let declared = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|n| n > max) {
@@ -552,13 +560,7 @@ pub async fn upload(State(st): St, headers: HeaderMap, Q(q): Q<UploadQuery>, bod
     })
     .await?;
     guard.0 = None;
-    let name = basename(&created).to_string();
-    Ok(Json(json!({
-        "path": client_path(&scope, &created),
-        "mime": mime_for(&name),
-        "name": name,
-        "size": size,
-    })))
+    Ok((client_path(scope, &created), size))
 }
 
 // ---------- plain-text files (.base, .txt, .csv, .json) ----------

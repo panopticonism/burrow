@@ -380,6 +380,30 @@ pub(super) const TOOLS: &[Tool] = &[
             }, "required": ["from", "to"], "additionalProperties": false })
         },
     },
+    Tool {
+        name: "add_file",
+        short: "Add an attachment",
+        write: true,
+        description: "Add an attachment (an image, a PDF, a CSV…). Give a text file's text, or a tiny file as base64. For any other file on this computer give only its path here: you get a curl command that sends it.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "Where it goes, e.g. \"Attachments/plan.png\"." },
+                "text": { "type": "string", "description": "A text file's content." },
+                "base64": { "type": "string", "description": "A small file's content." }
+            }, "required": ["path"], "additionalProperties": false })
+        },
+    },
+    Tool {
+        name: "trash_page",
+        short: "Put a page Claude made in the trash",
+        write: true,
+        description: "Put a page in the trash, where the user can restore it. Only a page this connection created in the last day, that nobody has changed since: for a page made by mistake or twice. Any other page only the user can delete.",
+        schema: || {
+            json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "The page's path." }
+            }, "required": ["path"], "additionalProperties": false })
+        },
+    },
 ];
 
 pub(super) const INSTRUCTIONS: &str = "Burrow is the user's notes app. Pages are Markdown files addressed by paths like \"Projects/Plan.md\"; the file name is the page's title. Find a page with search_notes or list_notes before reading or changing it. Change pages with edit_note or append_to_note rather than recreating them, and keep the user's formatting. Burrow understands Obsidian-style Markdown: [[Page]] links, #tags, - [ ] tasks, dates as 📅 2026-12-10, reminders as ⏰ 2026-12-10 09:00, and @username mentions (a mention notifies that person). Password-locked folders can't be opened from here.
@@ -388,7 +412,7 @@ Databases: a folder with a .base file of the same name (Books/Books.base) is a d
 
 Tables in pages are ordinary Markdown tables with spreadsheet formulas: a cell starting with = is a formula (=B2*C2, =SUM(B2:B9), =IF(D7>300, \"Over\", \"OK\"), SUMIFS, XLOOKUP, INDEX/MATCH and the like). The file keeps the formula, not its result, so work the result out from the cells when asked. References are A1 style: row 1 is the header, data starts at row 2, column A is the first. Another table on the same page is referred to by name, like a sheet: =SUM(Trips!B2:B4), or ='Weekly shopping'!D7 when the name has spaces. A table's name is the line <!-- burrow:name Trips --> right above it, or else the nearest heading above it. To name a table, add that line directly above its first row; names are unique on a page and can't contain ! [ ] | < > or --. To rename one, change that line and every reference to the old name on the page in the same edit. Other hidden lines may sit above a table too (<!-- burrow:wide -->, <!-- burrow:extra-wide -->, <!-- burrow:format B=kr:0 C=%:1 -->); keep them with their table. A cell that starts with [ ] or [x] shows a checkbox (tick it by writing [x]); a cell holding only a checkbox counts as TRUE or FALSE, so =COUNTIF(B2:B9, TRUE) counts the ticked ones.
 
-Also: recent_notes lists what changed lately; list_tasks the open tasks on every page; backlinks finds what links to a page; read_file reads an attachment (images and text files); read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. Nothing can be deleted from here: ask the user to delete pages in Burrow.";
+Also: recent_notes lists what changed lately; list_tasks the open tasks on every page; backlinks finds what links to a page; read_file reads an attachment (images and text files); read_comments, add_comment, reply_to_comment and resolve_comment work with comments; list_versions, read_version and restore_version undo changes (yours too); move_page moves or renames, and links follow. add_file adds an attachment. A page you made by mistake can go to the trash (trash_page); any other only the user can delete.";
 
 pub(super) fn tool_list(write: bool) -> Vec<Value> {
     TOOLS
@@ -404,7 +428,7 @@ pub(super) fn tool_list(write: bool) -> Vec<Value> {
                 "annotations": {
                     "title": title,
                     "readOnlyHint": !t.write,
-                    "destructiveHint": matches!(t.name, "edit_note" | "set_properties" | "change_property_type" | "delete_property" | "change_view"),
+                    "destructiveHint": matches!(t.name, "edit_note" | "set_properties" | "change_property_type" | "delete_property" | "change_view" | "trash_page"),
                     "idempotentHint": !t.write,
                     "openWorldHint": false
                 }
@@ -451,7 +475,7 @@ fn writable(scope: &Scope) -> String {
 }
 
 /// Why client path `p` can't be created (None: it can).
-fn no_place(scope: &Scope, p: &str) -> ApiResult<Option<String>> {
+pub(super) fn no_place(scope: &Scope, p: &str) -> ApiResult<Option<String>> {
     let real = match scope.to_real(p) {
         _ if scope.at_virtual_root(p) || scope.client_clean(p)?.is_empty() => None,
         Ok(r) => Some(r),
@@ -564,6 +588,20 @@ pub(super) fn call(st: &AppState, c: &Conn, name: &str, a: &Map<String, Value>) 
                 return Err("content is required (or a template)".into());
             }
             new_page(st, &scope, &w, &c.to, &p, template, content.unwrap_or("")).unwrap_or_else(|e| explain(e, &p))
+        }
+        "add_file" => {
+            let p = need("path")?;
+            let bytes = match (arg(a, "text"), arg(a, "base64")) {
+                (Some(_), Some(_)) => return Err("give text or base64, not both".into()),
+                (Some(t), None) => Some(t.as_bytes().to_vec()),
+                (None, Some(b)) => Some(crate::push::b64d(b).ok_or("base64 can't be read")?),
+                (None, None) => None,
+            };
+            upload::add_file(st, &scope, c, p, bytes).unwrap_or_else(|e| explain(e, p))
+        }
+        "trash_page" => {
+            let p = page_path(need("path")?);
+            made::trash_page(st, &scope, &w, &p).unwrap_or_else(|e| explain(e, &p))
         }
         "create_notes" => {
             let pages = a.get("pages").and_then(Value::as_array).ok_or("pages is required")?;
@@ -880,6 +918,7 @@ pub(super) fn create_file(st: &AppState, scope: &Scope, w: &Writer, p: &str, con
         }
     }
     write_versioned(st, &real, content, Some(&version(b"")), w)?;
+    made::created(st, w, &real, content.as_bytes());
     Ok(Ok(client_path(scope, &real)))
 }
 
@@ -1094,7 +1133,10 @@ pub(super) fn change_pages(st: &AppState, scope: &Scope, w: &Writer, pages: &[St
                 let cur = read_note(st, &real)?;
                 let Some(next) = f(&String::from_utf8_lossy(&cur)) else { return Ok(false) };
                 match write_versioned(st, &real, &next, Some(&version(&cur)), w) {
-                    Ok(_) => return Ok(true),
+                    Ok(_) => {
+                        made::changed(st, w, &real, &cur, next.as_bytes());
+                        return Ok(true);
+                    }
                     Err(e) if e.status == StatusCode::CONFLICT && e.msg == "changed" => continue,
                     Err(e) => return Err(e),
                 }
@@ -1714,11 +1756,13 @@ pub(super) fn move_page(st: &AppState, scope: &Scope, w: &Writer, from: &str, to
         return Ok(out);
     }
     let mut updated = if src != dst { crate::api::move_real(st, &rs, &rd)? } else { Vec::new() };
+    made::moved(st, &rs, &rd);
     if let Some((a, b)) = &inner
         && a != b
     {
         let (ra, rb) = (scope.to_real(a)?, scope.to_real(b)?);
         updated.extend(crate::api::move_real(st, &ra, &rb)?);
+        made::moved(st, &ra, &rb);
     }
     updated.sort();
     updated.dedup();
@@ -1739,6 +1783,7 @@ fn hand_over(st: &AppState, scope: &Scope, w: &Writer, src: &str, dst: &str) -> 
         return Ok(out);
     }
     crate::api::delete_real(st, &real, &w.by)?;
+    made::forget_page(st, &scope.to_real(dst)?); // the user's page, not one made here
     let mut s = format!("Moved {src} to {dst}. That folder is shared, so the page's earlier versions, comments and share links didn't go along: they're with the original, in the user's trash. Links to it on other pages weren't changed.");
     if text.contains("![") {
         s.push_str(" Files the page shows weren't moved: check that they still show.");
@@ -1823,7 +1868,10 @@ pub(super) fn change_note(st: &AppState, scope: &Scope, w: &Writer, p: &str, f: 
             return Ok(ok(format!("{p} already says that; nothing changed.")));
         }
         match write_versioned(st, &real, &next, Some(&version(&cur)), w) {
-            Ok(_) => return Ok(ok(format!("Saved {}.", client_path(scope, &real)))),
+            Ok(_) => {
+                made::changed(st, w, &real, &cur, next.as_bytes());
+                return Ok(ok(format!("Saved {}.", client_path(scope, &real))));
+            }
             Err(e) if e.status == StatusCode::CONFLICT && e.msg == "changed" => continue,
             Err(e) => return Err(e),
         }

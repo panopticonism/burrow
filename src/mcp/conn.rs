@@ -17,6 +17,9 @@ pub struct Conn {
     pub created: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<u64>,
+    /// The address this request came to ("http://192.168.1.20:8080").
+    #[serde(skip)]
+    pub at: String,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -145,7 +148,7 @@ pub async fn change(State(st): St, headers: HeaderMap, J(b): J<Change>) -> ApiRe
                     return Err(ApiError::bad("You have 20 connections. Revoke one you no longer use first."));
                 }
                 let raw = new_token();
-                let c = Conn { id: crate::auth::random_hex(6), to, name, hash: hex(&digest(&raw)), write: b.write, created: now(), used: None };
+                let c = Conn { id: crate::auth::random_hex(6), to, name, hash: hex(&digest(&raw)), write: b.write, created: now(), used: None, at: String::new() };
                 let out = json!({ "conn": conn_out(&c), "token": format!("{TOKEN_PREFIX}{raw}") });
                 s.conns.push(c);
                 out
