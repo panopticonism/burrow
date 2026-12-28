@@ -74,4 +74,22 @@ test('an invite: the person makes an account with it and finds the page in their
   assert.doesNotMatch(await app.ev(`document.body.innerText`), /Secret|Contacts/)
 })
 
+test('the bar saying who shared a page can be hidden, and brought back in Settings', async () => {
+  const bar = `document.querySelector('.sharebar').checkVisibility()`
+  await app.go('Summer.md')
+  await app.see(bar)
+  assert.match(await app.text('.sharebar'), /Shared by\s+Owner\s+·\s+View only/)
+  await app.shot('sharebar')
+  await app.click('.sb-close')
+  await app.see('!' + bar)
+  await app.go('Summer.md', { fresh: true })
+  assert.equal(await app.ev(bar), false, 'still hidden')
+  await app.ev(`document.querySelector('.acct-btn').click()`)
+  await app.see(`document.querySelector('[aria-labelledby=set-bar-l]')?.checkVisibility()`)
+  await app.shot('sharebar-setting')
+  await app.click('[aria-labelledby=set-bar-l]')
+  await app.go('Summer.md')
+  await app.see(bar)
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))

@@ -398,12 +398,13 @@ function setShareBar(path) {
   if (!U.shareBar) return;
   // an account's own notes aren't shared with it: the bar shows only on what others shared with you
   // (nor on Settings or with nothing open)
-  if (account()) { U.shareBar.hidden = !path || !othersAt(path); if (U.shareBar.hidden) return; }
+  if (account()) { U.shareBar.hidden = !path || !othersAt(path) || lsGet('nosharebar', false); if (U.shareBar.hidden) return; }
   const ed = S.person || inRel(path) != null ? (path ? editAt(path) : null) : S.canEdit;
   // between accounts the sharer is named ("Shared by Maja"); a link never names anyone
   const from = account() ? fromAt(path) : '';
   fill(U.shareBar, el('span', { html: ed ? I.link : I.lock }), el('span', { text: from ? 'Shared by ' : 'Shared' }), from && el('strong.sb-from', { text: from }),
-    ed != null && el('span', { text: ' · ' }), ed != null && el('strong', { text: ed ? 'Can edit' : 'View only' }));
+    ed != null && el('span', { text: ' · ' }), ed != null && el('strong', { text: ed ? 'Can edit' : 'View only' }),
+    account() && iconBtn('close', 'Hide', () => { lsSet('nosharebar', true); setShareBar(path); toast('Hidden on all pages. You can show it again in Settings.'); }, '.sb-close'));
 }
 // A person share's items can change while it's open (the owner adds, removes or retunes them).
 async function refreshInfo() {
@@ -2430,6 +2431,7 @@ function setAcct() {
   U.acctBtn.setAttribute('aria-label', n + ' · Settings');
 }
 const SET_CTX = {
+  shareBar: { on: () => !lsGet('nosharebar', false), set: v => lsSet('nosharebar', !v) },
   el, I, api, toast, toastErr, askConfirm, modal, dropdown, menu: openMenu, avatar, field, copyText, fmtSize,
   usernameError, usernameClean, usernameFrom, passwordError, displayName,
   me: () => S.me, isOwner: owner,

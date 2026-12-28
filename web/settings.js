@@ -190,13 +190,21 @@ function profile(ctx, panel) {
   panel.append(
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Profile' }), head, prof),
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Appearance' }),
-      el('div.set-card.set-row', {},
-        el('div.set-row-t', {}, el('strong', { text: 'Theme' }), el('span', { text: 'For this device.' })), themePick(ctx))),
+      el('div.set-card.set-rows', {},
+        el('div.set-row', {},
+          el('div.set-row-t', {}, el('strong', { text: 'Theme' }), el('span', { text: 'For this device.' })), themePick(ctx)),
+        el('div.set-row', {},
+          el('div.set-row-t', {}, el('strong', { id: 'set-bar-l', text: '“Shared by” bar' }), el('span', { id: 'set-bar-d', text: 'Says above a page who shared it with you, and whether you can edit it. For this device.' })), barSwitch(ctx)))),
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Password' }), pwHost),
     el('div.set-sec', {}, el('h2.set-h2', { text: 'Session' }),
       el('div.set-card.set-row', {},
         el('div.set-row-t', {}, el('strong', { text: 'Log out' }), el('span', { text: 'End your session in this browser. Your notes stay where they are.' })),
         el('button.btn', { type: 'button', text: 'Log out', onclick: () => ctx.logout() }))))
+}
+function barSwitch({ el, shareBar }) {
+  const sw = el('button.set-switch', { type: 'button', role: 'switch', 'aria-checked': String(shareBar.on()), 'aria-labelledby': 'set-bar-l', 'aria-describedby': 'set-bar-d',
+    onclick: () => { shareBar.set(!shareBar.on()); sw.setAttribute('aria-checked', String(shareBar.on())) } })
+  return sw
 }
 function themePick({ el }) {
   return el('div.set-seg', { role: 'radiogroup', 'aria-label': 'Theme' }, [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, text]) =>
