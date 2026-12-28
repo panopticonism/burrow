@@ -1967,12 +1967,13 @@ function renderViewer() {
     kind !== 'file' && kind !== 'epub' && dl);
   U.baseSrc = null;
   let body;
-  if (kind === 'image') {
-    const img = el('img', { src: f.url, alt: f.name, decoding: 'async', draggable: 'false' });
+  if (kind === 'image' || kind === 'drawing') {
+    const img = el('img', { src: kind === 'image' && f.url, alt: f.name, decoding: 'async', draggable: 'false' });
     body = el('div.fv-img', { title: 'Click to zoom' }, img);
     const fit = () => body.classList.toggle('can-zoom', img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1 || body.classList.contains('zoomed'));
     img.addEventListener('load', fit);
-    img.addEventListener('error', () => body.replaceWith(fileCard(f, 'This image couldn’t be loaded.')));
+    img.addEventListener('error', () => body.replaceWith(fileCard(f, `This ${kind} couldn’t be loaded.`)));
+    if (kind === 'drawing') import('./excalidraw.js').then(m => m.showDrawing(img, f.url)).then(ok => ok || body.replaceWith(fileCard(f, 'This drawing is empty.')), e => body.replaceWith(fileCard(f, e.message)));
     // enlarged, it's dragged around with the mouse; a touch scrolls it by itself
     let from = null, dragged = false;
     img.addEventListener('pointerdown', e => {

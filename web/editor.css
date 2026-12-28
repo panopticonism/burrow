@@ -109,6 +109,12 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .bw-emb-sel img, .bw-emb-sel .bw-emb-card { filter: brightness(.94); }
 .bw-emb img { display: block; max-width: 100%; height: auto; border-radius: 4px; }
 .bw-emb-image { line-height: 0; }
+.bw-emb img.drawing { width: auto; max-height: 80vh; border-radius: 6px; }
+.bw-emb-drawing.bw-emb-image { cursor: zoom-in; }
+@media (prefers-color-scheme: dark) {
+  img.drawing:not(.drawing-light) { filter: invert(93%) hue-rotate(180deg); }
+  .bw-emb-sel img.drawing:not(.drawing-light) { filter: invert(93%) hue-rotate(180deg) brightness(.94); }
+}
 .bw-emb audio { display: block; width: 300px; max-width: 100%; height: 40px; }
 .bw-emb video { display: block; width: 28rem; max-width: 100%; border-radius: 6px; background: #000; }
 .bw-emb-cap { display: none; }

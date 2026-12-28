@@ -337,7 +337,7 @@ a.side-btn, a.btn { text-decoration: none; }
 
 /* ---------- file viewer ---------- */
 .viewer { max-width: 760px; margin: 0 auto; padding: 40px 64px 96px; }
-.viewer.kind-image, .viewer.kind-pdf, .viewer.kind-video { max-width: 1120px; padding-inline: 40px; }
+.viewer.kind-image, .viewer.kind-drawing, .viewer.kind-pdf, .viewer.kind-video { max-width: 1120px; padding-inline: 40px; }
 .fv-head { display: flex; align-items: center; gap: 12px; margin: 0 0 20px; min-width: 0; }
 .fv-ico { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 8px; background: var(--code-bg); border: 1px solid var(--border); color: var(--muted); }
 .fv-ico svg { width: 18px; height: 18px; }
@@ -350,6 +350,7 @@ a.side-btn, a.btn { text-decoration: none; }
   background: var(--code-bg); border: 1px solid var(--border);
 }
 .fv-img img { display: block; max-width: 100%; max-height: calc(100vh - 220px); object-fit: contain; }
+.fv-img img.drawing { width: auto; height: auto; }
 .fv-img.can-zoom img { cursor: zoom-in; }
 .fv-img.zoomed { display: block; place-items: start; overflow: auto; max-height: calc(100vh - 200px); }
 .fv-img.zoomed img { max-width: none; max-height: none; cursor: grab; }
@@ -648,7 +649,7 @@ a.side-btn, a.btn { text-decoration: none; }
   .page { padding: 24px 16px 40vh; }
   .daybar { margin: -10px 0 6px -6px; }
   .title { font-size: 28px; }
-  .viewer, .viewer.kind-image, .viewer.kind-pdf, .viewer.kind-video { padding: 20px 16px 64px; }
+  .viewer, .viewer.kind-image, .viewer.kind-drawing, .viewer.kind-pdf, .viewer.kind-video { padding: 20px 16px 64px; }
   .fv-head { flex-wrap: wrap; }
   .fv-titles { flex-basis: calc(100% - 48px); }
   .fv-img img { max-height: calc(100vh - 240px); }

@@ -95,6 +95,7 @@
   .bw-mermaid .bw-diagram > svg { max-width: 100% !important; height: auto; }
   /* a diagram still drawn in the dark theme (a browser-menu print before the light one was ready) */
   .bw-diagram[data-theme="dark"] > svg { filter: invert(1) hue-rotate(180deg); }
+  img.drawing { filter: none !important; }
   .bw-mathb .bw-math-out, .md-math-d { overflow: visible !important; }
   .bw-editor .md-math:hover { background: none; }
 

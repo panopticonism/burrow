@@ -167,9 +167,10 @@ function embedType(r, t) {
   if (m.startsWith('audio/') || /^(mp3|wav|m4a|ogg|oga|flac|aac|opus)$/.test(e)) return 'audio'
   if (m.startsWith('video/') || /^(mp4|webm|ogv|mov|m4v)$/.test(e)) return 'video'
   if (e === 'base') return 'base'
+  if (e === 'excalidraw') return 'drawing'
   return 'file'
 }
-const KIND_LABEL = { image: 'Image', pdf: 'PDF', audio: 'Audio', video: 'Video', base: 'Base', note: 'Page', missing: 'Not found' }
+const KIND_LABEL = { image: 'Image', drawing: 'Drawing', pdf: 'PDF', audio: 'Audio', video: 'Video', base: 'Base', note: 'Page', missing: 'Not found' }
 function fmtSize(n) {
   if (!(n >= 0)) return ''
   const u = ['B', 'KB', 'MB', 'GB']
@@ -687,6 +688,24 @@ export class Editor {
       if (d.h) { img.style.height = d.h + 'px'; img.style.objectFit = 'contain' }
       img.onerror = () => { if (x.contains(img)) { x.className = 'md-embed bw-emb bw-emb-missing'; x.replaceChildren(); this.embedCard(x, 'missing', name, 'Couldn’t load this image') } }
       return x.append(img)
+    }
+    // a drawing is a picture that opens in the viewer, where it can be enlarged
+    if (r && type === 'drawing') {
+      const img = h('img'), open = r.path && files.open ? () => files.open(r.path, r) : null
+      x.classList.add('bw-emb-image', 'bw-emb-wait')
+      Object.assign(img, { alt: name, decoding: 'async', draggable: false })
+      if (d.w) img.style.width = d.w + 'px'
+      if (d.h) { img.style.height = d.h + 'px'; img.style.objectFit = 'contain' }
+      x.append(img)
+      x.bwOpen = open
+      const card = meta => {
+        if (!x.contains(img)) return
+        x.className = 'md-embed bw-emb bw-emb-drawing'
+        x.replaceChildren()
+        this.embedCard(x, 'image', name, meta)
+      }
+      import('./excalidraw.js').then(m => m.showDrawing(img, r.url)).then(ok => { if (ok) x.classList.remove('bw-emb-wait'); else card('Empty drawing') }, e => card(e.message))
+      return
     }
     if (r && (type === 'audio' || type === 'video')) {
       const m = h(type)
@@ -2332,7 +2351,7 @@ export class Editor {
     }
     await within(Promise.all(jobs))
     // dashboards, base views and diagrams still on their placeholder
-    const busy = () => root.querySelector('.bw-dashboard:not([data-tok]), .bv-skel, .bw-pending, .md-math:not(.bw-mk)')
+    const busy = () => root.querySelector('.bw-dashboard:not([data-tok]), .bv-skel, .bw-pending, .bw-emb-wait, .md-math:not(.bw-mk)')
     while (busy() && left() > 0) await new Promise(r => setTimeout(r, 80))
     const imgs = [...root.querySelectorAll('img')].map(img => {
       if (img.loading === 'lazy') img.loading = 'eager'

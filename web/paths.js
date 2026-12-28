@@ -25,9 +25,10 @@ const EXT_KIND = {
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', avif: 'image', bmp: 'image',
   pdf: 'pdf', epub: 'epub', base: 'base',
   mp3: 'audio', m4a: 'audio', ogg: 'audio', wav: 'audio', flac: 'audio',
+  excalidraw: 'drawing',
   mp4: 'video', webm: 'video', mov: 'video', m4v: 'video',
 };
-// image | pdf | epub | base | audio | video | text | file
+// image | drawing | pdf | epub | base | audio | video | text | file
 export function fileKind(name, mime) {
   const e = extOf(name);
   if (EXT_KIND[e]) return EXT_KIND[e];
@@ -41,9 +42,9 @@ export function fileKind(name, mime) {
   }
   return 'file';
 }
-export const KIND_ICON = { image: 'image', pdf: 'pdf', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text', file: 'file' };
-const KIND_LABEL = { image: 'image', pdf: 'document', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text file', file: 'file' };
-export const typeLabel = name => { const k = fileKind(name), e = extOf(name).toUpperCase(); return k === 'base' ? 'Base' : e ? e + ' ' + KIND_LABEL[k] : 'File'; };
+export const KIND_ICON = { image: 'image', drawing: 'image', pdf: 'pdf', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text', file: 'file' };
+const KIND_LABEL = { image: 'image', drawing: 'drawing', pdf: 'document', epub: 'book', base: 'base', audio: 'audio', video: 'video', text: 'text file', file: 'file' };
+export const typeLabel = name => { const k = fileKind(name), e = extOf(name).toUpperCase(); return k === 'base' ? 'Base' : k === 'drawing' ? 'Excalidraw drawing' : e ? e + ' ' + KIND_LABEL[k] : 'File'; };
 export const nodeIcon = n => n.dir ? I.folder : isNotePath(n.path) ? I.page : I[KIND_ICON[fileKind(n.path, n.mime)]];
 // A folder holding a page or base with its own name (Ideas/Ideas.md, Projects/Projects.base) is one
 // item, like a Notion page with subpages or a database: its row opens that page, the arrow shows the rest.

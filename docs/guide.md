@@ -61,7 +61,7 @@ It's saved in Obsidian's syntax. The original gets an id at the end of its line 
 
 **The sidebar** is a folder tree with drag and drop, renaming, upload, and new pages and folders. What you share is marked, with who has access in its tooltip. **Add to Favorites** in a **⋯** menu pins a page, folder or database to the top; each account has its own favorites, kept on the server. **Duplicate** copies a page beside it.
 
-**Images and files.** Paste or drop files to upload them, or type `/file` to pick them. `![[image.png]]` shows the image, PDFs get a preview, and every attachment opens in a viewer.
+**Images and files.** Paste or drop files to upload them, or type `/file` to pick them. `![[image.png]]` shows the image, PDFs get a preview, and every attachment opens in a viewer. Excalidraw drawings (`![[Plan.excalidraw]]`) show as pictures too; click one to open it, and again to enlarge it and drag it around.
 
 **Pages inside pages.** `/page` (or **New page inside**) adds a page inside the open one. On disk that's a folder holding a page or base of its own name (`Ideas/Ideas.md`, `Projects/Projects.base`). It shows as one item, like a Notion page or database: it opens on click and folds open to show what's inside. Renaming one renames its folder too. The path at the top of the window links to the parent pages.
 
