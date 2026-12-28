@@ -666,7 +666,8 @@ async fn deletes_go_to_the_right_trash() {
     // The owner too, inside Maja's folder shared with them.
     assert_eq!(t.post("/api/delete", &t.o(), json!({ "path": ".shared/Garden/img/g.png" })).await.s, 200);
     assert_eq!(count(&maja_trash), 2);
-    assert_eq!(t.get("/api/trash", &t.o()).await.v["items"].as_array().unwrap().len(), 0);
+    let own = |v: &Value| v["items"].as_array().unwrap().iter().filter(|i| i["own"] == true).count();
+    assert_eq!(own(&t.get("/api/trash", &t.o()).await.v), 0);
     // Maja inside the owner's folder: the owner's trash, "by Maja".
     assert_eq!(t.post("/api/delete", &t.m(), json!({ "path": "Recipes/Pancakes.md" })).await.s, 200);
     let tr = t.get("/api/trash", &t.o()).await.v;
@@ -677,6 +678,97 @@ async fn deletes_go_to_the_right_trash() {
     assert_eq!(t.post("/api/delete", &t.s(), json!({ "path": "Garden" })).await.s, 403);
     assert_eq!(t.post("/api/delete", &t.o(), json!({ "path": ".shared/Page.md" })).await.s, 403);
     assert!(t.space("maja").join("Page.md").is_file());
+}
+
+#[tokio::test]
+async fn whoever_can_delete_can_restore() {
+    let t = setup("restore").await;
+    fs::write(t.dir.join("Recipes/Before.md"), "before it was shared").unwrap();
+    assert_eq!(t.post("/api/delete", &t.o(), json!({ "path": "Recipes/Before.md" })).await.s, 200);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    standard(&t).await;
+    let paths = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["path"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let id = |v: &Value, path: &str| v["items"].as_array().unwrap().iter().find(|i| i["path"] == path).unwrap_or_else(|| panic!("no {path} in {v}"))["id"].as_str().unwrap().to_string();
+
+    // Sam deletes in Maja's folder: Sam, Maja and the owner (all may edit it) see it, each as they know it.
+    assert_eq!(t.post("/api/delete", &t.s(), json!({ "path": "Garden/Spring.md" })).await.s, 200);
+    let (s, m, o) = (t.get("/api/trash", &t.s()).await, t.get("/api/trash", &t.m()).await, t.get("/api/trash", &t.o()).await);
+    assert_eq!((paths(&s.v), paths(&m.v)), (vec!["Garden/Spring.md".into()], vec!["My notes/Garden/Spring.md".into()]));
+    assert_eq!(paths(&o.v), [".shared/Garden/Spring.md", "Recipes/Before.md"]);
+    let first = |r: &R| (r.v["items"][0]["label"].as_str().unwrap().to_string(), r.v["items"][0]["own"].as_bool().unwrap());
+    assert_eq!((first(&s), first(&m), first(&o)), (("You".into(), false), ("by Sam".into(), true), ("by Sam".into(), false)));
+    no(&s.body, &["u_", ".burrow"]);
+    no(&m.body, &["u_", ".burrow"]);
+
+    // Only the folder's owner deletes it for good; emptying your own trash leaves it alone.
+    let sid = id(&s.v, "Garden/Spring.md");
+    assert_eq!(t.post("/api/trash/delete", &t.s(), json!({ "id": sid })).await.s, 403);
+    assert_eq!(t.post("/api/trash/empty", &t.s(), json!({})).await.v["removed"], 0);
+    // An id is no way into someone's trash: neither Maja's plain id nor a folder that isn't shared.
+    let mid = id(&m.v, "My notes/Garden/Spring.md");
+    fs::write(t.space("maja").join("Diary.md"), MAJA_SECRET).unwrap();
+    assert_eq!(t.post("/api/delete", &t.m(), json!({ "path": "My notes/Diary.md" })).await.s, 200);
+    let diary = id(&t.get("/api/trash", &t.m()).await.v, "My notes/Diary.md");
+    for bad in [mid.clone(), format!("My notes/{mid}"), format!("/{mid}"), format!("../{mid}"), diary.clone(), format!("Garden/{diary}"), format!("Page.md/{diary}")] {
+        assert!(t.post("/api/trash/restore", &t.s(), json!({ "id": bad })).await.s >= 400, "{bad}");
+        assert!(t.get(&format!("/api/trash/note?id={}", enc(&bad)), &t.s()).await.s >= 400, "{bad}");
+    }
+    assert_eq!(t.post("/api/trash/restore", &t.m(), json!({ "id": diary })).await.v["path"], "My notes/Diary.md");
+    // Sam reads it and brings it back, where it was.
+    assert_eq!(t.get(&format!("/api/trash/note?id={}", enc(&sid)), &t.s()).await.s, 200);
+    assert_eq!(t.post("/api/trash/restore", &t.s(), json!({ "id": sid })).await.v["path"], "Garden/Spring.md");
+    assert!(t.space("maja").join("Garden/Spring.md").is_file());
+
+    // Maja never sees what the owner deleted before sharing, nor outside the folder.
+    fs::write(t.dir.join("Private/Old.md"), "x").unwrap();
+    for p in ["Private/Old.md", "Recipes/Pancakes.md"] {
+        assert_eq!(t.post("/api/delete", &t.o(), json!({ "path": p })).await.s, 200);
+    }
+    let before = id(&t.get("/api/trash", &t.o()).await.v, "Recipes/Before.md");
+    let m = t.get("/api/trash", &t.m()).await;
+    assert_eq!((paths(&m.v), first(&m)), (vec!["Recipes/Pancakes.md".into()], ("by Owner".into(), false)));
+    assert_eq!(t.post("/api/trash/restore", &t.m(), json!({ "id": format!("Recipes/{before}") })).await.s, 404);
+
+    // A renamed folder keeps its trash; one moved in from elsewhere doesn't bring its own to view.
+    assert_eq!(t.post("/api/move", &t.o(), json!({ "from": "Recipes", "to": "Food" })).await.s, 200);
+    assert_eq!(paths(&t.get("/api/trash", &t.m()).await.v), ["Food/Pancakes.md"]);
+    assert_eq!(t.post("/api/move", &t.o(), json!({ "from": "Private", "to": "Food/Private" })).await.s, 200);
+    let o = t.get("/api/trash", &t.o()).await.v;
+    assert!(paths(&o).contains(&"Food/Private/Old.md".to_string()), "{o}");
+    let m = t.get("/api/trash", &t.m()).await.v;
+    assert_eq!(paths(&m), ["Food/Pancakes.md"]);
+    let pid = id(&m, "Food/Pancakes.md");
+
+    // No longer shared: no longer there.
+    let token = t.get("/api/shares", &t.o()).await.v[0]["token"].clone();
+    assert_eq!(t.post("/api/shares/items", &t.o(), json!({ "token": token, "remove": ["Food"] })).await.s, 200);
+    assert_eq!(paths(&t.get("/api/trash", &t.m()).await.v), Vec::<String>::new());
+    assert_eq!(t.post("/api/trash/restore", &t.m(), json!({ "id": pid })).await.s, 404);
+
+    // Maja's own trash: hers to empty.
+    assert_eq!(t.post("/api/delete", &t.m(), json!({ "path": "My notes/Page.md" })).await.s, 200);
+    assert_eq!(t.post("/api/trash/empty", &t.m(), json!({})).await.v["removed"], 1);
+    assert!(paths(&t.get("/api/trash", &t.o()).await.v).len() >= 3);
+}
+
+#[tokio::test]
+async fn trash_and_locked_folders() {
+    let t = setup("lockedtrash").await;
+    fs::create_dir_all(t.dir.join("Recipes/In/Safe")).unwrap();
+    fs::write(t.dir.join("Recipes/In/Safe/S.md"), "safe words").unwrap();
+    fs::write(t.dir.join("Recipes/In/Safe/T.md"), "safe words").unwrap();
+    standard(&t).await;
+    assert_eq!(t.post("/api/delete", &t.o(), json!({ "path": "Recipes/In/Safe/T.md" })).await.s, 200);
+    let r = t.post("/api/lock", &t.o(), json!({ "path": "Recipes/In/Safe", "password": "safe-pass" })).await;
+    assert_eq!(r.s, 200, "{}", r.body);
+    // What was deleted inside a locked folder is as closed as the folder.
+    for h in [t.m(), t.o()] {
+        assert_eq!(t.get("/api/trash", &h).await.v["items"], json!([]));
+    }
+    assert_eq!(t.post("/api/trash/empty", &t.o(), json!({})).await.v["removed"], 0);
+    // Deleting the folder around it would take the password off.
+    assert_eq!(t.post("/api/delete", &t.m(), json!({ "path": "Recipes/In" })).await.s, 423);
+    assert!(t.dir.join("Recipes/In/Safe/S.md").is_file());
 }
 
 /// Your own things move into a folder someone shares with you, and leave their past behind.

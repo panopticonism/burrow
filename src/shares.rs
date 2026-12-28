@@ -28,6 +28,34 @@ pub struct Item {
     pub path: String,
     pub is_dir: bool,
     pub perm: Perm,
+    /// When it was shared (unix ms, set on save): what others deleted before that isn't shown in
+    /// the recipient's trash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// Set `since` on the items that lack it, kept from `old` for an item that was there already.
+fn stamp(items: &mut [Item], old: &[Item], now: u64) -> bool {
+    let mut changed = false;
+    for i in items.iter_mut().filter(|i| i.since.is_none()) {
+        i.since = old.iter().find(|o| o.path == i.path).and_then(|o| o.since).or(Some(now));
+        changed = true;
+    }
+    changed
+}
+pub fn stamp_shares(next: &mut [Share], old: &[Share], now: u64) -> bool {
+    let mut changed = false;
+    for s in next {
+        changed |= stamp(&mut s.items, old.iter().find(|o| o.token == s.token).map_or(&[], |o| &o.items), now);
+    }
+    changed
+}
+pub fn stamp_grants(next: &mut [Grant], old: &[Grant], now: u64) -> bool {
+    let mut changed = false;
+    for s in next {
+        changed |= stamp(&mut s.items, old.iter().find(|o| o.id == s.id).map_or(&[], |o| &o.items), now);
+    }
+    changed
 }
 
 /// A share link. Two kinds share one record, told apart by `name`:
@@ -388,11 +416,13 @@ pub struct Root {
     pub by: Option<String>,
     /// Display name of who shares it ("you" for your own), for the UI.
     pub from: String,
+    /// When it was shared (`Item::since`).
+    pub since: Option<u64>,
 }
 
 impl Root {
     fn new(real: &str, label: String, file: bool, edit: bool, by: Option<&str>) -> Self {
-        Root { real: real.to_string(), label, file, edit, own: false, vault: false, incoming: false, by: by.map(str::to_string), from: String::new() }
+        Root { real: real.to_string(), label, file, edit, own: false, vault: false, incoming: false, by: by.map(str::to_string), from: String::new(), since: None }
     }
 
     /// The private space this root's notes live in (a user's), if any: what
@@ -473,6 +503,7 @@ fn source_roots(taken: &[(&str, &str)], sources: &[Source]) -> Vec<Root> {
             let s = &sources[whose[i]];
             let mut r = Root::new(&it.path, label, !it.is_dir, item_perm(&it.path, it.is_dir, it.perm) == Perm::Edit, s.by);
             r.from = s.from.to_string();
+            r.since = it.since;
             r
         })
         .collect()
@@ -500,11 +531,11 @@ impl Scope {
 
     pub fn for_share(s: &Share) -> Self {
         let by = s.by.as_deref();
-        let root = |path: &str, is_dir: bool, perm: Perm, label: String| Root::new(path, label, !is_dir, item_perm(path, is_dir, perm) == Perm::Edit, by);
+        let root = |path: &str, is_dir: bool, perm: Perm, label: String, since: Option<u64>| Root { since, ..Root::new(path, label, !is_dir, item_perm(path, is_dir, perm) == Perm::Edit, by) };
         let roots = if s.is_person() {
-            labeled(&s.items).into_iter().filter(|(i, _)| in_namespace(by, &i.path)).map(|(i, l)| root(&i.path, i.is_dir, i.perm, l)).collect()
+            labeled(&s.items).into_iter().filter(|(i, _)| in_namespace(by, &i.path)).map(|(i, l)| root(&i.path, i.is_dir, i.perm, l, i.since)).collect()
         } else {
-            vec![root(&s.path, s.is_dir, s.perm, String::new())]
+            vec![root(&s.path, s.is_dir, s.perm, String::new(), Some(s.created_at.saturating_mul(1000)))]
         };
         Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None, link_by: s.by.clone(), locked: Vec::new(), open: Vec::new(), remote: None }
     }

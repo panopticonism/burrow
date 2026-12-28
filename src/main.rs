@@ -174,9 +174,21 @@ fn build_state() -> AppState {
     let users_file = state_dir.join("users.json");
     let users = users::load(&users_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", users_file.display())));
     let shares_file = state_dir.join("shares.json");
-    let shares = shares::load(&shares_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", shares_file.display())));
+    let mut shares = shares::load(&shares_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", shares_file.display())));
     let grants_file = state_dir.join("grants.json");
-    let grants = shares::load_grants(&grants_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", grants_file.display())));
+    let mut grants = shares::load_grants(&grants_file).unwrap_or_else(|e| fail(format!("loading {}: {e}", grants_file.display())));
+    // items shared before 0.20.0 have no date: they count from now
+    let now = util::now_ms();
+    if shares::stamp_shares(&mut shares, &[], now)
+        && let Err(e) = shares::save(&shares_file, &shares)
+    {
+        fail(format!("writing {}: {e}", shares_file.display()));
+    }
+    if shares::stamp_grants(&mut grants, &[], now)
+        && let Err(e) = shares::save_grants(&grants_file, &grants)
+    {
+        fail(format!("writing {}: {e}", grants_file.display()));
+    }
     let secure = env::var("BURROW_SECURE_COOKIES").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes"));
     AppState {
         root,

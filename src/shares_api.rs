@@ -149,6 +149,7 @@ pub(crate) fn update_grants(st: &AppState, f: impl FnOnce(&mut Vec<Grant>) -> bo
     if !f(&mut next) {
         return Ok(false);
     }
+    shares::stamp_grants(&mut next, &guard, crate::util::now_ms());
     shares::save_grants(&st.grants_file, &next)?;
     *guard = next;
     Ok(true)
@@ -224,7 +225,7 @@ pub(crate) fn new_item(st: &AppState, path: String, perm: Perm) -> ApiResult<sha
     }
     // Plain files (images, PDFs…) can only be shared read-only.
     let perm = shares::item_perm(&path, is_dir, perm);
-    Ok(shares::Item { path, is_dir, perm })
+    Ok(shares::Item { path, is_dir, perm, since: None })
 }
 
 /// Add `item` to a person's items; an item already there gets the new perm.

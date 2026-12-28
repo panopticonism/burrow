@@ -463,18 +463,16 @@ async fn owner_only_endpoints() {
     }
     assert_eq!(t.get("/api/shares", &ck(&u)).await.v, json!([]));
     assert_eq!(t.get("/api/shares", &t.own()).await.v.as_array().unwrap().len(), 1);
-    let cases: [(&str, &str, Value); 8] = [
+    let cases: [(&str, &str, Value); 6] = [
         ("GET", "/api/users", Value::Null),
         ("POST", "/api/users", json!({ "username": "evil", "password": "evil-pass-1" })),
         ("POST", "/api/users/update", json!({ "id": "x", "password": "evil-pass-1" })),
         ("POST", "/api/users/delete", json!({ "id": "x" })),
         ("GET", "/api/settings", Value::Null),
         ("POST", "/api/settings", json!({ "signup": false })),
-        ("GET", "/api/trash", Value::Null),
-        ("POST", "/api/trash/empty", json!({})),
     ];
     for (m, p, b) in &cases {
-        for (who, want) in [(ck(&u), 403), (sh(&tok), if p.contains("trash") { 403 } else { 401 }), (anon(), 401)] {
+        for (who, want) in [(ck(&u), 403), (sh(&tok), 401), (anon(), 401)] {
             let r = if *m == "GET" { t.get(p, &who).await } else { t.post(p, &who, b.clone()).await };
             assert_eq!(r.s, want, "{m} {p} as {who:?}");
             assert!(!r.body.contains("maja-pass") && !r.body.contains("pbkdf2"));
@@ -731,8 +729,7 @@ async fn user_scope_on_every_endpoint() {
     assert!(entries.iter().any(|e| e.name == "My notes/Mine.md"));
     assert_eq!(t.get("/api/history?path=My%20notes%2FMine.md", &h).await.s, 200);
     assert_eq!(t.get("/api/history?path=Recipes%20(2)%2FOther.md", &h).await.s, 403);
-    // Trash is the owner's.
-    assert_eq!(t.get("/api/trash", &h).await.s, 403);
+    assert_eq!(t.get("/api/trash", &h).await.v["items"][0]["path"], "My notes/Sub/New.md");
     // Ola never sees Maja's space, and the other way round.
     let oh = ck(&t.login("ola", "ola-pass-12").await);
     let r = t.get("/api/tree", &oh).await;

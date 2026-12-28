@@ -678,6 +678,20 @@ mod tests {
         let id = r["id"].as_str().unwrap().to_string();
         let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/note?path=Trips/Rome.md"), &bck, "").await;
         assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        // What he deletes there, he can restore from here; deleting it for good is Anna's.
+        let call = |method: &'static str, path: String, body: Value| {
+            let (url, ck, path) = (bo_url.clone(), bo_ck.clone(), format!("/api/remote/{id}/{path}"));
+            async move {
+                let (s, _, b) = req(&url, method, &path, &[("Cookie", ck.as_str())], &if body.is_null() { String::new() } else { body.to_string() }).await;
+                (s, serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null))
+            }
+        };
+        assert_eq!(call("POST", "delete".into(), json!({ "path": "Trips/Rome.md" })).await.0, 200);
+        let (s, trash) = call("GET", "trash".into(), Value::Null).await;
+        assert_eq!((s, trash["items"][0]["path"].as_str(), trash["items"][0]["label"].as_str()), (200, Some("Trips/Rome.md"), Some("You")), "{trash}");
+        let tid = trash["items"][0]["id"].clone();
+        assert_eq!(call("POST", "trash/delete".into(), json!({ "id": tid })).await.0, 403);
+        assert_eq!(call("POST", "trash/restore".into(), json!({ "id": tid })).await, (200, json!({ "path": "Trips/Rome.md" })));
         // An invite Bo adds goes into that same share: one place for him, the invite used up.
         let inv = post(anna_url.clone(), "/api/shares", ah.clone(), json!({ "name": "Bo", "perm": "read", "items": [{ "path": "Diary.md" }] })).await["token"].as_str().unwrap().to_string();
         let r2 = post(bo_url.clone(), "/api/remote", bh.clone(), json!({ "op": "add", "url": format!("{anna_url}/s/{inv}") })).await;

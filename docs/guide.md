@@ -177,6 +177,8 @@ The clock button next to **Share** opens a page's history: earlier versions grou
 
 Deleted pages, folders and files go to the **Trash**, where you can preview them, restore them with their history, or delete them for good.
 
+Everyone has a Trash of their own. In a folder you share, whoever can delete can also restore: they see what was deleted there since you shared it, and who deleted it. Only you can delete those for good. What was deleted from a locked folder shows once you unlock it.
+
 ## Install as an app
 
 Burrow has light and dark themes and a phone layout with a toolbar above the keyboard. It's also an installable web app (PWA) with its own icon. On an iPhone or iPad, open it in Safari and tap **Share → Add to Home Screen**. On Android, Chrome's **⋮ → Add to home screen**. On a desktop, Chrome or Edge's install button in the address bar, or Safari's **File → Add to Dock**.
@@ -204,7 +206,7 @@ Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner a
 
 The same rules hold for every kind:
 - Each item has its own access, **Can view** or **Can edit** (files are always view-only). Change it with the dropdown, or remove it with **×** (with **Undo**).
-- In an edit folder, people can add, rename and delete pages; the items themselves stay fixed. Pages someone deletes from your folder go to your trash.
+- In an edit folder, people can add, rename and delete pages; the items themselves stay fixed. Pages someone deletes from your folder go to the trash, where they and you can restore them.
 - You share pages, folders and files, never all your notes at once (the owner's whole vault, a user's whole **My notes**). Links made that way by an older Burrow keep working until you revoke them.
 - Only the owner of an item can share it. Edit access to someone's folder doesn't let you share it, or anything in it: **Share** says "Only the owner can share this".
 - Version history shows each person's display name, and "You" for your own edits. A link visitor shows as "Shared link".

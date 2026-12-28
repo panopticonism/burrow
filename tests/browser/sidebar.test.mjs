@@ -113,4 +113,59 @@ test('from My notes to a folder someone shares, after a question', async () => {
   await app.key('Escape')
 })
 
+const del = async p => {
+  await app.ev(`document.querySelector(${JSON.stringify(row(p))}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 200 }))`)
+  await app.click('.menu-item', { text: 'Move to trash' })
+  await app.see(`!!document.querySelector('dialog[open]')`)
+  const said = await app.text('dialog[open]')
+  await press('Move to trash')
+  await until(() => !app.has(p))
+  return said
+}
+const trashed = () => app.ev(`[...document.querySelectorAll('.tr-row')].map(r => r.querySelector('.tr-name').textContent + ' | ' + r.querySelector('.tr-meta').textContent)`)
+const menuOf = async name => {
+  await app.ev(`[...document.querySelectorAll('.tr-row')].find(r => r.querySelector('.tr-name').textContent === ${JSON.stringify(name)}).querySelector('.tr-more').click()`)
+  const items = await app.ev(`[...document.querySelectorAll('.menu-item')].map(x => x.textContent)`)
+  await app.key('Escape')
+  return items
+}
+
+test('an account restores what was deleted, its own and in a shared folder', async () => {
+  await app.go('Work/Two.md')
+  assert.match(await del('Work/One.md'), /You can restore it from Trash in the sidebar, until Owner deletes it for good/)
+  assert.equal(await post('/api/delete', { path: 'My notes/Three.md' }), 200)
+  await app.click('.side-foot .side-btn', { text: 'Trash' })
+  await app.see(`[...document.querySelectorAll('.tr-row')].length >= 2`)
+  await app.shot('trash-member')
+  assert.equal(await app.ev(`document.querySelector('.sharebar').checkVisibility()`), false)
+  const list = await trashed()
+  assert.ok(list.includes('One | Work') && list.includes('Three | My notes'), list.join('\n'))
+  assert.deepEqual(await menuOf('One'), ['Preview', 'Restore'])
+  assert.deepEqual(await menuOf('Three'), ['Preview', 'Restore', 'Delete forever'])
+  await app.click('.tr-row .tr-name', { text: 'One' })
+  await app.see(`document.querySelector('.tr-doc')?.innerText.includes('mine and ours')`)
+  await app.shot('trash-preview')
+  await app.click('.tr-pacts .btn', { text: 'Restore' })
+  await until(() => app.has('Work/One.md'))
+  await app.see(`!!document.querySelector(${JSON.stringify(row('Work/One.md'))})`)
+})
+
+test('so does whoever has a link that may edit', async () => {
+  await post('/api/logout', {})
+  await app.login()
+  const token = await app.ev(`fetch('/api/shares', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: 'Work', perm: 'edit' }) }).then(r => r.json()).then(j => j.token)`)
+  await app.nav(`${app.base}s/${token}`)
+  await app.see(`!!document.querySelector(${JSON.stringify(row('Plan.md'))})`)
+  await app.ev(`document.querySelector(${JSON.stringify(row('Plan.md'))}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 90, clientY: 200 }))`)
+  await app.click('.menu-item', { text: 'Move to trash' }); await press('Move to trash')
+  await until(() => !app.has('Work/Plan.md'))
+  await app.click('.side-foot .side-btn', { text: 'Trash' })
+  await app.see(`document.querySelectorAll('.tr-row').length === 1`)
+  await app.shot('trash-link')
+  assert.doesNotMatch(await app.text('.trash'), /Empty trash/)
+  assert.deepEqual(await trashed(), ['Plan | All notes'])
+  await app.click('.tr-restore')
+  await until(() => app.has('Work/Plan.md'))
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))

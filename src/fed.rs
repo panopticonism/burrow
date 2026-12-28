@@ -976,6 +976,10 @@ const API: &[(&str, &str)] = &[
     ("POST", "/api/folder"),
     ("POST", "/api/move"),
     ("POST", "/api/delete"),
+    ("GET", "/api/trash"),
+    ("GET", "/api/trash/note"),
+    ("GET", "/api/trash/tree"),
+    ("POST", "/api/trash/restore"),
     ("POST", "/api/heading-renamed"),
     ("POST", "/api/upload"),
 ];

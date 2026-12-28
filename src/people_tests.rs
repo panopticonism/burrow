@@ -203,8 +203,8 @@ async fn visitor_info_and_tree() {
     let (_, all, body) = t.get("/api/tree?all=1", Some(&tok)).await;
     no_leak(&body);
     assert!(body.contains("Recipes/img/pic.png") && all[2]["kind"] == "note");
-    // Trash is owner-only.
-    assert_eq!(t.get("/api/trash", Some(&tok)).await.0, 403);
+    let (_, trash, _) = t.get("/api/trash", Some(&tok)).await;
+    assert_eq!(trash["items"], json!([]));
 }
 
 #[tokio::test]
@@ -554,7 +554,7 @@ fn shares_file_round_trip() {
         password: None,
         created_at: 1,
         name: Some("Maja".into()),
-        items: vec![Item { path: "Work".into(), is_dir: true, perm: Perm::Edit }],
+        items: vec![Item { path: "Work".into(), is_dir: true, perm: Perm::Edit, since: None }],
         by: None,
         claimed: None, to_remote: None,
         taken: None,

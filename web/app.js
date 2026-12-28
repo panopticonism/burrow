@@ -12,7 +12,7 @@ import { el, LOGO, I, fill, edges } from './dom.js';
 import { shareTitle, stem, isNotePath, label, isNote, base, isLead, leadOf, nodeIcon, isFile, encPath, inside, join, cleanName, leadExt, remap, lockOf, apiPath, fmtSize, pageName, shown, fileUrl, fileKind, typeLabel, KIND_ICON } from './paths.js';
 import { linkScore, relHref, resolveHref, resolveWikilink, resolveAnyWikilink } from './pagelinks.js';
 import { sharedMap, bySharer, acctOf, grantFor, isAccount, isPerson, shareKind, sharesItems, suggestPeople, usernameClean, displayName, usernameError, usernameFrom, passwordError } from './accounts.js';
-import { canShareAt, manageIn, othersAt, inRel, editAt, fromAt, owner, alterAt, itemEdit, itemOf, moveOk, handOver, histAt } from './access.js';
+import { canShareAt, manageIn, othersAt, inRel, editAt, fromAt, owner, hasTrash, alterAt, itemEdit, itemOf, moveOk, handOver, histAt } from './access.js';
 import { api, useInApi } from './api.js';
 import { closePop, ensureToasts, modal, field, askConfirm, toastErr, toast, openMenu, pop, tidyItems, placePop, avatar, copyText, dropdown } from './menus.js';
 import { offQueue, OFF_ME, offline, offFlush, offPrefetch, setOffline, offSet, offGet, offForget, offDone, offWaiting, offFlushing, offNote, offOn, useInOffline } from './offline.js';
@@ -363,11 +363,11 @@ function buildShell() {
       U.inboxBtn = el('button.side-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: e => IB.toggle(e.currentTarget) }, el('span', { html: I.inbox }), 'Inbox',
         U.inboxCount = el('span.side-count.ib-count', { hidden: true })),
       el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.people }), 'Sharing'),
-      !S.user && (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
-        U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' }))),
+      trashButton(),
       U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
+    share && hasTrash() && !S.remote && el('div.side-foot', {}, trashButton()),
     share && S.person && !S.remote && joinFoot(),
-    S.remote && el('div.side-foot', {}, el('a.side-btn', { href: '/' }, el('span.side-back', { html: I.back }), 'Back to my notes')));
+    S.remote && el('div.side-foot', {}, hasTrash() && trashButton(), el('a.side-btn', { href: '/' }, el('span.side-back', { html: I.back }), 'Back to my notes')));
   if (U.acctBtn) setAcct();
   if (!share) IB.start(IBC);
 
@@ -451,7 +451,7 @@ async function start() {
   if (!offline) setTimeout(() => offFlush().then(() => offPrefetch()), 1500);
   else { setOffline(false); setOffline(true); } // started without the server: say so
   const pend = S.pending; S.pending = null;
-  const wantSet = settingsRoute(), wantTrash = owner() ? trashRoute() : null, hash = wantTrash || wantSet ? null : parseHash();
+  const wantSet = settingsRoute(), wantTrash = hasTrash() ? trashRoute() : null, hash = wantTrash || wantSet ? null : parseHash();
   const first = hash || (pend && pend.path) || (S.fileShare ? (S.tree[0] || {}).path : null) || lsGet('last', null);
   // a user starts in My notes (its empty state when there's nothing yet), not on someone's shared page
   const target = first && (S.nodes.has(first) || first === hash || (pend && first === pend.path)) ? first : firstFile(S.user ? (S.nodes.get(S.home) || {}).children || [] : S.tree);
@@ -1220,18 +1220,17 @@ async function moveInto(list, dest) {
   toast(`Moved ${done.length === 1 ? `“${label(done[0][1], !!S.nodes.get(done[0][1])?.dir)}”` : done.length + ' items'} to “${into}”`);
 }
 
-// Where a deleted item goes: your own trash, or the trash of whoever shared its folder with you.
+// Everyone who can delete can restore; in a shared folder the item is kept by whoever shared it.
 function trashText(p) {
-  if (owner() && inRel(p) == null) return 'You can restore it from Trash in the sidebar.';
-  if (S.user && S.home && inside(p, S.home)) return 'It goes to a trash of your own, which the owner can’t see. It can’t be restored from Burrow yet.';
+  if (!S.token && !othersAt(p)) return 'You can restore it from Trash in the sidebar.';
   const from = fromAt(p);
-  return from ? `It goes to ${from}’s trash.` : 'The owner can restore it from their trash.';
+  return `You can restore it from Trash in the sidebar, until ${from || 'the owner'} deletes it for good.`;
 }
 async function del(paths) {
   const what = things(paths), n = S.nodes.get(paths[0]), inIt = paths.length > 1 ? (paths.some(p => S.nodes.get(p)?.dir) ? 'Everything inside them goes too. ' : '')
     : leadOf(n) ? 'The page and everything inside it go to the trash. ' : n.dir ? 'The folder and everything inside it go to the trash. ' : '';
   const where = [...new Set(paths.map(trashText))];
-  if (!await askConfirm({ title: `Move ${what} to the trash?`, body: inIt + (where.length === 1 ? where[0] : 'Each goes to the trash of whoever owns it.'), ok: 'Move to trash', danger: true })) return;
+  if (!await askConfirm({ title: `Move ${what} to the trash?`, body: inIt + (where.length === 1 ? where[0] : 'You can restore them from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
   let gone = 0;
   for (const p of paths) {
     const affected = cur && inside(cur.path, p);
@@ -2375,17 +2374,20 @@ let trashP = null, trashM = null;
 const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce(new URL('./trash.css', import.meta.url).href)]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
 // GET /api/trash is {retention_days, items}; older servers answered with the bare list.
 const trashItems = r => (Array.isArray(r) ? r : (r && Array.isArray(r.items) ? r.items : []));
+const trashButton = () => (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
+  U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' })));
 async function trashCount(list) {
-  if (!owner() || !U.trashCount) return;
+  if (!U.trashCount) return;
   let n;
-  try { n = trashItems(list || await api('GET', '/api/trash')).length; } catch { return; }
+  // a connected Burrow from before 0.20.0 has no trash for others
+  try { n = trashItems(list || await api('GET', '/api/trash')).length; } catch (e) { if (S.remote && e.status === 403) U.trashBtn.hidden = true; return; }
   if (!U.trashCount) return;
   U.trashCount.textContent = n ? String(n) : '';
   U.trashCount.hidden = !n;
   U.trashBtn.setAttribute('aria-label', n ? `Trash, ${n} item${n === 1 ? '' : 's'}` : 'Trash');
 }
 async function openTrash(route) {
-  if (!S.started || !owner()) return;
+  if (!S.started || !hasTrash() || !U.trashBtn) return;
   const seq = ++openSeq;
   if (document.activeElement === U.title) await commitTitle(); // a rename typed here is this page's
   await flush();
@@ -2403,6 +2405,7 @@ async function openTrash(route) {
   if (U.shareBtn) U.shareBtn.hidden = true; // nothing to share on the Trash page
   if (U.histBtn) U.histBtn.hidden = true;
   if (U.pageBtn) U.pageBtn.hidden = true; // nor to print or export
+  if (!S.token) setShareBar(null);
   trashCrumbs([{ text: 'Trash' }]);
   S.inTrash = true; U.trash.hidden = false;
   U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page');
@@ -2444,6 +2447,9 @@ const TRASH_CTX = {
   scroller: () => U.scroll,
   crumbs: trashCrumbs,
   items: trashItems,
+  get guest() { return !!S.token; },
+  // where an item was, as the sidebar shows it
+  folder: p => (inRel(parentOf(p)) ?? parentOf(p)),
   count: list => trashCount(list),
   // After a restore: the tree, bases and the count follow.
   async restored() { propsChanged(); try { await loadTree(); } catch {} },
@@ -2609,7 +2615,7 @@ window.addEventListener('hashchange', () => {
   const tr = trashRoute();
   const sr = settingsRoute();
   if (sr) { if (!S.token) S.inSettings && setM ? setM.show(sr.tab) : openSettings(sr.tab, true); return; }
-  if (tr) { if (owner()) S.inTrash && trashM ? trashM.show(tr) : openTrash(tr); return; }
+  if (tr) { if (hasTrash()) S.inTrash && trashM ? trashM.show(tr) : openTrash(tr); return; }
   // Back and Forward come here: the page goes back to where it was left
   if (p && (!cur || p !== cur.path)) openPath(p, { replace: true }).then(() => restorePos(p, LEFT.get(p)));
   else if (!p && (S.inSettings || S.inTrash)) showEmpty();

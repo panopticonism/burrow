@@ -42,6 +42,7 @@ pub(crate) fn update_shares(st: &AppState, f: impl FnOnce(&mut Vec<Share>) -> bo
     if !f(&mut next) {
         return Ok(false);
     }
+    shares::stamp_shares(&mut next, &guard, crate::util::now_ms());
     shares::save(&st.shares_file, &next)?;
     *guard = next;
     Ok(true)
@@ -611,6 +612,9 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
     let spaces: Vec<String> = st.users.lock().unwrap().users.iter().map(|u| crate::users::space_of(&u.id)).collect();
     let updated = crate::links::after_move(&st.root, from, to, &spaces);
     history::moved(&st.root, from, to);
+    if meta.is_dir() {
+        crate::trash::after_move(st, from, to);
+    }
     Ok(updated)
 }
 
@@ -672,6 +676,10 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
     if !scope.can_manage_at(&real) {
         return Err(ApiError::forbidden("not allowed"));
     }
+    // a folder still locked inside it would lose its password in the trash
+    if let Some(l) = scope.locked.iter().find(|l| notes::is_at_or_under(l, &real)) {
+        return Err(ApiError::new(axum::http::StatusCode::LOCKED, format!("locked:{}", scope.to_client(l).unwrap_or_default())));
+    }
     let by = Writer::from_scope(&scope).by;
     blocking(move || {
         // an empty folder has nothing worth keeping in the trash: it just goes
@@ -705,7 +713,8 @@ fn trash_real(st: &AppState, real: &str, by: &str) -> ApiResult<std::path::PathB
         Some(id) => crate::trash::user_trash(st, id),
         None => st.trash.clone(),
     };
-    let dest = crate::trash::move_in(&trash, real, &abs, by)?;
+    let private = st.locks.all(st).iter().any(|l| notes::is_at_or_under(&l.path, real) || notes::is_at_or_under(real, &l.path));
+    let dest = crate::trash::move_in(&trash, real, &abs, by, private)?;
     history::trashed(&st.root, real, &dest);
     update_shares(st, |v| shares::drop_under(v, real))?;
     crate::locks::after_delete(st, real);

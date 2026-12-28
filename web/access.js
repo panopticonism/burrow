@@ -31,5 +31,7 @@ export const othersAt = p => (S.user ? !inside(p, S.home) : inRel(p) != null);
 export const canShareAt = p => !S.token && ownsPath(p, { user: S.user, home: S.home, inRoot: S.inRoot });
 // who shared the item at `p` with you ('' when unknown)
 export const fromAt = p => { const it = itemOf(p); return it && it.from && it.from !== 'you' ? it.from : ''; };
+// a trash to open: every account, and a link that may delete something
+export const hasTrash = () => !S.token || S.canManage;
 // the owner's own app (not a share link, not a user account)
 export const owner = () => !S.token && !S.user;

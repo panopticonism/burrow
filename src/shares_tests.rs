@@ -205,7 +205,7 @@ fn person(items: &[(&str, bool, Perm)]) -> Share {
         password: None,
         created_at: 0,
         name: Some("Maja".into()),
-        items: items.iter().map(|&(p, d, perm)| Item { path: p.into(), is_dir: d, perm }).collect(),
+        items: items.iter().map(|&(p, d, perm)| Item { path: p.into(), is_dir: d, perm, since: None }).collect(),
         by: None,
         claimed: None, to_remote: None,
         taken: None,

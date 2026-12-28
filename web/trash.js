@@ -23,10 +23,12 @@ const noMd = n => n.replace(/\.md$/i, '')
 export const display = it => (!it.is_dir && isNote(it.name) ? noMd(it.name) : it.name)
 const itemsText = n => n + (n === 1 ? ' item' : ' items')
 const UNKNOWN = 'Original location unknown'
-// Who deleted it, when not the owner: a user by name ("by Maja", from the server's label), else a shared link.
-export const byText = it => (!it.by || it.by === 'owner' ? null : /^by /.test(it.label || '') ? it.label : 'by a shared link')
+// Who deleted it, when not you: an account by name ("by Maja", from the server's label), else a shared link.
+export const byText = it => (!it.label || it.label === 'You' ? null : /^by /.test(it.label) ? it.label : 'by a shared link')
 const UNKNOWN_TIP = 'Deleted before Burrow recorded where items came from. It will be restored at the top level.'
-const folderOf = it => (it.legacy ? UNKNOWN : parentOf(it.path) || 'All notes')
+const folderOf = it => (it.legacy ? UNKNOWN : T.ctx.folder(it.path) || 'All notes')
+// yours to delete for good (in a shared folder that's for whoever shared it)
+const own = it => it.own !== false
 // Whole days left before retention erases an item (null: kept until deleted).
 export function daysLeft(it, days, now = Date.now()) {
   if (!days) return null
@@ -78,13 +80,15 @@ export function open(ctx, host, route) {
   })
   x.emptyBtn = el('button.btn.small.danger', { type: 'button', text: 'Empty trash', disabled: true, onclick: askEmpty })
   x.searchWrap = el('label.tr-search-wrap', { hidden: true }, el('span.tr-search-ico', { html: I.search }), x.search)
-  x.sub = el('p.tr-sub', { text: 'Deleted pages and files stay here until you delete them forever.' })
+  const kept = `Deleted pages and files stay here until ${ctx.guest ? 'whoever shared them deletes' : 'you delete'} them forever.`
+  x.sub = el('p.tr-sub', { text: kept })
+  x.kept = kept
   x.summary = el('p.tr-summary', { hidden: true, 'aria-live': 'polite' })
   x.listEl = el('div.tr-list')
   x.listView = el('div.tr-listview', {},
     el('header.tr-head', {},
       el('div.tr-titles', {}, el('h1.tr-h1', { text: 'Trash', tabindex: '-1' }), x.sub),
-      el('div.tr-tools', {}, x.searchWrap, x.emptyBtn)),
+      el('div.tr-tools', {}, x.searchWrap, ctx.guest ? null : x.emptyBtn)),
     x.summary, x.listEl)
   x.prevView = el('div.tr-prev', { hidden: true, tabindex: '-1' })
   x.root = el('section.trash', { 'aria-label': 'Trash' }, x.listView, x.prevView)
@@ -170,7 +174,7 @@ async function load(quiet) {
   x.days = (r && !Array.isArray(r) && +r.retention_days) || 0
   x.sub.textContent = x.days
     ? `Deleted pages and files are kept for ${x.days} day${x.days === 1 ? '' : 's'}, then deleted forever.`
-    : 'Deleted pages and files stay here until you delete them forever.'
+    : x.kept
   x.ctx.count(x.list)
   draw()
   // The previewed item left the trash (restored or deleted elsewhere).
@@ -191,7 +195,7 @@ function draw() {
   const x = T, { el, I } = x.ctx
   if (!x.list) return
   const had = x.listEl.contains(document.activeElement), idx = rows().findIndex(r => r.dataset.id === x.focus)
-  x.emptyBtn.disabled = !x.list.length
+  x.emptyBtn.disabled = !x.list.some(own)
   x.searchWrap.hidden = !x.list.length
   x.summary.textContent = summary()
   x.summary.hidden = !x.list.length
@@ -239,7 +243,7 @@ function row(it, el, I) {
     el('span.tr-main', {},
       el('span.tr-name', { text: name, title: name }),
       el('span.tr-meta', {},
-        el('span.tr-from' + (it.legacy ? '.unknown' : ''), { text: from, title: it.legacy ? UNKNOWN_TIP : it.path }),
+        el('span.tr-from' + (it.legacy ? '.unknown' : ''), { text: from, title: it.legacy ? UNKNOWN_TIP : from }),
         by && el('span', { text: by }),
         left && el('span.tr-left' + (daysLeft(it, x.days) <= 3 ? '.soon' : ''), { text: left })),
       el('span.tr-mwhen', { text: when + ' · ' + size })),
@@ -253,8 +257,7 @@ function menuFor(it, anchor, at) {
   T.ctx.menu([
     ...(it.is_dir || isNote(it.name) ? [['Preview', () => go(routeFor(it))]] : []),
     ['Restore', () => restore(it)],
-    null,
-    ['Delete forever', () => askDelete(it), 'danger'],
+    ...(own(it) ? [null, ['Delete forever', () => askDelete(it), 'danger']] : []),
   ], anchor, at)
 }
 
@@ -289,7 +292,7 @@ function onKey(e) {
   else if (e.key === 'End') to(all.length - 1)
   else if (e.key === 'Enter' || e.key === ' ') { if (it) go(routeFor(it)) }
   // Delete, or the Mac keyboard's delete key (Backspace).
-  else if (e.key === 'Delete' || e.key === 'Backspace') { if (it) askDelete(it) }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { if (it && own(it)) askDelete(it) }
   else return
   e.preventDefault()
 }
@@ -330,9 +333,9 @@ async function askDelete(it) {
 }
 
 async function askEmpty() {
-  const x = T, { ctx } = x, n = x.list ? x.list.length : 0
+  const x = T, { ctx } = x, n = x.list ? x.list.filter(own).length : 0
   if (!n) return
-  if (!await ctx.askConfirm({ title: 'Empty the trash?', body: `${n === 1 ? 'The item' : `All ${n} items`} in the trash will be erased from the server, with ${n === 1 ? 'its' : 'their'} version history. This can’t be undone.`, ok: 'Empty trash', danger: true })) return
+  if (!await ctx.askConfirm({ title: 'Empty the trash?', body: `${n === 1 ? 'The item' : `All ${n} items`} in the trash will be erased from the server, with ${n === 1 ? 'its' : 'their'} version history. This can’t be undone.${n < x.list.length ? ' What was deleted in folders others share with you stays.' : ''}`, ok: 'Empty trash', danger: true })) return
   try { await ctx.api('POST', '/api/trash/empty', {}) }
   catch (e) { ctx.toastErr(e, 'Couldn’t empty the trash: ' + e.message); if (T === x) load(true); return }
   ctx.toast('Trash emptied')
@@ -384,7 +387,7 @@ async function preview(it, inner) {
   const x = T, { el, I, api, fileKind, typeLabel, fmtSize, KIND_ICON } = x.ctx
   const name = display(it)
   const restoreBtn = el('button.btn.small.primary', { type: 'button', 'data-label': it.is_dir ? 'Restore folder' : 'Restore', text: it.is_dir ? 'Restore folder' : 'Restore', onclick: e => restore(it, e.currentTarget) })
-  const more = el('button.icon-btn.tr-pmore', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more, onclick: e => x.ctx.menu([['Restore', () => restore(it)], null, ['Delete forever', () => askDelete(it), 'danger']], e.currentTarget) })
+  const more = own(it) && el('button.icon-btn.tr-pmore', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more, onclick: e => x.ctx.menu([['Restore', () => restore(it)], null, ['Delete forever', () => askDelete(it), 'danger']], e.currentTarget) })
   const backLabel = inner ? 'Back to ' + name : 'Back to the trash'
   const backBtn = el('button.icon-btn.tr-back', { type: 'button', title: backLabel, 'aria-label': backLabel, html: I.back, onclick: back })
   const title = inner ? noMd(base(inner)) : name
@@ -400,7 +403,7 @@ async function preview(it, inner) {
   const head = el('header.tr-phead', {}, backBtn,
     el('span.tr-pico.k-' + (inner ? 'note' : kindOf(it)), { html: inner ? I.page : icon(it) }),
     el('div.tr-ptitles', {}, inner && el('p.tr-pcrumbs', { text: [name, ...parentOf(inner).split('/').filter(Boolean)].join(' / ') }), el('h1.tr-pname', { text: title, title }), el('p.tr-pmeta', { text: meta, title: it.legacy ? UNKNOWN_TIP : null })),
-    el('div.tr-pacts', {}, restoreBtn, more))
+    el('div.tr-pacts', {}, restoreBtn, more || null))
   const body = el('div.tr-pbody', {}, el('p.tr-note', { text: 'Loading…' }))
   const plainFile = !it.is_dir && !isNote(it.name)
   const ro = !plainFile && el('p.tr-ro', {}, el('span', { html: I.noEdit }), it.is_dir && !inner ? 'This folder is in the trash. Restore it to work with what’s inside.' : 'In the trash: read-only. Restore it to edit.')
