@@ -351,8 +351,9 @@ a.side-btn, a.btn { text-decoration: none; }
 }
 .fv-img img { display: block; max-width: 100%; max-height: calc(100vh - 220px); object-fit: contain; }
 .fv-img.can-zoom img { cursor: zoom-in; }
-.fv-img.zoomed { display: block; overflow: auto; max-height: calc(100vh - 200px); }
-.fv-img.zoomed img { max-width: none; max-height: none; cursor: zoom-out; }
+.fv-img.zoomed { display: block; place-items: start; overflow: auto; max-height: calc(100vh - 200px); }
+.fv-img.zoomed img { max-width: none; max-height: none; cursor: grab; }
+.fv-img.dragging img { cursor: grabbing; }
 .fv-pdf { display: block; width: 100%; height: calc(100vh - 200px); min-height: 360px; border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); }
 .fv-media audio { width: 100%; }
 .fv-media video { display: block; width: 100%; max-height: calc(100vh - 220px); border-radius: 8px; background: #000; }

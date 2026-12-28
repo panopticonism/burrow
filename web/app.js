@@ -1968,12 +1968,35 @@ function renderViewer() {
   U.baseSrc = null;
   let body;
   if (kind === 'image') {
-    const img = el('img', { src: f.url, alt: f.name, decoding: 'async' });
+    const img = el('img', { src: f.url, alt: f.name, decoding: 'async', draggable: 'false' });
     body = el('div.fv-img', { title: 'Click to zoom' }, img);
     const fit = () => body.classList.toggle('can-zoom', img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1 || body.classList.contains('zoomed'));
     img.addEventListener('load', fit);
     img.addEventListener('error', () => body.replaceWith(fileCard(f, 'This image couldn’t be loaded.')));
-    img.addEventListener('click', () => { if (!body.classList.contains('can-zoom')) return; body.classList.toggle('zoomed'); body.title = body.classList.contains('zoomed') ? 'Click to fit' : 'Click to zoom'; });
+    // enlarged, it's dragged around with the mouse; a touch scrolls it by itself
+    let from = null, dragged = false;
+    img.addEventListener('pointerdown', e => {
+      dragged = false;
+      if (e.pointerType === 'touch' || e.button || !body.classList.contains('zoomed')) return;
+      from = { x: e.clientX, y: e.clientY, left: body.scrollLeft, top: body.scrollTop };
+      img.setPointerCapture(e.pointerId);
+    });
+    img.addEventListener('pointermove', e => {
+      if (!from) return;
+      const dx = e.clientX - from.x, dy = e.clientY - from.y;
+      if (!dragged && Math.hypot(dx, dy) < 4) return;
+      dragged = true;
+      body.classList.add('dragging');
+      body.scrollTo(from.left - dx, from.top - dy);
+    });
+    for (const end of ['pointerup', 'pointercancel']) img.addEventListener(end, () => { from = null; body.classList.remove('dragging'); });
+    img.addEventListener('click', e => {
+      if (dragged || !body.classList.contains('can-zoom')) return;
+      const r = img.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+      const on = body.classList.toggle('zoomed');
+      body.title = on ? 'Drag to move, click to fit' : 'Click to zoom';
+      if (on) body.scrollTo(fx * img.offsetWidth - body.clientWidth / 2, fy * img.offsetHeight - body.clientHeight / 2);
+    });
   } else if (kind === 'pdf') {
     body = el('iframe.fv-pdf', { src: f.url, title: f.name });
   } else if (kind === 'audio') {
