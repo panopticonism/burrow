@@ -45,6 +45,50 @@ test('edited offline, left and opened again still offline: the edit is there, an
   await saved('B.md', 'original offline\n')
 })
 
+// answers to `what` (a test on the method and the address) take `ms` to arrive
+const slow = (what, ms) => app.ev(`window.realFetch ??= fetch; window.fetch = async (u, o) => { const r = await realFetch(u, o); if ((${what})(o?.method || 'GET', String(u))) { window.held = true; await new Promise(ok => setTimeout(ok, ${ms})) } return r }`)
+const unslow = () => app.ev(`window.fetch = realFetch; delete window.held`)
+const asks = () => app.ev(`!!document.querySelector('.banner:not([hidden])')`)
+
+test('typing while the offline edit is being sent: all of it is saved', async () => {
+  await editOffline('Sending.md')
+  await app.start(); await app.login()
+  await slow(`(m, u) => m === 'PUT' && u.includes('/api/note')`, 2500)
+  await back()
+  await app.see('window.held')
+  await edit('original offline', ' and later')
+  await saved('Sending.md', 'original offline and later\n')
+  assert.equal(await asks(), false)
+  await unslow()
+  await until(async () => !Object.keys(await queue()).length, 'nothing left waiting')
+  assert.deepEqual(app.list().filter(n => n.includes('offline copy')), [])
+})
+
+test('the edit arrived but its answer was lost: typing on is no conflict', async () => {
+  await editOffline('Lost.md')
+  app.write('Lost.md', 'original offline\n')
+  await app.start(); await app.login()
+  await edit('original offline', ' and later')
+  await saved('Lost.md', 'original offline and later\n')
+  assert.equal(await asks(), false)
+})
+
+test('typing as the page refreshes from the server: what was typed stays', async () => {
+  app.write('Fresh.md', TEXT)
+  await app.go('Fresh.md', { fresh: true })
+  app.write('Fresh.md', 'original, from the phone\n')
+  await slow(`(m, u) => /api\\/note\\?/.test(u)`, 1500)
+  await app.ev(`document.activeElement?.blur(); document.dispatchEvent(new Event('visibilitychange'))`)
+  await app.see('window.held')
+  await edit('original', ' typed')
+  await app.see(`!!document.querySelector('.banner:not([hidden])')`)
+  await sleep(1500)
+  assert.match(await app.text(), /original typed/)
+  await unslow()
+  await app.ev(`[...document.querySelectorAll('.banner button')].find(b => b.textContent.startsWith('Keep mine')).click()`)
+  await saved('Fresh.md', 'original typed\n')
+})
+
 test('changed on the server meanwhile: opening the page asks, and Keep mine keeps the edit', async () => {
   await editOffline('C.md')
   app.write('C.md', 'from the phone\n')

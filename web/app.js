@@ -1640,7 +1640,12 @@ async function doSave() {
   const c = cur;
   if (!c || !c.dirty || c.conflict || !editAt(c.path) || !editor) return;
   if (S.moving) { clearTimeout(saveTimer); saveTimer = setTimeout(save, 300); return; }
-  const seq = c.seq, content = editor.markdown();
+  if (offFlushing && offWaiting(c.path)) {
+    // its offline edit is on the way: this save goes on from the version that gives
+    await offFlushing;
+    if (c !== cur || c.conflict || !editor) return;
+  }
+  const seq = c.seq, content = editor.markdown(), waiting = offWaiting(c.path);
   if (content === c.saved && !c.force) { c.dirty = false; setStatus(''); return; }
   setStatus('Saving…');
   try {
@@ -1657,6 +1662,12 @@ async function doSave() {
     else { clearTimeout(saveTimer); saveTimer = setTimeout(save, 700); }
   } catch (e) {
     if (c !== cur) return;
+    if (e.status === 409 && waiting && e.message !== 'deleted') {
+      // the server may have this device's own last save, its answer lost: not a conflict
+      const n = await api('GET', '/api/note?path=' + encodeURIComponent(c.path)).catch(() => null);
+      if (c !== cur) return;
+      if (n && n.version !== c.version && n.content === waiting.content) { c.version = n.version; c.saved = n.content; offDone(c.path); return doSave(); }
+    }
     if (e.status === 409) { c.conflict = true; setStatus('Not saved', 'err'); banner(e.message === 'deleted' ? 'deleted' : 'conflict'); }
     else if (e.status === 401) setStatus('Not saved', 'err');
     else if (e.status === 403) { setStatus('Read only', 'err'); toastErr(e, 'You don’t have permission to edit this page.'); }
@@ -1694,10 +1705,11 @@ async function flush() {
 
 async function reloadNote() {
   const c = cur; if (!c) return;
+  const seq = c.seq;
   let r;
   try { [r] = await Promise.all([api('GET', '/api/note?path=' + encodeURIComponent(c.path)), fetchRefs(c.path)]); }
   catch (e) { if (e.status === 404) { toast('This page was deleted elsewhere.', 'err'); closeNote(); loadTree().catch(() => {}); } else toastErr(e); return; }
-  if (c !== cur) return;
+  if (c !== cur || c.seq !== seq) return; // typed meanwhile: that text stays, and its save asks
   const top = U.scroll.scrollTop;
   loading = true;
   try { editor.load(r.content); c.saved = editor.markdown(); } finally { loading = false; }

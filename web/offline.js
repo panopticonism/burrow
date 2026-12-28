@@ -59,7 +59,9 @@ export function offFlush() {
   return (offFlushing ??= (async () => {
     const q = offGet('q', {});
     let sent = 0;
-    for (const [path, it] of Object.entries(q)) {
+    for (const path of Object.keys(q)) {
+      const it = offWaiting(path); // sent by its page's own save since?
+      if (!it) continue;
       if (cur && cur.path === path && (cur.dirty || saveP)) continue; // the open page's own save sends it
       try {
         const r = await api('PUT', '/api/note', { path, content: it.content, version: it.base });
