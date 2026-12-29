@@ -282,7 +282,7 @@ fn ask_all(st: &AppState, me: &str, path: &str, query: &str) -> Vec<(RemoteShare
                 sc.spawn(move || {
                     let peer = st.fed.peer(&r.peer)?;
                     let args = json!({ "token": r.token, "session": r.session, "method": "GET", "path": path, "query": query, "who": who, "username": username, "account": me });
-                    let v = fed::call(st, &peer, "api", args).ok()?;
+                    let v = fed::call_soon(st, &peer, "api", args).ok()?;
                     if v["status"] != json!(200) {
                         return None;
                     }
@@ -444,6 +444,7 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     let (username, who) = who(&st, &me);
     let args = json!({
         "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who, "username": username, "account": me,
+        "etag": headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).filter(|_| rest == "file"),
         "type": headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json"),
         "body": (!body.is_empty()).then(|| crate::push::b64e(&body)),
     });
@@ -451,10 +452,14 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     let v = blocking(move || fed::call(&st2, &p2, "api", args).map_err(|e| call_err(e, &p2))).await?;
     let status = StatusCode::from_u16(v["status"].as_u64().unwrap_or(502) as u16).unwrap_or(StatusCode::BAD_GATEWAY);
     let bytes = v["body"].as_str().and_then(crate::push::b64d).unwrap_or_default();
-    if let (Some(name), true) = (file_name, status.is_success()) {
+    if let (Some(name), true) = (file_name, status.is_success() || status == StatusCode::NOT_MODIFIED) {
         // a file: its type from our own list by its name, never what the other Burrow said
         let name = name.rsplit('/').next().unwrap_or("file").to_string();
-        return Ok((status, crate::files::file_headers(&name, download), bytes).into_response());
+        let mut h = crate::files::file_headers(&name, download);
+        if let Some(tag) = v["etag"].as_str().filter(|t| t.len() <= 100).and_then(|t| header::HeaderValue::from_str(t).ok()) {
+            h.insert(header::ETAG, tag);
+        }
+        return Ok((status, h, bytes).into_response());
     }
     // JSON only: anything else is refused
     if !bytes.is_empty() && serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_err() {

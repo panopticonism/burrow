@@ -752,8 +752,8 @@ pub async fn lookup(State(st): St, headers: HeaderMap, J(b): J<LookupBody>) -> A
     v["remote"] = blocking(move || {
         let mut out = Vec::new();
         if crate::users::clean_username(&t2).is_ok_and(|u| u == t2) {
-            for p in st2.fed.peers() {
-                if let Ok(r) = crate::fed::call(&st2, &p, "lookup", json!({ "username": t2 }))
+            for (p, r) in crate::fed::ask_peers(&st2, "lookup", &json!({ "username": t2 })) {
+                if let Ok(r) = r
                     && r["exists"] == json!(true)
                 {
                     let name = crate::fed::person_name(r["name"].as_str().unwrap_or(""));
