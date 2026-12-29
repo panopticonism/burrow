@@ -196,6 +196,11 @@ fn account_of(st: &AppState, w: &Writer) -> Option<String> {
     st.users.lock().unwrap().user_of_writer(&w.by).map(|u| u.id.clone())
 }
 
+/// Whether page `real` is in a password-locked folder (locked to everyone who hasn't unlocked it).
+fn under_lock(st: &AppState, real: &str) -> bool {
+    st.locks.all(st).iter().any(|l| crate::notes::is_at_or_under(real, &l.path))
+}
+
 /// The caller's own account (the inbox is for accounts only).
 fn caller_account(scope: &Scope) -> ApiResult<String> {
     if scope.is_owner() {
@@ -371,7 +376,8 @@ fn deliver(st: &AppState, to: &str, n: Notice) {
         "accepted" => format!("{who} accepted your invite to {page_title}"),
         _ => format!("{who} mentioned you in {page_title}"),
     };
-    crate::push::send(st, to, json!({ "title": title, "body": n.text, "url": url, "tag": n.id }));
+    let body = if under_lock(st, &n.path) { "" } else { &n.text };
+    crate::push::send(st, to, json!({ "title": title, "body": body, "url": url, "tag": n.id }));
 }
 
 /// How `to` sees the writer's name (their own: "You").
@@ -422,6 +428,10 @@ fn who_out(st: &AppState, w: &Writer) -> String {
 /// Mentions in `new` (not in `old`) of people on connected Burrows: their Burrow puts a notice in
 /// their inbox that opens the page there. Not the writer themselves.
 fn notify_remote(st: &AppState, real: &str, old: &str, new: &str, kind: &str, text_of: impl Fn(&str) -> String, w: &Writer) {
+    // nobody can unlock a folder from another Burrow
+    if under_lock(st, real) {
+        return;
+    }
     let shares = st.shares.lock().unwrap().clone();
     let users = st.users.lock().unwrap().clone();
     let had: HashSet<String> = mentions(old).into_iter().filter_map(|(n, _)| remote_of(&shares, &users, real, &n)).map(|s| s.token).collect();
@@ -683,7 +693,7 @@ pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
                 }
                 let page = (!n.path.is_empty()).then(|| scope.to_client(&n.path)).flatten();
                 json!({
-                    "id": n.id, "kind": n.kind, "page": page, "title": n.title.clone().unwrap_or_else(|| title_of(&n.path)), "at": n.at, "text": n.text, "when": n.when, "read": n.read,
+                    "id": n.id, "kind": n.kind, "page": page, "title": n.title.clone().unwrap_or_else(|| title_of(&n.path)), "at": n.at, "text": if scope.hidden(&n.path) { "" } else { &n.text }, "when": n.when, "read": n.read,
                     "who": n.who.clone().or_else(|| n.by.as_ref().map(|w| who_for(&st, w, &acct))),
                 })
             })
