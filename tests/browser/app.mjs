@@ -41,6 +41,7 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
   const port = await freePort()
   let server = null, away = false, stopped = false
   const start = async (env = {}) => {
+    if (!stopped && server) return
     stopped = false
     server = spawn(BIN, { env: { PATH: process.env.PATH, BURROW_NOTES_DIR: notes, BURROW_ADDR: `127.0.0.1:${port}`, BURROW_PASSWORD: PW, ...env }, stdio: ['ignore', 'ignore', 'inherit'] })
     await until(() => fetch(`http://127.0.0.1:${port}/healthz`).then(r => r.ok, () => false), 'the server answers')
@@ -63,7 +64,10 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
   let seq = 0
 
   // ---- the page
-  const see = (code, ms) => until(() => ev(code).catch(() => false), code, ms)
+  const see = (code, ms) => until(() => ev(code).catch(() => false), code, ms).catch(async e => {
+    const said = await ev(`document.querySelector('.toasts')?.innerText`).catch(() => '')
+    throw said ? new Error(`${e.message}\n  the app says: ${said}`) : e
+  })
   const load = async (url = '') => {
     await ev('window.__old = 1').catch(() => {})
     await page.nav(base + '?' + ++seq + url)

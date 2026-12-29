@@ -7,7 +7,7 @@ let app
 const TEXT = 'original\n'
 before(async () => { app = await open({ 'Other.md': 'other page\n' }) })
 after(() => app?.close())
-beforeEach(() => app.gateway(false))
+beforeEach(async () => { app.gateway(false); await app.start() }) // a failed test may have left it stopped
 
 const queue = () => app.ev(`JSON.parse(localStorage.getItem('burrow:off:q') || '{}')`)
 const saved = (p, want) => until(() => app.read(p) === want, `${p} is ${JSON.stringify(want)}`).catch(e => { throw new Error(`${e.message}\n  got ${JSON.stringify(app.read(p))}`) })
