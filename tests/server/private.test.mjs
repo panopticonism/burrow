@@ -198,3 +198,15 @@ test('a mention inside a password-locked folder tells nobody what it says', asyn
   assert.doesNotMatch(await inbox(ivy), /zebra/)
   assert.doesNotMatch(await inbox(jon), /zebra/)
 })
+
+test('changing pages names nothing locked, and nobody’s username', async () => {
+  anna.put('Team/A.md', '# Head')
+  anna.put('Team/Shut/Zebra.md', '[[A]] [[A#Head]]')
+  await anna.owner.post('/api/shares', { to_username: 'ivy', perm: 'edit', items: [{ path: 'Team' }] })
+  await lock(anna.owner, 'Team/Shut')
+  const ivy = await anna.login('ivy')
+  assert.doesNotMatch((await ivy.raw('POST', '/api/heading-renamed', { path: 'Team/A.md', from: 'Head', to: 'Top' })).text, /Zebra/)
+  assert.doesNotMatch((await ivy.raw('POST', '/api/move', { from: 'Team/A.md', to: 'Team/B.md' })).text, /Zebra/)
+  const say = username => ivy.raw('POST', '/api/mention', { path: 'Team/B.md', username }).then(r => [r.status, r.text])
+  assert.deepEqual(await say('gus'), await say('nobody-here'))
+})

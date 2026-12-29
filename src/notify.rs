@@ -847,7 +847,7 @@ pub async fn mention(State(st): St, headers: HeaderMap, J(b): J<MentionBody>) ->
     let w = Writer::from_scope(&scope);
     let v = blocking(move || {
         let text = fs::read_to_string(crate::notes::resolve(&st.root, &real)?).map_err(|_| ApiError::not_found("not found"))?;
-        let acct = st.users.lock().unwrap().account(&b.username).ok_or_else(|| ApiError::not_found("no such person"))?;
+        let Some(acct) = st.users.lock().unwrap().account(&b.username) else { return Ok(json!({ "sent": false })) };
         let line = {
             let users = st.users.lock().unwrap();
             mentions(&text).into_iter().find(|(n, _)| resolve(&users, n).as_deref() == Some(acct.as_str())).map(|x| x.1)
