@@ -721,6 +721,7 @@ export class Editor {
       x.classList.add('bw-emb-basev')
       const host = h('div', 'bw-base')
       x.append(host)
+      this.caretOff(x)
       try { files.renderBase(host, { target: t, path: r.path, sub: d.sub || null, readOnly: this.ro }) } catch (e) { console.error(e) }
       return
     }
@@ -742,6 +743,7 @@ export class Editor {
         }))
       if (!this.ro) bar.append(act('Unsync', 'Turn this copy into ordinary blocks; the original and other copies stay', () => this.unsync(x, r.path, sub)))
       x.append(bar, host)
+      this.caretOff(x)
       try { files.renderSynced(host, { target: t, path: r.path, sub, readOnly: this.ro }) } catch (e) { console.error(e) }
       return
     }
@@ -750,12 +752,40 @@ export class Editor {
     else if (r && (r.path || r.url) && files.open) x.bwOpen = () => files.open(r.path ?? r.url, r)
     this.embedCard(x, type, name, meta, type === 'pdf' && r ? r.url + (/^page=\d+$/.test(d.sub || '') ? '#' + d.sub : '') : null)
   }
+  // x just filled the line the caret is on
+  caretOff(x) {
+    const s = sel()
+    if (this.ro || document.activeElement !== this.root || !s.isCollapsed || x.contains(s.focusNode) || !x.parentElement?.contains(s.focusNode)) return
+    setTimeout(() => this.root.isConnected && this.leaveEmbed())
+  }
   // whether an embed is all there is in its block's text (a block of its own, not inside a sentence or a cell)
   alone(x) {
     const t = x.parentElement
     if (!t || !t.classList.contains('bw-t')) return false
     const b = this.get(t.closest('.bw-b')?.dataset.id)
     return !!b && TEXT.has(b.type) && b.type === 'p' && String(b.text).trim() === x.dataset.mdRaw
+  }
+  // Block i is a database or synced block alone on its line: like a table it has no place for the caret itself
+  fills(i) {
+    const b = this.blocks[i], x = b?.type === 'p' ? this.els.get(b.id)?.querySelector(':scope > .bw-t')?.firstElementChild : null
+    return !!x?.matches('.bw-emb-basev, .bw-emb-sync') && this.alone(x)
+  }
+  // the caret goes in the paragraph right under (or over) block i, a new one if there's none
+  beside(i, under = true) {
+    const j = under ? this.subtreeEnd(i) : i - 1, n = this.blocks[j]
+    if (n && !this.els.get(n.id)?.hidden && TEXT.has(n.type) && !this.fills(j)) return this.focus(n.id, under ? 'start' : 'end')
+    const nb = mk('p', '', this.blocks[i].indent)
+    this.record()
+    this.blocks.splice(under ? j : i, 0, nb)
+    this.render({ id: nb.id })
+    this.changed()
+  }
+  // a caret that ended up on such a line all the same (undo, a paste, a selection) leaves it
+  leaveEmbed() {
+    const c = !this.ro && collapsed() && this.textCtx()
+    if (!c || !this.fills(c.i)) return false
+    this.beside(c.i, caretOffset(c.t) > 0)
+    return true
   }
   // a synced block's copy becomes ordinary blocks with the synced page's current content
   async unsync(x, path, sub) {
@@ -2579,7 +2609,12 @@ export class Editor {
       el.focus({ preventScroll: true }); reveal(el)
     }
   }
-  focusIdx(i, at) { if (i >= 0) this.focus(this.blocks[i].id, at) }
+  focusIdx(i, at) {
+    if (i < 0) return
+    if (!this.fills(i)) return this.focus(this.blocks[i].id, at)
+    const down = at === 'start', j = down ? this.nextVisible(i) : this.prevVisible(i)
+    if (j < 0) this.beside(i, down); else this.focusIdx(j, at)
+  }
 
   // -------------------------------------------------------------- events
   handleEvent(e) {
@@ -2661,6 +2696,10 @@ export class Editor {
     }
     if (it === 'insertParagraph') { e.preventDefault(); this.record(); return this.enter(c.b, c.i, c.t) }
     if (it.startsWith('format')) return this.record()
+    if ((it === 'insertText' || it === 'insertLineBreak') && this.leaveEmbed()) {
+      e.preventDefault()
+      return it === 'insertText' && e.data ? this.insertPlain(e.data) : this.changed()
+    }
     this.typing(it, e.data)
   }
 
@@ -2679,6 +2718,7 @@ export class Editor {
     this.markEnd = null
     const R = !this.ro && this.selRange()
     if (R && !R.native && !R.collapsed) this.replaceSel(R, 'delete')
+    else this.leaveEmbed()
   }
 
   oninput(e) {
@@ -3177,7 +3217,7 @@ export class Editor {
         if (!onEdgeLine(t, up)) return
         if (up && b.type === 'callout') { e.preventDefault(); return this.focusTitle(b.id) }
         const j = up ? this.prevVisible(i) : this.nextVisible(i)
-        if (j < 0 || TEXT.has(this.blocks[j].type)) return
+        if (j < 0 || (TEXT.has(this.blocks[j].type) && !this.fills(j))) return
         e.preventDefault()
         return this.focusIdx(j, up ? 'end' : 'start')
       }
@@ -3273,7 +3313,13 @@ export class Editor {
     const pi = this.prevVisible(i)
     if (pi < 0) return
     const p = this.blocks[pi]
-    if (TEXT.has(p.type)) {
+    if (this.fills(pi)) {
+      // nothing joins its line; an empty paragraph under it goes
+      if (b.text || this.prevVisible(pi) < 0) return
+      this.blocks.splice(i, 1)
+      this.render()
+      this.focusIdx(pi, 'end')
+    } else if (TEXT.has(p.type)) {
       const at = lenOf(p.text)
       if (p.type === 'callout' && p.fold === '-') p.fold = '+'
       p.text = joinInline(p.text, b.text)
@@ -3294,6 +3340,13 @@ export class Editor {
     const ni = this.nextVisible(i)
     if (ni < 0) return
     const n = this.blocks[ni], at = plainLen(t)
+    if (this.fills(ni)) {
+      if (b.text) return
+      this.blocks.splice(i, 1)
+      this.render()
+      this.focusIdx(ni - 1, 'start')
+      return this.changed()
+    }
     if (TEXT.has(n.type)) b.text = joinInline(b.text, n.text)
     else if (n.type !== 'hr') return
     this.blocks.splice(ni, 1)
@@ -3470,6 +3523,7 @@ export class Editor {
       if (R.collapsed && R.s.off == null) return
       this.render(R.collapsed ? { id: this.blocks[R.s.i].id, at: R.s.off } : this.deleteRange(R))
     }
+    if (!cell) this.leaveEmbed()
     const t = cell || this.textCtx()?.t
     if (!t) return this.changed()
     const s = sel(), r = s.rangeCount ? s.getRangeAt(0) : null
@@ -3584,6 +3638,11 @@ export class Editor {
     if (fxo && fxo === this.fxCell && fxo.contains(tgt) && collapsed()) setCaret(fxo, plainLen(fxo))
     const emb = tgt.closest?.('.bw-emb')
     if (emb && this.root.contains(emb) && !tgt.closest('a[href], a[data-wikilink]')) return this.embedClick(e, emb)
+    const beside = !this.ro && !e.shiftKey && collapsed() && tgt.matches?.('.bw-b, .bw-t') && this.ctx(e)
+    if (beside && this.fills(this.idx(beside.b))) {
+      const r = beside.w.querySelector('.md-embed').getBoundingClientRect()
+      return this.beside(this.idx(beside.b), e.clientY > (r.top + r.bottom) / 2)
+    }
     if (!this.ro && this.caretBesideLine(e)) return
     // links: clicks and hover belong to the links module
     if (tgt.closest?.('a[href], a[data-wikilink], .md-embed, .md-chip')) return
