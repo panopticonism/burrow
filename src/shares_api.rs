@@ -580,7 +580,8 @@ pub async fn update_share(State(st): St, headers: HeaderMap, J(b): J<UpdateShare
             if let Some(pw) = password {
                 s.password = pw;
             }
-            if b.release {
+            // (with a person there it isn't a link to free)
+            if b.release && s.to_remote.is_none() {
                 freed = s.claimed.take();
             }
             out = Some(s.clone());
