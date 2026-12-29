@@ -181,6 +181,20 @@ test('a database added where one was just deleted is made once, and the sidebar 
   assert.doesNotMatch(await app.ev(`[...__said].join()`), /exists/)
 })
 
+test('a database added while the one before is still being deleted waits for it', async () => {
+  app.write('Quick.md', 'Top\n')
+  await app.load(); await app.go('Quick.md')
+  await app.caretAfter('Top'); await app.key('Enter')
+  await app.type('/database'); await app.key('Enter')
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-coming')`)
+  await app.ev(`{ const f = window.fetch; window.fetch = async (...a) => { const r = await f(...a); if (/\\/api\\/(tree|move|delete)/.test(a[0]?.url || a[0])) await new Promise(k => setTimeout(k, 400)); return r } }`)
+  await app.key('Backspace'); await app.key('Backspace')
+  await until(() => app.has('Quick.md') && !app.has('Quick'))
+  await app.type('/database'); await app.key('Enter')
+  await until(() => app.has('Quick/Quick.md') && fs.readdirSync(app.notes + '/Quick').length === 2)
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-coming, .bw-emb-missing')`)
+})
+
 test('a database picked with Backspace stays picked when the browser drops the selection, as iOS does', async () => {
   app.write('Phone.md', 'Top\n')
   await app.load(); await app.go('Phone.md')

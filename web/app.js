@@ -1069,7 +1069,7 @@ function dbLinesBack() {
   if (!DROPPED.size) return;
   const saved = baseEmbeds(cur.saved);
   for (const g of baseEmbeds(editor.markdown())) {
-    if (!DROPPED.has(g) || saved.has(g)) continue;
+    if (!DROPPED.has(g) || saved.has(g) || COMING.has(g)) continue;
     const was = DROPPED.get(g), c = cur;
     DROPPED.delete(g); COMING.add(g); BACK.set(g, was);
     dbChain = dbChain.then(() => atOnce(() => bringBack(c, g, was))).catch(e => { DROPPED.set(g, was); toastErr(e); })
@@ -1121,7 +1121,13 @@ async function newInlineDatabase(insert) {
   COMING.add(file);
   DROPPED.delete(file); // one deleted before had this name too: this is a new one
   if (!insert(name + '.base')) return COMING.delete(file);
+  // after a deletion that's still going on: that one may move the page
+  return dbChain = dbChain.then(() => makeInlineDb(cur, name, file));
+}
+async function makeInlineDb(page, name, file) {
   try {
+    if (page !== cur) return toast('The database wasn’t added: another page was opened.', 'err');
+    DROPPED.delete(file);
     await flush();
     if (!await atOnce(async () => {
       const dir = await pageFolder();
