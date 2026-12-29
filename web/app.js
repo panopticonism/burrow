@@ -1231,11 +1231,12 @@ function trashText(p) {
   const from = fromAt(p);
   return `You can restore it from Trash in the sidebar, until ${from || 'the owner'} deletes it for good.`;
 }
+const emptyDb = n => n?.dir && n.children?.length === 1 && /\.base$/i.test(leadOf(n)?.path || '');
 async function del(paths) {
   const what = things(paths), n = S.nodes.get(paths[0]), inIt = paths.length > 1 ? (paths.some(p => S.nodes.get(p)?.dir) ? 'Everything inside them goes too. ' : '')
     : leadOf(n) ? 'The page and everything inside it go to the trash. ' : n.dir ? 'The folder and everything inside it go to the trash. ' : '';
-  const where = [...new Set(paths.map(trashText))];
-  if (!await askConfirm({ title: `Move ${what} to the trash?`, body: inIt + (where.length === 1 ? where[0] : 'You can restore them from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
+  const where = [...new Set(paths.map(trashText))], bare = paths.every(p => emptyDb(S.nodes.get(p))); // these don't go to the trash
+  if (!await askConfirm(bare ? { title: `Delete ${what}?`, body: paths.length === 1 ? 'There are no pages in it.' : 'There are no pages in them.', ok: 'Delete', danger: true } : { title: `Move ${what} to the trash?`, body: inIt + (where.length === 1 ? where[0] : 'You can restore them from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
   let gone = 0;
   for (const p of paths) {
     const affected = cur && inside(cur.path, p);
@@ -1246,7 +1247,8 @@ async function del(paths) {
   }
   if (!gone) return;
   clearSel();
-  toast(`Moved ${gone === paths.length ? what : gone + ' of ' + paths.length + ' items'} to the trash`);
+  const did = gone === paths.length ? what : gone + ' of ' + paths.length + ' items';
+  toast(bare ? `Deleted ${did}` : `Moved ${did} to the trash`);
   trashCount();
   propsChanged();
   try { await loadTree(); } catch {}

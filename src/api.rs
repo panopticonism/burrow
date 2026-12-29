@@ -693,7 +693,7 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
     }
     let by = Writer::from_scope(&scope).by;
     blocking(move || {
-        // an empty folder has nothing worth keeping in the trash: it just goes
+        // an empty folder or database has nothing worth keeping in the trash: it just goes
         let abs = resolve(&st.root, &real)?;
         if abs.is_dir() && std::fs::read_dir(&abs).is_ok_and(|mut d| d.next().is_none()) {
             let _w = st.write_lock.lock().unwrap();
@@ -703,7 +703,11 @@ pub async fn delete_item(State(st): St, headers: HeaderMap, J(b): J<PathBody>) -
             crate::locks::after_delete(&st, &real);
             return Ok(());
         }
-        delete_real(&st, &real, &by).map(drop)
+        let gone = delete_real(&st, &real, &by)?;
+        if notes::is_empty_database(&gone, &real) {
+            crate::trash::erase(&gone)?;
+        }
+        Ok(())
     })
     .await?;
     Ok(ok())

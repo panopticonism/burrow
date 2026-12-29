@@ -1010,6 +1010,23 @@ async fn favorites_are_per_account() {
 }
 
 #[tokio::test]
+async fn empty_databases_skip_the_trash() {
+    let t = setup("emptydb").await;
+    for (p, text) in [("Bare/Bare.base", "views: []\n"), ("Rows/Rows.base", "views: []\n"), ("Rows/One.md", "x"), ("Other/Else.base", "views: []\n")] {
+        fs::create_dir_all(t.dir.join(p).parent().unwrap()).unwrap();
+        fs::write(t.dir.join(p), text).unwrap();
+    }
+    for p in ["Bare", "Rows", "Other"] {
+        assert_eq!(t.post("/api/delete", &t.own(), json!({ "path": p })).await.s, 200);
+        assert!(!t.dir.join(p).exists());
+    }
+    let list = t.get("/api/trash", &t.own()).await;
+    let mut kept: Vec<&str> = list.v["items"].as_array().unwrap().iter().map(|i| i["path"].as_str().unwrap()).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, ["Other", "Rows"]);
+}
+
+#[tokio::test]
 async fn empty_folders_skip_the_trash() {
     let t = setup("emptydel").await;
     let trash = || fs::read_dir(&t.st.trash).map(|d| d.count()).unwrap_or(0);
