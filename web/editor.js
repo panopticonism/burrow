@@ -656,9 +656,15 @@ export class Editor {
   get canUpload() { return !this.ro && !!this.files?.upload && !!this.files.canUpload }
   // re-resolve every embed (after the shell's refs changed)
   // Only the embeds' insides change: text, caret, selection and history stay. Waits for an IME to finish.
+  baseKey(x) {
+    const r = this.files && this.resolveEmbed(x.dataset.t, x.dataset.embed)
+    return r && [r.path, this.files.page?.()].join('\n')
+  }
+  // a database already showing what it would show again (redrawing it would flicker)
+  sameBase(x) { return !!x.bwBase && x.classList.contains('bw-emb-basev') && x.bwBase === this.baseKey(x) }
   refreshEmbeds() {
     if (this.composing) { this.refreshAfterIme = true; return }
-    for (const x of this.root.querySelectorAll('.md-embed.bw-emb')) if (this.own(x) && !x.classList.contains('bw-emb-sync')) x.classList.remove('bw-emb')
+    for (const x of this.root.querySelectorAll('.md-embed.bw-emb')) if (this.own(x) && !x.classList.contains('bw-emb-sync') && !this.sameBase(x)) x.classList.remove('bw-emb')
     this.hydrate()
   }
   dropFresh() { for (const f of this.fresh.values()) URL.revokeObjectURL(f.url); this.fresh.clear() }
@@ -677,10 +683,13 @@ export class Editor {
     const d = x.dataset, t = d.t, files = this.files, r = files ? this.resolveEmbed(t, d.embed) : null
     const type = files && !r ? 'missing' : embedType(r || { kind: !extOf(t) || extOf(t) === 'md' ? 'note' : 'file' }, t)
     const name = (type !== 'image' && d.alt) || r?.name || baseName(t)
+    const made = x.classList.contains('bw-emb-new')
     x.className = 'md-embed bw-emb bw-emb-' + type
     x.removeAttribute('title')
-    x.bwOpen = null
+    x.bwOpen = x.bwBase = null
     x.replaceChildren()
+    // a database being made: its place is kept until it's there
+    if (type === 'missing' && files.coming?.(t)) return x.classList.add('bw-emb-basev', 'bw-emb-new')
     if (r && type === 'image') {
       const img = h('img')
       Object.assign(img, { src: r.url, alt: d.alt || name, loading: 'lazy', decoding: 'async', draggable: false })
@@ -719,6 +728,8 @@ export class Editor {
     // a base renders its view in place; the shell owns data and editing
     if (r && type === 'base' && files.renderBase) {
       x.classList.add('bw-emb-basev')
+      if (made) x.classList.add('bw-emb-new')
+      x.bwBase = this.baseKey(x)
       const host = h('div', 'bw-base')
       x.append(host)
       this.caretOff(x)
