@@ -781,6 +781,8 @@ async fn history_and_trash_labels() {
     assert_eq!(l[1].1, "You"); // p2, through the link before she signed up
     // Others see her edits only by name.
     let other = t.post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Kim", "perm": "edit", "items": [{ "path": "Recipes" }] })).await.v["token"].as_str().unwrap().to_string();
+    assert_eq!(t.put_note("Recipes/Pancakes.md", &h, "p4").await, 200);
+    assert_eq!(t.put_note("Recipes/Pancakes.md", &t.own(), "p5").await, 200);
     let r = t.get("/api/history?path=Recipes%2FPancakes.md", &sh(&other)).await;
     assert!(!r.body.contains(&id) && !r.body.contains(&tok[..8]), "{}", r.body);
     assert_eq!(labels(&r.v)[0], ("user".to_string(), "Maja".to_string()));

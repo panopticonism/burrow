@@ -37,6 +37,8 @@ const KEEP_NEWEST: usize = 20;
 const OWNER: &str = "owner";
 const HEAD: &str = "head.json";
 const CREATED: &str = "created";
+/// When the page moved to where others can see it (unix ms): older versions stay private.
+const PRIVATE: &str = "private-before";
 
 
 /// Who is writing: `"owner"` or `"share:<first 8 chars of token>"`, plus the
@@ -275,7 +277,7 @@ fn merge(src: &Path, dst: &Path) -> io::Result<()> {
         }
         return fs::rename(src, dst);
     }
-    if src.is_file() && dst.is_file() && src.file_name().is_some_and(|n| n == HEAD || n == CREATED) {
+    if src.is_file() && dst.is_file() && src.file_name().is_some_and(|n| n == HEAD || n == CREATED || n == PRIVATE) {
         return fs::rename(src, dst);
     }
     if !(src.is_dir() && dst.is_dir()) {
@@ -311,6 +313,23 @@ pub fn moved(root: &Path, from: &str, to: &str) {
         }
         Err(e) => eprintln!("history: moving {from} -> {to}: {e}"),
     }
+}
+
+/// What's at `real` came to where others can see it: the versions of its pages so far stay private.
+pub fn newly_shared(root: &Path, real: &str, now: u64) {
+    fn mark(d: &Path, now: u64) {
+        if !ids(d).is_empty()
+            && let Err(e) = atomic_write(&d.join(PRIVATE), now.to_string().as_bytes())
+        {
+            eprintln!("history: {}: {e}", d.display());
+        }
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                mark(&e.path(), now);
+            }
+        }
+    }
+    mark(&dir(root, real), now);
 }
 
 /// Trash sibling that keeps the history of a deleted item.
@@ -396,8 +415,7 @@ fn label_of(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (St
         let l = if viewer.by == OWNER { "You" } else if name.is_empty() { "Owner" } else { name };
         return (w.by.clone(), l.into());
     }
-    let same_user = |a: &str, b: &str| users.user_of_writer(a).zip(users.user_of_writer(b)).is_some_and(|(x, y)| x.id == y.id);
-    if viewer.by != OWNER && (viewer.by == w.by || same_user(&viewer.by, &w.by)) {
+    if viewer.by != OWNER && (viewer.by == w.by || same_user(users, &viewer.by, &w.by)) {
         // the visitor's own edits (or a user's, through their linked link): never the name the owner gave them
         return (w.by.clone(), "You".into());
     }
@@ -432,6 +450,38 @@ fn label_of(w: &Writer, viewer: &Writer, shares: &[Share], users: &Users) -> (St
     (w.by.clone(), label)
 }
 
+/// Which versions of a page the caller sees: all of their own pages'. In a folder shared with them, what
+/// was there since it was shared, and what they wrote themselves (as in the trash, `trash::may_see`).
+struct Seen {
+    from: u64,
+    by: String,
+    users: Users,
+}
+
+impl Seen {
+    fn new(st: &AppState, scope: &Scope, real: &str, d: &Path) -> Self {
+        let from = match scope.root_of(real) {
+            Some(r) if r.own || r.vault => 0,
+            r => {
+                let moved = fs::read_to_string(d.join(PRIVATE)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                r.and_then(|r| r.since).unwrap_or(u64::MAX).max(moved)
+            }
+        };
+        Seen { from, by: Writer::from_scope(scope).by, users: st.users.lock().unwrap().clone() }
+    }
+
+    fn has(&self, d: &Path, id: u64) -> bool {
+        id >= self.from || {
+            let w = read_writer(&d.join(format!("{id}.json")));
+            w.by == self.by || same_user(&self.users, &w.by, &self.by)
+        }
+    }
+}
+
+fn same_user(users: &Users, a: &str, b: &str) -> bool {
+    users.user_of_writer(a).zip(users.user_of_writer(b)).is_some_and(|(x, y)| x.id == y.id)
+}
+
 fn history_dir(st: &AppState, real: &str) -> ApiResult<PathBuf> {
     resolve(&st.root, &format!(".burrow/history/{real}"))
 }
@@ -447,10 +497,11 @@ pub async fn list(State(st): St, headers: HeaderMap, Q(q): Q<ListQuery>) -> ApiR
     let viewer = Writer::from_scope(&scope);
     let out = blocking(move || {
         let d = history_dir(&st, &real)?;
+        let seen = Seen::new(&st, &scope, &real, &d);
         let shares = st.shares.lock().unwrap().clone();
         let users = st.users.lock().unwrap().clone();
         let mut out = Vec::new();
-        for id in ids(&d).into_iter().rev() {
+        for id in ids(&d).into_iter().rev().filter(|id| seen.has(&d, *id)) {
             let Ok(meta) = fs::metadata(d.join(format!("{id}.md"))) else { continue };
             let (by, label) = label(&read_writer(&d.join(format!("{id}.json"))), &viewer, &shares, &users);
             out.push(json!({ "id": id.to_string(), "ts": id, "size": meta.len(), "by": by, "label": label }));
@@ -461,22 +512,25 @@ pub async fn list(State(st): St, headers: HeaderMap, Q(q): Q<ListQuery>) -> ApiR
     Ok(Json(json!(out)))
 }
 
-/// The versions of `real`, newest first: (id, label of who made it, size).
-pub(crate) fn versions(st: &AppState, real: &str, viewer: &Writer) -> ApiResult<Vec<(u64, String, u64)>> {
+/// The versions of `real` that `scope` sees, newest first: (id, label of who made it, size).
+pub(crate) fn versions(st: &AppState, scope: &Scope, real: &str) -> ApiResult<Vec<(u64, String, u64)>> {
     let d = history_dir(st, real)?;
+    let (seen, viewer) = (Seen::new(st, scope, real, &d), Writer::from_scope(scope));
     let shares = st.shares.lock().unwrap().clone();
     let users = st.users.lock().unwrap().clone();
     let mut out = Vec::new();
-    for id in ids(&d).into_iter().rev() {
+    for id in ids(&d).into_iter().rev().filter(|id| seen.has(&d, *id)) {
         let Ok(meta) = fs::metadata(d.join(format!("{id}.md"))) else { continue };
-        out.push((id, label(&read_writer(&d.join(format!("{id}.json"))), viewer, &shares, &users).1, meta.len()));
+        out.push((id, label(&read_writer(&d.join(format!("{id}.json"))), &viewer, &shares, &users).1, meta.len()));
     }
     Ok(out)
 }
 
-/// The text of version `id` of `real`.
-pub(crate) fn version_text(st: &AppState, real: &str, id: u64) -> ApiResult<Vec<u8>> {
-    fs::read(history_dir(st, real)?.join(format!("{id}.md"))).map_err(|_| ApiError::not_found("version not found"))
+/// The text of version `id` of `real`, if `scope` sees it.
+pub(crate) fn version_text(st: &AppState, scope: &Scope, real: &str, id: u64) -> ApiResult<Vec<u8>> {
+    let d = history_dir(st, real)?;
+    let text = fs::read(d.join(format!("{id}.md"))).ok().filter(|_| Seen::new(st, scope, real, &d).has(&d, id));
+    text.ok_or_else(|| ApiError::not_found("version not found"))
 }
 
 #[derive(Deserialize)]
@@ -492,7 +546,7 @@ pub async fn get_version(State(st): St, headers: HeaderMap, Q(q): Q<VersionQuery
     let viewer = Writer::from_scope(&scope);
     let (bytes, by, label) = blocking(move || {
         let d = history_dir(&st, &real)?;
-        let bytes = fs::read(d.join(format!("{id}.md"))).map_err(|_| ApiError::not_found("version not found"))?;
+        let bytes = version_text(&st, &scope, &real, id)?;
         let shares = st.shares.lock().unwrap().clone();
         let users = st.users.lock().unwrap().clone();
         let (by, label) = label(&read_writer(&d.join(format!("{id}.json"))), &viewer, &shares, &users);
@@ -515,7 +569,11 @@ pub async fn restore(State(st): St, headers: HeaderMap, J(b): J<RestoreBody>) ->
     let real = target(&scope, &b.path)?;
     let id = parse_id(&b.id)?;
     let w = Writer::from_scope(&scope);
-    let v = blocking(move || restore_real(&st, &real, id, &b.version, &w, now_ms())).await?;
+    let v = blocking(move || {
+        version_text(&st, &scope, &real, id)?;
+        restore_real(&st, &real, id, &b.version, &w, now_ms())
+    })
+    .await?;
     Ok(Json(json!({ "version": v })))
 }
 
