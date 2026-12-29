@@ -85,6 +85,7 @@ export function attachSlashMenu(editor) {
   function open(c) {
     st = { id: c.id, start: c.offset - 1, q: null, active: 0, lastHit: 0 }
     document.body.append(menu)
+    editor.linkOpts?.warm?.() // the code a database is drawn with, ready before one is picked
     root.setAttribute('aria-expanded', 'true'); root.setAttribute('aria-controls', mid); root.setAttribute('aria-haspopup', 'listbox')
     sync()
   }

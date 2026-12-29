@@ -144,10 +144,11 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 /* a base embed: the view itself, block-sized wherever it sits */
 .md-embed.bw-emb-basev { display: block; width: 100%; margin: 6px 0; line-height: 1.45; vertical-align: baseline; }
 .bw-emb-basev.bw-emb-sel { outline-offset: 4px; }
-/* selected, it's outlined as a whole; one being made keeps the height it will have */
+/* selected, it's outlined as a whole; one being made shows as it will look */
 .bw-emb-sel:is(.bw-emb-basev, .bw-emb-sync) ::selection { background: transparent; }
-.bw-emb-new:is(:empty, :has(.bv-skel)) { min-height: 244px; }
-.bw-emb-new .bv-skel { visibility: hidden; }
+.bw-emb-coming { min-height: 244px; pointer-events: none; }
+.bw-emb-coming .bv-skel { visibility: hidden; }
+.bw-emb-next { display: none; }
 /* no empty line under one that fills its block: what follows is a paragraph of its own */
 .bw-embonly > :is(.bw-emb-basev, .bw-emb-sync) + br:last-child { display: none; }
 

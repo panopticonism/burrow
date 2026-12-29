@@ -664,7 +664,10 @@ export class Editor {
     return r && [r.path, this.files.page?.()].join('\n')
   }
   // a database already showing what it would show again (redrawing it would flicker)
-  sameBase(x) { return !!x.bwBase && x.classList.contains('bw-emb-basev') && x.bwBase === this.baseKey(x) }
+  sameBase(x) {
+    if (x.classList.contains('bw-emb-coming')) return !!this.files.coming?.(x.dataset.t)
+    return !!x.bwBase && x.classList.contains('bw-emb-basev') && x.bwBase === this.baseKey(x)
+  }
   refreshEmbeds() {
     if (this.composing) { this.refreshAfterIme = true; return }
     for (const x of this.root.querySelectorAll('.md-embed.bw-emb')) if (this.own(x) && !x.classList.contains('bw-emb-sync') && !this.sameBase(x)) x.classList.remove('bw-emb')
@@ -686,13 +689,19 @@ export class Editor {
     const d = x.dataset, t = d.t, files = this.files, r = files ? this.resolveEmbed(t, d.embed) : null
     const type = files && !r ? 'missing' : embedType(r || { kind: !extOf(t) || extOf(t) === 'md' ? 'note' : 'file' }, t)
     const name = (type !== 'image' && d.alt) || r?.name || baseName(t)
-    const made = x.classList.contains('bw-emb-new')
+    const was = x.classList.contains('bw-emb-coming') ? [...x.childNodes] : null
     x.className = 'md-embed bw-emb bw-emb-' + type
     x.removeAttribute('title')
     x.bwOpen = x.bwBase = null
     x.replaceChildren()
-    // a database being made: its place is kept until it's there
-    if (type === 'missing' && files.coming?.(t)) return x.classList.add('bw-emb-basev', 'bw-emb-new')
+    // a database being made: shown as it will look until it's there
+    if (type === 'missing' && files.coming?.(t)) {
+      x.classList.add('bw-emb-basev', 'bw-emb-coming')
+      const host = h('div', 'bw-base')
+      host.inert = true
+      x.append(host)
+      return files.renderComing?.(host, t)
+    }
     if (r && type === 'image') {
       const img = h('img')
       Object.assign(img, { src: r.url, alt: d.alt || name, loading: 'lazy', decoding: 'async', draggable: false })
@@ -731,10 +740,21 @@ export class Editor {
     // a base renders its view in place; the shell owns data and editing
     if (r && type === 'base' && files.renderBase) {
       x.classList.add('bw-emb-basev')
-      if (made) x.classList.add('bw-emb-new')
       x.bwBase = this.baseKey(x)
       const host = h('div', 'bw-base')
-      x.append(host)
+      // one that was being made keeps showing until this one has drawn
+      const next = was && h('div', 'bw-emb-next')
+      if (was) {
+        next.append(host)
+        x.append(...was, next)
+        const see = () => {
+          if (!host.firstChild || host.querySelector('.bv-skel')) return
+          mo.disconnect()
+          was.forEach(n => n.remove())
+          next.className = ''
+        }, mo = new MutationObserver(see)
+        mo.observe(host, { childList: true })
+      } else x.append(host)
       this.caretOff(x)
       try { files.renderBase(host, { target: t, path: r.path, sub: d.sub || null, readOnly: this.ro }) } catch (e) { console.error(e) }
       return

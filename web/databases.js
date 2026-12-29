@@ -22,7 +22,7 @@ export function useInDatabases(app) {
 export const PROPS = { p: null, at: 0, json: '', rows: null, subs: new Set() };
 export const fmHead = t => (splitFrontmatter(t || '') || '');
 let basesP = null;
-const basesMod = () => (basesP ??= import('./bases-view.js'));
+export const basesMod = () => (basesP ??= import('./bases-view.js').catch(e => { basesP = null; throw e; }));
 function propsRows() {
   if (S.fileShare) { const e = new Error('not available'); e.status = 403; return Promise.reject(e); }
   if (!PROPS.p || Date.now() - PROPS.at > 15000) {
@@ -259,6 +259,11 @@ export async function mountBase(host, o) {
   try { text = await baseText(o.path); }
   catch (e) { host.classList.add('bv'); host.replaceChildren(el('p.bv-state.bv-loading', { text: e.status === 404 ? 'This base doesn’t exist anymore.' : 'Couldn’t load this base: ' + e.message })); return; }
   m.renderBase(host, { ...o, text, readOnly: !editAt(o.path), data: baseData(o.path) });
+}
+// a database that's still being made, as it will look: nothing in it works yet
+export async function previewBase(host, path, text) {
+  const m = await basesMod().catch(() => null);
+  if (m && host.isConnected) m.renderBase(host, { path, thisPath: path, embed: true, text, readOnly: !editAt(path), data: { ...baseData(path), props: async () => [], subscribe: null, computeRows: null } });
 }
 async function mountSharedBase(host, o) {
   const ref = String(o.ref).split('|')[0].split('#')[0].trim(), view = o.viewName || '0';
