@@ -104,3 +104,12 @@ test('a deleted account takes its shares from other Burrows with it', async () =
   assert.equal((await next.raw('GET', `/api/remote/${r.id}/note?path=Vic.md`)).status, 404)
   assert.equal((await vic.raw('GET', '/api/remote')).status, 401)
 })
+
+test('a share with a person on a connected Burrow never becomes an open link', async () => {
+  anna.put('Only.md', 'zebra-only')
+  const peer = (await anna.owner.get('/api/fed')).peers[0].id
+  await bo.user('finn')
+  const { token } = await anna.owner.post('/api/shares', { to_remote: { peer, username: 'finn' }, perm: 'read', items: [{ path: 'Only.md' }] })
+  await anna.owner.raw('POST', '/api/shares/update', { token, release: true })
+  assert.doesNotMatch((await anna.link(token).raw('GET', '/api/note?path=Only.md')).text, /zebra/)
+})
