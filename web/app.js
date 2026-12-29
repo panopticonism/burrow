@@ -467,8 +467,8 @@ async function start() {
     cur.version = pend.version; onChange();
     toast('Restored your unsaved changes');
   }
-  // The switcher and search should open instantly the first time: fetch them when idle.
-  (window.requestIdleCallback || (f => setTimeout(f, 1500)))(() => { if (S.started) { switcherMod().catch(() => {}); searchMod().catch(() => {}); } });
+  // Fetched when idle: the switcher and search open instantly the first time, and Settings (with Log out) offline too.
+  (window.requestIdleCallback || (f => setTimeout(f, 1500)))(() => { if (S.started) { switcherMod().catch(() => {}); searchMod().catch(() => {}); if (!S.token) settingsMod().catch(() => {}); } });
   S.timers.push(setInterval(poll, 10000), setInterval(() => {
     offFlush();
     if (document.visibilityState === 'visible' && !S.renaming && !S.drag && !S.moving) { refreshInfo().then(() => loadTree()).catch(() => {}); trashCount(); }

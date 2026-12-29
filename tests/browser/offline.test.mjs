@@ -152,6 +152,18 @@ test('the login ends while typing, and the tab is closed at the login screen: th
   await saved('G.md', 'original typed\n')
 })
 
+test('Settings opens offline without asking the server or the stored app for it', async () => {
+  await app.go('Other.md', { fresh: true })
+  await app.see(`['settings.js', 'settings.css'].every(f => performance.getEntriesByType('resource').some(r => r.name.endsWith(f) && r.responseEnd))`)
+  await app.ev(`(async () => { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (/settings/.test(r.url)) await c.delete(r) } })()`)
+  await app.stop()
+  await app.ev(`document.querySelector('button[title=Settings]').click()`)
+  await app.see(`[...document.querySelectorAll('button')].some(b => b.textContent === 'Log out')`)
+  // the stored app is whole again for the tests after this
+  await app.start()
+  await app.ev(`(async () => { const c = await caches.open((await caches.keys())[0]); for (const f of ['settings.js', 'settings.css']) await c.add([...document.querySelectorAll('link')].map(l => l.href).find(h => h.endsWith('settings.css')).replace('settings.css', f)) })()`)
+})
+
 test('logging out with edits that can’t be sent asks first', async () => {
   await editOffline('H.md')
   await app.go('Other.md')
