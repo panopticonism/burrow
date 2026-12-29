@@ -437,7 +437,7 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     let path = format!("/api/{rest}");
     let query: String = query.unwrap_or_default().split('&').filter(|kv| !kv.starts_with("s=")).collect::<Vec<_>>().join("&");
     let file_name = (rest == "file").then(|| {
-        query.split('&').find_map(|kv| kv.strip_prefix("path=")).map(percent_decode).unwrap_or_default()
+        query.split('&').find_map(|kv| kv.strip_prefix("path=").or_else(|| kv.strip_prefix("ref="))).map(percent_decode).unwrap_or_default()
     });
     let download = query.split('&').any(|kv| kv == "download=1");
     // who it is, for their name next to edits and comments there

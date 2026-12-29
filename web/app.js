@@ -1816,6 +1816,7 @@ function setRefs(path, list) {
   const byRaw = new Map();
   for (const e of list) {
     if (!e || e.raw == null) continue;
+    if (e.url) e.url = apiPath(S.remote ? e.url.replace(/&s=\w+/, '') : e.url);
     let d; try { d = decodeURIComponent(e.raw); } catch { d = e.raw; }
     // Keyed by the link form too (`target`: wiki|href): the same text can resolve differently.
     for (const k of [e.raw, d, ...(e.target ? [e.target + ':' + e.raw, e.target + ':' + d] : [])]) if (!byRaw.has(k)) byRaw.set(k, e);
