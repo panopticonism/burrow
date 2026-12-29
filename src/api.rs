@@ -508,7 +508,7 @@ pub async fn move_item(State(st): St, headers: HeaderMap, J(b): J<MoveBody>) -> 
     }
     let updated = blocking(move || move_real(&st, &from, &to)).await?;
     // Every rewritten note counts; only the ones inside the caller's scope are named.
-    let visible: Vec<String> = updated.iter().filter_map(|p| scope.to_client(p)).collect();
+    let visible: Vec<String> = updated.iter().filter(|p| !scope.hidden(p)).filter_map(|p| scope.to_client(p)).collect();
     Ok(Json(json!({ "ok": true, "updated": visible, "updated_count": updated.len() })))
 }
 
@@ -652,7 +652,7 @@ pub async fn heading_renamed(State(st): St, headers: HeaderMap, J(b): J<HeadingR
         Ok(crate::links::after_heading_rename(&st.root, &real, &from, &to, &spaces, &skip, &|p| sc.can_edit_at(p)))
     })
     .await?;
-    let visible: Vec<String> = updated.iter().filter_map(|p| scope.to_client(p)).collect();
+    let visible: Vec<String> = updated.iter().filter(|p| !scope.hidden(p)).filter_map(|p| scope.to_client(p)).collect();
     Ok(Json(json!({ "ok": true, "updated": visible })))
 }
 
