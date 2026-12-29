@@ -401,7 +401,7 @@ export class Editor {
     this.mo.observe(rootEl, { childList: true, subtree: true })
     this.onsel = () => this.selChanged()
     document.addEventListener('selectionchange', this.onsel)
-    this.ondashptr = e => this.dashPointer(e)
+    this.ondashptr = e => { if (this.pk) { this.pk = null; this.selChanged() } this.dashPointer(e) }
     document.addEventListener('pointerdown', this.ondashptr, true)
     try { document.execCommand('styleWithCSS', false, false) } catch {}
     this.onscheme = () => this.redrawDiagrams()
@@ -807,18 +807,21 @@ export class Editor {
   caretAt(x, y) { const p = caretFromPoint(x, y); return p && this.root.contains(p[0]) && this.own(elOf(p[0])) ? p : null }
   // such a block selected on its own: its index, or -1
   picked() {
-    const c = !collapsed() && this.textCtx(), s = sel()
+    const c = this.textCtx(), s = sel()
+    if (c && collapsed()) return this.pk === c.b.id && this.fills(c.i) ? c.i : -1
     return c && c.t.contains(s.anchorNode) && !elOf(s.anchorNode).closest('.md-embed') && !elOf(s.focusNode).closest('.md-embed') && this.fills(c.i) ? c.i : -1
   }
   pick(i) {
     const id = this.blocks[i].id, a = this.domPoint({ id, off: 0 }), f = this.domPoint({ id, off: 1 })
     this.root.focus({ preventScroll: true })
+    this.pk = id // iOS turns this selection into a caret before the block
     sel().setBaseAndExtent(a[0], a[1], f[0], f[1])
     reveal(this.els.get(id))
   }
   // the picked block goes, and an empty paragraph takes its place
   dropPicked(i) {
     const b = this.blocks[i], n = this.blocks[i + 1]
+    this.pk = null
     this.record()
     b.text = ''
     if (n?.type === 'p' && !n.text && n.indent === b.indent) this.blocks.splice(i + 1, 1)
@@ -1426,7 +1429,10 @@ export class Editor {
     if (em && root.contains(em)) { const p = em.parentNode, k = [...p.childNodes].indexOf(em) + 1; return s.setBaseAndExtent(p, k, p, k) }
     // embeds covered by the selection are shown selected
     const rg = inRoot && !s.isCollapsed ? s.getRangeAt(0) : null
-    for (const x of root.querySelectorAll('.bw-emb')) if (this.own(x)) x.classList.toggle('bw-emb-sel', !!rg && rg.intersectsNode(x) && !x.contains(rg.startContainer))
+    if (this.pk && this.textCtx()?.b.id !== this.pk) this.pk = null
+    const pk = this.pk && this.els.get(this.pk)
+    root.classList.toggle('bw-picked', !!pk)
+    for (const x of root.querySelectorAll('.bw-emb')) if (this.own(x)) x.classList.toggle('bw-emb-sel', !!pk?.contains(x) || !!rg && rg.intersectsNode(x) && !x.contains(rg.startContainer))
     // keep a collapsed caret inside a block's text
     if (cur && !elOf(cur).closest('.bw-t')) {
       const p = this.point(cur, s.anchorOffset, false)
@@ -3228,12 +3234,14 @@ export class Editor {
   keyText(e, { b, i, t }) {
     if (this.keyFormat(e, t)) return
     const mod = e.metaKey || e.ctrlKey, coll = collapsed()
-    const pk = coll || e.altKey || e.shiftKey || (mod && !/^(Backspace|Delete)$/.test(e.key)) ? -1 : this.picked()
+    const pk = e.altKey || e.shiftKey || (mod && !/^(Backspace|Delete)$/.test(e.key)) ? -1 : this.picked()
     if (pk >= 0 && /^(Backspace|Delete|Enter|Arrow\w+)$/.test(e.key)) {
       e.preventDefault()
-      if (e.key === 'Enter') return this.beside(pk)
-      if (e.key.startsWith('Arrow')) return this.focusIdx(pk, /Up|Left/.test(e.key) ? 'end' : 'start')
-      return this.dropPicked(pk)
+      if (/^(Backspace|Delete)$/.test(e.key)) return this.dropPicked(pk)
+      this.pk = null
+      if (e.key === 'Enter') this.beside(pk)
+      else this.focusIdx(pk, /Up|Left/.test(e.key) ? 'end' : 'start')
+      return this.selChanged() // to WebKit the end of the line above is the same place, so it reports no change
     }
     // an embed is one unit: the arrows step over it, Backspace and Delete remove it whole
     if (coll && !mod && !e.altKey && !e.shiftKey && /^(Backspace|Delete|ArrowLeft|ArrowRight)$/.test(e.key) && t.querySelector('.md-embed, .md-chip')) {

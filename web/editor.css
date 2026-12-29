@@ -106,6 +106,7 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 .md-embed.bw-emb { display: inline-block; max-width: 100%; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--fg);
   font-size: inherit; white-space: normal; vertical-align: bottom; user-select: none; -webkit-user-select: none; }
 .bw-emb-sel { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
+.bw-picked { caret-color: transparent; }
 .bw-emb-sel img, .bw-emb-sel .bw-emb-card { filter: brightness(.94); }
 .bw-emb img { display: block; max-width: 100%; height: auto; border-radius: 4px; }
 .bw-emb-image { line-height: 0; }
