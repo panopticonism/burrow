@@ -122,7 +122,7 @@ test('a deleted account takes its shares from other Burrows with it', async () =
   assert.equal((await vic.raw('GET', '/api/remote')).status, 401)
 })
 
-test('pictures on a single page shared from another Burrow show', async () => {
+test('pictures on a single page shared from another Burrow show, and are sent once', async () => {
   anna.put('Pics/dot.png', 'not really a picture')
   anna.put('Pics/Album.md', '![[dot.png]]')
   const wes = await bo.user('wes'), { token } = await anna.owner.post('/api/shares', { path: 'Pics/Album.md', perm: 'read' })
@@ -132,6 +132,9 @@ test('pictures on a single page shared from another Burrow show', async () => {
   assert.equal(r.status, 200)
   assert.equal(r.headers.get('content-type'), 'image/png')
   assert.match(r.headers.get('content-disposition'), /^inline/)
+  const again = await fetch(u, { headers: { cookie: wes.cookie, 'if-none-match': r.headers.get('etag') } })
+  assert.equal(again.status, 304)
+  assert.equal(again.headers.get('content-type'), 'image/png')
 })
 
 test('a share with a person on a connected Burrow never becomes an open link', async () => {

@@ -21,7 +21,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -103,6 +103,8 @@ pub struct Fed {
     seen: Mutex<HashMap<String, u64>>,
     /// Pairing attempts per client.
     limiter: Limiter,
+    /// Peers (by address) that couldn't be reached -> when.
+    down: Mutex<HashMap<String, u64>>,
     /// `BURROW_FED_LOOPBACK=1`: allow peers on this machine (two test servers side by side).
     loopback: bool,
     /// Marks a peer's request as it runs through our router (`INTERNAL` header): made anew at
@@ -116,7 +118,7 @@ const INTERNAL: &str = "x-burrow-fed-internal";
 impl Fed {
     pub fn load(file: PathBuf, loopback: bool) -> Self {
         let data = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Fed { file, data: Mutex::new(data), seen: Mutex::new(HashMap::new()), limiter: Limiter::new(10, 60), loopback, internal: hex(&random::<32>()) }
+        Fed { file, data: Mutex::new(data), seen: Mutex::new(HashMap::new()), down: Mutex::new(HashMap::new()), limiter: Limiter::new(10, 60), loopback, internal: hex(&random::<32>()) }
     }
 
     fn save(&self, d: &Data) -> io::Result<()> {
@@ -358,9 +360,10 @@ fn resolve(a: &Addr, loopback: bool) -> Result<Vec<SocketAddr>, String> {
 }
 
 /// The first of the host's addresses that answers (it may have an IPv6 one we can't reach).
-fn connect(a: &Addr, loopback: bool) -> Result<TcpStream, String> {
+fn connect(a: &Addr, loopback: bool, wait: Duration) -> Result<TcpStream, String> {
     let all = resolve(a, loopback)?;
-    let tcp = all.iter().take(4).find_map(|s| TcpStream::connect_timeout(s, Duration::from_secs(5)).ok()).ok_or_else(|| unreachable(a))?;
+    let tcp = all.iter().take(4).find_map(|s| TcpStream::connect_timeout(s, wait).ok()).ok_or_else(|| unreachable(a))?;
+    tcp.set_nodelay(true).ok();
     tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
     tcp.set_write_timeout(Some(Duration::from_secs(20))).ok();
     Ok(tcp)
@@ -370,8 +373,35 @@ fn unreachable(a: &Addr) -> String {
     format!("{} can’t be reached right now.", a.url())
 }
 
-trait Wire: Read + Write {}
-impl<T: Read + Write> Wire for T {}
+trait Wire: Read + Write + Send {}
+impl<T: Read + Write + Send> Wire for T {}
+
+/// How long a connection waits for another call to the same address.
+const IDLE: Duration = Duration::from_secs(30);
+const MAX_IDLE: usize = 32;
+
+struct Idle {
+    /// The address, and whether this machine was allowed (`Fed::loopback`).
+    to: (String, bool),
+    since: Instant,
+    wire: Box<dyn Wire>,
+}
+
+static KEPT: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
+
+fn take_kept(to: &(String, bool)) -> Option<Box<dyn Wire>> {
+    let mut k = KEPT.lock().unwrap();
+    k.retain(|i| i.since.elapsed() < IDLE);
+    k.iter().rposition(|i| i.to == *to).map(|i| k.remove(i).wire)
+}
+
+fn keep(to: (String, bool), wire: Box<dyn Wire>) {
+    let mut k = KEPT.lock().unwrap();
+    k.retain(|i| i.since.elapsed() < IDLE);
+    if k.len() < MAX_IDLE {
+        k.push(Idle { to, since: Instant::now(), wire });
+    }
+}
 
 /// Accepts any certificate, a self-signed one too. TLS is only how an https address is reached: what
 /// proves a peer is the pair key (or the invite's secret), inside, as it is over plain http.
@@ -437,10 +467,9 @@ fn tls_error(a: &Addr, e: &io::Error) -> String {
 // ---------------------------------------------------------------- http
 
 /// One POST; the status and the body (no redirects followed, at most MAX_ANSWER bytes).
-fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], loopback: bool) -> Result<(u16, Vec<u8>), String> {
-    let mut wire = wire(a, connect(a, loopback)?)?;
+fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], loopback: bool, wait: Duration) -> Result<(u16, Vec<u8>), String> {
     let mut head = format!(
-        "POST {}{path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nUser-Agent: burrow/{}\r\nConnection: close\r\n",
+        "POST {}{path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nUser-Agent: burrow/{}\r\n",
         a.prefix,
         a.host_port(),
         body.len(),
@@ -450,27 +479,70 @@ fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], 
         head.push_str(&format!("{k}: {v}\r\n"));
     }
     head.push_str("\r\n");
-    wire.write_all(head.as_bytes()).and_then(|_| wire.write_all(body)).and_then(|_| wire.flush()).map_err(|_| unreachable(a))?;
-    let mut got = Vec::new();
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        match wire.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                got.extend_from_slice(&buf[..n]);
-                if got.len() > MAX_ANSWER + 64 * 1024 {
-                    return Err("The answer was too big.".into());
-                }
-            }
-            Err(_) if got.is_empty() => return Err(unreachable(a)),
-            Err(_) => break,
-        }
-    }
+    let msg = [head.as_bytes(), body].concat();
+    // the other side may have closed a kept connection meanwhile: then on a new one (a request it did
+    // get after all is refused the second time, by its one-time id)
+    let to = (a.url(), loopback);
+    let got = match take_kept(&to).map(|w| exchange(a, w, &msg, &to)) {
+        Some(Ok(got)) => got,
+        // (one that only stays silent isn't waited for twice)
+        Some(Err(NoAnswer { closed: false, why })) => return Err(why),
+        _ => exchange(a, wire(a, connect(a, loopback, wait)?)?, &msg, &to).map_err(|e| e.why)?,
+    };
     match parse_response(&got) {
         // most likely a proxy sending http to https; never followed, the owner has to approve the address
         Some((300..=399, _)) => Err(format!("{} sends us on to another address. {}", a.url(), if a.tls { "Use that one instead." } else { "Try it with https://" })),
         r => r.ok_or_else(|| format!("{} didn’t answer like a Burrow.", a.url())),
     }
+}
+
+struct NoAnswer {
+    closed: bool,
+    why: String,
+}
+
+/// Send `msg` and read the whole answer; the connection is kept for the next one if it can be.
+fn exchange(a: &Addr, mut wire: Box<dyn Wire>, msg: &[u8], to: &(String, bool)) -> Result<Vec<u8>, NoAnswer> {
+    let none = |closed| NoAnswer { closed, why: unreachable(a) };
+    wire.write_all(msg).and_then(|_| wire.flush()).map_err(|_| none(true))?;
+    let mut got = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match wire.read(&mut buf) {
+            Ok(0) if got.is_empty() => return Err(none(true)),
+            Ok(0) => break,
+            Ok(n) => {
+                got.extend_from_slice(&buf[..n]);
+                match whole(&got) {
+                    Some(true) => {
+                        keep(to.clone(), wire);
+                        break;
+                    }
+                    Some(false) => break,
+                    None => {}
+                }
+                if got.len() > MAX_ANSWER + 64 * 1024 {
+                    return Err(NoAnswer { closed: false, why: "The answer was too big.".into() });
+                }
+            }
+            Err(e) if got.is_empty() => return Err(none(!matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))),
+            Err(_) => break,
+        }
+    }
+    Ok(got)
+}
+
+/// Whether `raw` holds the whole answer yet, and then whether the connection can be used again.
+fn whole(raw: &[u8]) -> Option<bool> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..end]).ok()?.to_ascii_lowercase();
+    let field = |k: &str| head.split("\r\n").skip(1).filter_map(|l| l.split_once(':')).find(|(n, _)| n.trim() == k).map(|(_, v)| v.trim());
+    let reusable = head.starts_with("http/1.1") && field("connection") != Some("close");
+    if field("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
+        return (raw.ends_with(b"0\r\n\r\n") && parse_response(raw).is_some()).then_some(reusable);
+    }
+    let (have, want) = (raw.len() - end - 4, field("content-length")?.parse::<usize>().ok()?);
+    (have >= want).then_some(reusable && have == want)
 }
 
 fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
@@ -577,7 +649,7 @@ fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
     let m = mac(&ik, &[b"pair-req", id.as_bytes(), url.as_bytes(), name.as_bytes(), &na]);
     let req = PairReq { invite: id.clone(), url, name, nonce: hex(&na), mac: hex(&m) };
     let body = serde_json::to_vec(&req).unwrap_or_default();
-    let (status, ans) = post(&them, "/api/fed/pair", "application/json", &[], &body, st.fed.loopback)?;
+    let (status, ans) = post(&them, "/api/fed/pair", "application/json", &[], &body, st.fed.loopback, PATIENT)?;
     if status == 404 {
         return Err(format!("{} doesn’t know about connecting Burrows. It may need an update.", them.url()));
     }
@@ -680,26 +752,55 @@ impl CallErr {
 
 /// One sealed request to a peer, and its answer's data.
 pub fn call(st: &AppState, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
-    call_as(st.fed.loopback, peer, op, args)
+    call_in(st, peer, op, args, PATIENT)
+}
+
+/// Longest wait for a connection: usually, and in `call_soon`.
+const PATIENT: Duration = Duration::from_secs(5);
+const SOON: Duration = Duration::from_secs(3);
+/// How long `call_soon` leaves a peer alone that couldn't be reached (seconds).
+const LEAVE: u64 = 30;
+
+/// `call`, for what does without a peer that isn't there (search, the switcher, a name in Share).
+pub fn call_soon(st: &AppState, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
+    if st.fed.down.lock().unwrap().get(&peer.url).is_some_and(|at| now().saturating_sub(*at) < LEAVE) {
+        return Err(CallErr::Unreachable(format!("{} can’t be reached right now.", peer.url)));
+    }
+    call_in(st, peer, op, args, SOON)
+}
+
+fn call_in(st: &AppState, peer: &Peer, op: &str, args: Value, wait: Duration) -> Result<Value, CallErr> {
+    let r = call_as(st.fed.loopback, peer, op, args, wait);
+    let mut down = st.fed.down.lock().unwrap();
+    if matches!(r, Err(CallErr::Unreachable(_))) { down.insert(peer.url.clone(), now()) } else { down.remove(&peer.url) };
+    r
+}
+
+/// Ask every peer at once: each one's answer, in the peers' order.
+pub fn ask_peers(st: &AppState, op: &str, args: &Value) -> Vec<(Peer, Result<Value, CallErr>)> {
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = st.fed.peers().into_iter().map(|p| sc.spawn(move || { let r = call_soon(st, &p, op, args.clone()); (p, r) })).collect();
+        hs.into_iter().filter_map(|h| h.join().ok()).collect()
+    })
 }
 
 /// A sealed request whose answer nobody waits for (telling a peer something), in its own thread.
 pub fn tell(st: &AppState, peer: Peer, op: &'static str, args: Value) {
     let loopback = st.fed.loopback;
     std::thread::spawn(move || {
-        if let Err(e) = call_as(loopback, &peer, op, args) {
+        if let Err(e) = call_as(loopback, &peer, op, args, PATIENT) {
             eprintln!("burrow: telling {} ({op}): {}", peer.name, e.message(&peer));
         }
     });
 }
 
-fn call_as(loopback: bool, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
+fn call_as(loopback: bool, peer: &Peer, op: &str, args: Value, wait: Duration) -> Result<Value, CallErr> {
     let key = key32(&peer.key).ok_or(CallErr::Refused)?;
     let addr = parse_url(&peer.url).map_err(CallErr::Unreachable)?;
     let n = hex(&random::<16>());
     let plain = serde_json::to_vec(&Call { ts: now(), n: n.clone(), op: op.into(), args }).unwrap_or_default();
     let body = seal(&key, &aad(&[b"req", peer.id.as_bytes()]), &plain);
-    let (status, ans) = post(&addr, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &peer.id)], &body, loopback).map_err(CallErr::Unreachable)?;
+    let (status, ans) = post(&addr, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &peer.id)], &body, loopback, wait).map_err(CallErr::Unreachable)?;
     if status == 401 || status == 403 {
         return Err(CallErr::Refused);
     }
@@ -1066,6 +1167,9 @@ async fn api(st: &Arc<AppState>, peer: &Peer, token: &str, args: &Value) -> Answ
         .header("x-requested-with", "burrow")
         .header(WHO, crate::push::b64e(person_name(args["who"].as_str().unwrap_or("")).as_bytes()))
         .header(header::CONTENT_TYPE, args["type"].as_str().unwrap_or("application/json"));
+    if let Some(tag) = args["etag"].as_str() {
+        req = req.header(header::IF_NONE_MATCH, tag);
+    }
     if let Some(sess) = args["session"].as_str().filter(|x| !x.is_empty()) {
         req = req.header(header::COOKIE, format!("{}={sess}", crate::auth::share_cookie_name(&s.token)));
     }
@@ -1075,8 +1179,9 @@ async fn api(st: &Arc<AppState>, peer: &Peer, token: &str, args: &Value) -> Answ
     let res = tower_service::Service::call(&mut svc, req).await.map_err(|_| no(500, "Something went wrong on the other Burrow."))?;
     let status = res.status().as_u16();
     let ctype = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let etag = res.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_string);
     let bytes = axum::body::to_bytes(res.into_body(), MAX_ANSWER * 3 / 4).await.map_err(|_| no(413, "That is too big to send to another Burrow."))?;
-    Ok(json!({ "status": status, "type": ctype, "body": crate::push::b64e(&bytes) }))
+    Ok(json!({ "status": status, "type": ctype, "etag": etag, "body": crate::push::b64e(&bytes) }))
 }
 
 // ---------------------------------------------------------------- the owner's API
@@ -1155,9 +1260,9 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
             }
             "moved" => {
                 let url = normal_url(&b.url).map_err(ApiError::bad)?;
-                let peers = st.fed.peers();
-                let told: Vec<String> = peers.iter().filter(|p| call(st, p, "moved", json!({ "url": url })).is_ok()).map(|p| p.name.clone()).collect();
-                Ok(json!({ "told": told, "of": peers.len() }))
+                let all = ask_peers(st, "moved", &json!({ "url": url }));
+                let told: Vec<&String> = all.iter().filter(|(_, r)| r.is_ok()).map(|(p, _)| &p.name).collect();
+                Ok(json!({ "told": told, "of": all.len() }))
             }
             "cancel" => {
                 st.fed.update(|d| d.invites.retain(|i| i.id != b.id)).map_err(io)?;
@@ -1294,7 +1399,7 @@ mod tests {
         let a = parse_url(&anna_url).unwrap();
         let send = |body: Vec<u8>| {
             let (a, id) = (Addr { tls: false, host: a.host.clone(), port: a.port, prefix: String::new() }, peer.id.clone());
-            async move { run(move || post(&a, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &id)], &body, true).unwrap().0).await }
+            async move { run(move || post(&a, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &id)], &body, true, PATIENT).unwrap().0).await }
         };
         let n = hex(&random::<16>());
         assert_eq!(send(raw(now(), &n)).await, 200);
@@ -1357,7 +1462,7 @@ mod tests {
         let req = PairReq { invite: id, url: "http://192.168.1.20".into(), name: "Eve".into(), nonce: hex(&random::<16>()), mac: hex(&random::<32>()) };
         let a = parse_url(&anna_url).unwrap();
         let body = serde_json::to_vec(&req).unwrap();
-        let code = run(move || post(&a, "/api/fed/pair", "application/json", &[], &body, true).unwrap().0).await;
+        let code = run(move || post(&a, "/api/fed/pair", "application/json", &[], &body, true, PATIENT).unwrap().0).await;
         assert_eq!(code, 403);
         assert_eq!(anna.fed.data.lock().unwrap().invites.len(), 1);
         // an invite (or our own address) pointing at this machine, without the test switch
@@ -1412,6 +1517,8 @@ mod tests {
                         got.extend_from_slice(&buf[..n]);
                     }
                     let mut up = TcpStream::connect(to)?;
+                    let end = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                    got.splice(end..end, *b"\r\nConnection: close");
                     up.write_all(&got)?;
                     let mut ans = Vec::new();
                     up.read_to_end(&mut ans)?;
@@ -1460,7 +1567,7 @@ mod tests {
             let _ = t.read(&mut [0u8; 4096]);
             t.write_all(b"HTTP/1.1 308 Permanent Redirect\r\nLocation: https://elsewhere.example/\r\nContent-Length: 0\r\n\r\n").unwrap();
         });
-        let err = run(move || post(&a, "/api/fed/pair", "application/json", &[], b"{}", true)).await.unwrap_err();
+        let err = run(move || post(&a, "/api/fed/pair", "application/json", &[], b"{}", true, PATIENT)).await.unwrap_err();
         assert!(err.contains("Try it with https://"), "{err}");
     }
 
@@ -1470,5 +1577,33 @@ mod tests {
         assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n3\r\nyou\r\n0\r\n\r\n").unwrap(), (200, b"hiyou".to_vec()));
         assert_eq!(parse_response(b"HTTP/1.1 302 Found\r\nLocation: /x\r\n\r\n").unwrap().0, 302);
         assert!(parse_response(b"garbage").is_none());
+        // the whole answer is known by its length; then whether the connection can be used again
+        let whole = |s: &str| whole(s.as_bytes());
+        assert_eq!(whole("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nh"), None);
+        assert_eq!(whole("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"), Some(true));
+        assert_eq!(whole("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: Close\r\n\r\nhi"), Some(false));
+        assert_eq!(whole("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n"), None);
+        assert_eq!(whole("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"), Some(true));
+        assert_eq!(whole("HTTP/1.1 200 OK\r\n\r\nuntil it closes"), None);
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_that_closed_is_replaced() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = parse_url(&format!("http://{}", l.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            // one answer to each connection, then it closes without a word
+            for t in l.incoming() {
+                let mut t = t.unwrap();
+                let _ = t.read(&mut [0u8; 4096]);
+                t.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi").unwrap();
+            }
+        });
+        run(move || {
+            for _ in 0..3 {
+                assert_eq!(post(&a, "/x", "application/json", &[], b"{}", true, PATIENT).unwrap(), (200, b"hi".to_vec()));
+            }
+        })
+        .await;
     }
 }
