@@ -71,3 +71,36 @@ test('the other view shows the same rows as cards', async () => {
 })
 
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
+
+test('under a database on a page is an ordinary paragraph, before anything is typed', async () => {
+  app.write('Inline.md', 'Top\n\n![[Trips.base]]\n')
+  await app.go('Inline.md')
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv-table')`)
+  const blocks = () => app.ev(`document.querySelectorAll('.bw-b').length`)
+  const line = () => app.ev(`(() => { const b = document.querySelector('.bw-b.bw-cur'), t = b.querySelector('.bw-t'); return [b.querySelector('.md-embed') ? 'embed' : t.className.replace(/ ?bw-empty/, ''), Math.round(t.getBoundingClientRect().top)].join() })()`)
+  const click = async dy => { const b = await app.box('.bw-emb-basev'), at = [b.x + 100, b.y + b.h + dy]; await app.mouse('mousePressed', ...at); await app.mouse('mouseReleased', ...at); await app.see(`!!document.querySelector('.bw-b.bw-cur')`) }
+  await click(3)
+  assert.equal(await blocks(), 3)
+  const was = await line()
+  assert.match(was, /^bw-t,/)
+  await app.type('under it')
+  assert.equal(await line(), was) // it stays where it was
+  await file('Inline.md', /^Top\n\n!\[\[Trips\.base\]\]\n\nunder it\n$/)
+  // the arrows go past the database, and Backspace doesn't pull the text into its line
+  await app.caretAfter('Top'); await app.key('ArrowDown'); await app.type('1 ')
+  await app.key('ArrowUp'); await app.key('End'); await app.type(' 2')
+  await file('Inline.md', /^Top 2\n\n!\[\[Trips\.base\]\]\n\n1 under it\n$/)
+  await app.key('ArrowRight'); await app.key('Backspace'); await app.type('x')
+  await file('Inline.md', /^Top 2\n\n!\[\[Trips\.base\]\]\n\nx1 under it\n$/)
+})
+
+test('a new database on a page has a paragraph under it, with the caret', async () => {
+  app.write('Fresh.md', 'Top\n')
+  await app.go('Fresh.md')
+  await app.caretAfter('Top'); await app.key('Enter'); await app.type('/database'); await app.key('Enter')
+  await until(() => app.has('Fresh/Untitled database/Untitled database.base'))
+  await app.see(`location.hash.endsWith('/Fresh/Fresh.md') && !!document.querySelector('.bw-emb-basev .bv')`)
+  await app.see(`document.querySelectorAll('.bw-b').length === 3 && !!document.querySelector('.bw-b.bw-cur > .bw-t.bw-empty')`)
+  await app.type('after')
+  await file('Fresh/Fresh.md', /^Top\n\n!\[\[Untitled database\.base\]\]\n\nafter\n$/)
+})

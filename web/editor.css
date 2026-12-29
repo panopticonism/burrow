@@ -144,6 +144,8 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 /* a base embed: the view itself, block-sized wherever it sits */
 .md-embed.bw-emb-basev { display: block; width: 100%; margin: 6px 0; line-height: 1.45; vertical-align: baseline; }
 .bw-emb-basev.bw-emb-sel { outline-offset: 4px; }
+/* no empty line under one that fills its block: what follows is a paragraph of its own */
+.bw-embonly > :is(.bw-emb-basev, .bw-emb-sync) + br:last-child { display: none; }
 
 /* a paragraph of embeds: files as cards, players at full size */
 .bw-embonly { line-height: 1.4; }

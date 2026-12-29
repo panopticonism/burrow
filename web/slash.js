@@ -175,7 +175,7 @@ export function attachSlashMenu(editor) {
     }
     if (it.props.action === 'database') {
       const empty = !(editor.getBlock(id)?.text || '').trim()
-      return editor.linkOpts?.newDatabase?.(t => { const p = { type: 'p', text: '![[' + t + ']]' }; return !!(empty ? editor.replaceBlock(id, p) : editor.insertAfter(id, p)) })
+      return editor.linkOpts?.newDatabase?.(t => { const p = { type: 'p', text: '![[' + t + ']]' }; const at = empty ? editor.replaceBlock(id, p) : editor.insertAfter(id, p); if (at) editor.beside(editor.idx(editor.get(at))); return !!at })
     }
     if (it.props.action === 'page') { const tok = editor.saveRange(); return editor.linkOpts?.newPage?.(t => editor.insertWikilink(tok, t)) }
     const text = TEXT.has(it.props.type), empty = !(editor.getBlock(id)?.text || '').trim()
