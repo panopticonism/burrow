@@ -434,7 +434,7 @@ fn notify_remote(st: &AppState, real: &str, old: &str, new: &str, kind: &str, te
         }
         let Some(peer) = s.claimed.as_deref().and_then(|p| st.fed.peer(p)) else { continue };
         let page = crate::shares::Scope::for_share(&s).to_client(real).unwrap_or_default();
-        let args = json!({ "token": s.token, "username": s.to_remote, "kind": kind, "path": page, "title": title_of(real), "text": text_of(&line), "who": who_out(st, w) });
+        let args = json!({ "token": s.token, "username": s.to_remote, "account": s.to_account, "kind": kind, "path": page, "title": title_of(real), "text": text_of(&line), "who": who_out(st, w) });
         crate::fed::tell(st, peer, "notify", args);
     }
 }

@@ -1,0 +1,106 @@
+// node tests/server/private.test.mjs: what isn't shared stays unseen: through links, accounts, connected Burrows
+// and Claude's tools. Each private thing holds a word of its own (zebra-…) that no answer may contain.
+// Needs a built burrow (or BURROW_BIN).
+import test, { after, before } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+
+const ROOT = path.join(import.meta.dirname, '../..')
+const BIN = process.env.BURROW_BIN || path.join(process.env.CARGO_TARGET_DIR || path.join(ROOT, 'target'), 'debug/burrow')
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'burrow-private-'))
+const running = [], PW = 'a-long-password'
+const enc = encodeURIComponent
+const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)) }) })
+const until = async (f, what) => { for (let i = 0; i < 100; i++) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 30)) } assert.fail('waited for ' + what) }
+
+async function burrow(name, files) {
+  const dir = path.join(tmp, name), port = await freePort(), url = 'http://127.0.0.1:' + port
+  const put = (p, text) => { fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true }); fs.writeFileSync(path.join(dir, p), text) }
+  fs.mkdirSync(dir)
+  for (const [p, text] of Object.entries(files)) put(p, text)
+  const server = spawn(BIN, { env: { PATH: process.env.PATH, BURROW_NOTES_DIR: dir, BURROW_ADDR: '127.0.0.1:' + port, BURROW_PASSWORD: PW, BURROW_BACKUP_DIR: 'off', BURROW_FED_LOOPBACK: '1', TZ: 'UTC' }, stdio: ['ignore', 'ignore', 'inherit'] })
+  running.push(server)
+  await until(() => fetch(url + '/healthz').then(r => r.ok, () => false), name)
+  const visitor = (cookie = '', headers = {}) => {
+    const raw = async (method, u, body) => {
+      const r = await fetch(url + u, { method, headers: { cookie, 'x-requested-with': 'burrow', ...(body && { 'content-type': 'application/json' }), ...headers }, body: body && JSON.stringify(body) })
+      return { status: r.status, text: await r.text(), cookies: r.headers.getSetCookie().map(c => c.split(';')[0]) }
+    }
+    const ask = async (method, u, body) => { const r = await raw(method, u, body); assert.ok(r.status < 300, `${method} ${u}: ${r.status} ${r.text}`); return r.text ? JSON.parse(r.text) : null }
+    return { cookie, raw, ask, get: u => ask('GET', u), post: (u, b) => ask('POST', u, b), also: c => visitor([cookie, ...c].join('; '), headers),
+      edit: async (p, content) => ask('PUT', '/api/note', { path: p, content, version: (await ask('GET', '/api/note?path=' + enc(p))).version }) }
+  }
+  const login = async username => { const r = await visitor().raw('POST', '/api/login', { username, password: PW }); assert.equal(r.status, 200, r.text); return visitor(r.cookies.join('; ')) }
+  const owner = await login('')
+  await owner.post('/api/me', { name, username: name.toLowerCase(), current_password: PW })
+  return { url, dir, put, stop: () => server.kill(), owner, login, link: token => visitor('', { 'x-burrow-share': token }),
+    user: async username => { await owner.post('/api/users', { username, name: username, password: PW }); return login(username) } }
+}
+/** Claude, connected to an account: claude(tool, args) -> its whole answer */
+async function claude(server, me, write = true) {
+  const { token } = await me.post('/api/claude', { op: 'create', name: 'Test', write })
+  return async (name, args = {}) => (await fetch(server.url + '/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })).text()
+}
+const lock = (me, p) => me.post('/api/lock', { path: p, password: 'open-sesame' })
+const remotes = me => me.get('/api/remote')
+
+let anna, bo
+before(async () => {
+  anna = await burrow('Anna', { 'Welcome.md': 'hi' })
+  bo = await burrow('Bo', { 'Mine.md': 'mine' })
+  const { invite } = await anna.owner.post('/api/fed', { op: 'invite', url: anna.url })
+  await bo.owner.post('/api/fed', { op: 'join', invite, url: bo.url })
+})
+after(() => { for (const p of running) p.kill(); fs.rmSync(tmp, { recursive: true, force: true }) })
+
+test('a link one person on a connected Burrow added is theirs alone there', async () => {
+  anna.put('Trip/Rome.md', 'rome')
+  anna.put('Later.md', 'zebra-later')
+  const cleo = await bo.user('cleo'), dan = await bo.user('dan')
+  const { token } = await anna.owner.post('/api/shares', { path: 'Trip', perm: 'edit' }), url = `${anna.url}/s/${token}`
+  await cleo.post('/api/remote', { op: 'add', url })
+  assert.equal((await dan.raw('POST', '/api/remote', { op: 'add', url })).status, 409)
+  // what Anna shares with Cleo later goes to her
+  const peer = (await anna.owner.get('/api/fed')).peers[0].id
+  await anna.owner.post('/api/shares', { to_remote: { peer, username: 'cleo' }, perm: 'read', items: [{ path: 'Later.md' }] })
+  const [r] = await remotes(cleo)
+  assert.match((await cleo.raw('GET', `/api/remote/${r.id}/note?path=Later.md`)).text, /zebra-later/)
+  assert.deepEqual(await remotes(dan), [])
+})
+
+test('a share with someone on a connected Burrow follows the account, not the username', async () => {
+  anna.put('Old.md', 'zebra-old')
+  anna.put('New.md', 'for the new one')
+  const peer = (await anna.owner.get('/api/fed')).peers[0].id
+  const share = p => anna.owner.post('/api/shares', { to_remote: { peer, username: 'eve' }, name: 'Eve', perm: 'read', items: [{ path: p }] })
+  const eve = await bo.user('eve')
+  await share('Old.md')
+  await eve.post('/api/me', { username: 'eve2', current_password: PW })
+  const second = await bo.user('eve')
+  await share('New.md')
+  const read = async (me, p) => { const l = await remotes(me); assert.equal(l.length, 1); return (await me.raw('GET', `/api/remote/${l[0].id}/note?path=${p}`)).status }
+  assert.equal(await read(second, 'New.md'), 200)
+  assert.equal(await read(second, 'Old.md'), 404)
+  assert.equal(await read(eve, 'Old.md'), 200)
+  assert.equal(await read(eve, 'New.md'), 404)
+})
+
+test('a deleted account takes its shares from other Burrows with it', async () => {
+  const vic = await bo.user('vic'), peer = (await anna.owner.get('/api/fed')).peers[0].id
+  anna.put('Vic.md', 'zebra-vic')
+  const share = p => anna.owner.post('/api/shares', { to_remote: { peer, username: 'vic' }, perm: 'read', items: [{ path: p }] })
+  await share('Vic.md')
+  const { users } = await bo.owner.get('/api/users').then(u => ({ users: Array.isArray(u) ? u : u.users }))
+  await bo.owner.post('/api/users/delete', { id: users.find(u => u.username === 'vic').id })
+  const next = await bo.user('vic')
+  assert.deepEqual(await remotes(next), [])
+  await share('Welcome.md')
+  const [r] = await remotes(next)
+  assert.equal((await next.raw('GET', `/api/remote/${r.id}/note?path=Welcome.md`)).status, 200)
+  assert.equal((await next.raw('GET', `/api/remote/${r.id}/note?path=Vic.md`)).status, 404)
+  assert.equal((await vic.raw('GET', '/api/remote')).status, 401)
+})

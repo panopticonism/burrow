@@ -279,7 +279,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         let share = match path {
             Some(path) => {
                 let it = new_item(&st2, path, b.perm)?;
-                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new(), by, claimed: None, to_remote: None, taken: None, invite: false }
+                Share { token: auth::new_token(), path: it.path, is_dir: it.is_dir, perm: it.perm, expires_at: b.expires_at, password, created_at, name: None, items: Vec::new(), by, claimed: None, to_remote: None, to_account: None, taken: None, invite: false }
             }
             None => {
                 let mut list = Vec::new();
@@ -287,7 +287,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
                     add_item(&mut list, new_item(&st2, p, perm)?);
                 }
                 // The top-level fields point at nothing for older binaries (see `Share`).
-                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by, claimed: None, to_remote: None, taken: None, invite: !legacy }
+                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by, claimed: None, to_remote: None, to_account: None, taken: None, invite: !legacy }
             }
         };
         let s = share.clone();
@@ -367,6 +367,20 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
     let st2 = st.clone();
     let scope2 = scope.clone();
     let out = blocking(move || {
+        let nobody = || ApiError::not_found(format!("No account with that username on {}.", crate::fed::burrow_label(&peer.name)));
+        let failed = |e: crate::fed::CallErr| match e {
+            crate::fed::CallErr::Remote(404, _) => nobody(),
+            e => ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e.message(&peer)),
+        };
+        let found = crate::fed::call(&st2, &peer, "lookup", json!({ "username": username })).map_err(failed)?;
+        if found["exists"] != json!(true) {
+            return Err(nobody());
+        }
+        let account = crate::fed::account_id(&found);
+        let with_them = |s: &Share| match (&s.to_account, &account) {
+            (Some(a), Some(b)) => a == b,
+            _ => s.to_remote.as_deref() == Some(username.as_str()),
+        };
         let mut new_items = Vec::new();
         for (p, perm) in items {
             new_items.push(new_item(&st2, p, perm)?);
@@ -376,15 +390,17 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
         let mut made = false;
         let mut out = None;
         update_shares(&st2, |v| {
-            let s = match v.iter().position(|s| s.by == by && s.to_remote.as_deref() == Some(un.as_str()) && s.claimed.as_deref() == Some(pid.as_str())) {
+            let s = match v.iter().position(|s| s.by == by && s.to_remote.is_some() && with_them(s) && s.claimed.as_deref() == Some(pid.as_str())) {
                 Some(i) => &mut v[i],
                 None => {
                     made = true;
                     let created_at = auth::now();
-                    v.push(Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: None, password: None, created_at, name: Some(name.clone()), items: Vec::new(), by: by.clone(), claimed: Some(pid.clone()), to_remote: Some(un.clone()), taken: None, invite: false });
+                    v.push(Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: None, password: None, created_at, name: Some(name.clone()), items: Vec::new(), by: by.clone(), claimed: Some(pid.clone()), to_remote: None, to_account: None, taken: None, invite: false });
                     v.last_mut().unwrap()
                 }
             };
+            s.to_remote = Some(un.clone());
+            s.to_account = account.clone().or(s.to_account.take());
             for it in new_items {
                 add_item(&mut s.items, it);
             }
@@ -393,7 +409,7 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
         })?;
         let s = out.ok_or_else(ApiError::internal)?;
         // their Burrow puts it in their sidebar, and tells them
-        let offer = json!({ "token": s.token, "username": username, "from": from, "items": labels, "perm": s.perm });
+        let offer = json!({ "token": s.token, "username": username, "account": s.to_account, "from": from, "items": labels, "perm": s.perm });
         if let Err(e) = crate::fed::call(&st2, &peer, "offer", offer) {
             if made {
                 let t = s.token.clone();
@@ -402,10 +418,7 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
                     true
                 })?;
             }
-            return Err(match e {
-                crate::fed::CallErr::Remote(404, _) => ApiError::not_found(format!("No account with that username on {}.", crate::fed::burrow_label(&peer.name))),
-                e => ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e.message(&peer)),
-            });
+            return Err(failed(e));
         }
         Ok(link_json(&st2, &scope2, &s))
     })
@@ -482,7 +495,7 @@ pub async fn share_items(State(st): St, headers: HeaderMap, J(b): J<ItemsBody>) 
             && let Some(p) = s.claimed.as_deref().and_then(|pid| st2.fed.peer(pid))
         {
             let from = st2.users.lock().unwrap().display_name(by.as_deref());
-            crate::fed::tell(&st2, p, "offer", json!({ "token": s.token, "username": s.to_remote, "from": from, "items": added, "perm": s.perm }));
+            crate::fed::tell(&st2, p, "offer", json!({ "token": s.token, "username": s.to_remote, "account": s.to_account, "from": from, "items": added, "perm": s.perm }));
         }
         out.map(|s| link_json(&st2, &sc, &s)).ok_or_else(|| ApiError::not_found("share not found"))
     })

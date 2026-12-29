@@ -556,7 +556,7 @@ fn shares_file_round_trip() {
         name: Some("Maja".into()),
         items: vec![Item { path: "Work".into(), is_dir: true, perm: Perm::Edit, since: None }],
         by: None,
-        claimed: None, to_remote: None,
+        claimed: None, to_remote: None, to_account: None,
         taken: None,
         invite: false,
     };

@@ -73,6 +73,12 @@ impl Remote {
         Ok(out)
     }
 
+    /// Account `account` is gone, and what it had from other Burrows with it.
+    pub fn forget(&self, account: &str) -> ApiResult<()> {
+        let any = self.list.lock().unwrap().iter().any(|r| r.account == account);
+        if any { self.update(|l| l.retain(|r| r.account != account)) } else { Ok(()) }
+    }
+
     fn mine(&self, account: &str, id: &str) -> Option<RemoteShare> {
         self.list.lock().unwrap().iter().find(|r| r.id == id && r.account == account).cloned()
     }
@@ -166,7 +172,7 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                     return Ok(json_of(r, &peers));
                 }
                 let (username, name) = who(st, &me);
-                let info = fed::call(st, peer, "claim", json!({ "token": token, "username": username, "name": name })).map_err(|e| call_err(e, peer))?;
+                let info = fed::call(st, peer, "claim", json!({ "token": token, "username": username, "name": name, "account": me })).map_err(|e| call_err(e, peer))?;
                 // claimed for us: the share with us there (perhaps one we already have)
                 let token = info["token"].as_str().filter(|t| valid_token(t)).map(str::to_string).unwrap_or(token);
                 if let Some(r) = st.remote.list.lock().unwrap().iter().find(|r| r.account == me && r.peer == peer.id && r.token == token) {
@@ -211,11 +217,20 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
     .map(Json)
 }
 
+/// Our account a peer means: by its id if it knows that, else by username.
+fn meant(st: &AppState, args: &Value) -> Result<String, (u16, String)> {
+    let u = st.users.lock().unwrap();
+    let found = match fed::account_id(args) {
+        Some(id) => (id == crate::shares::TO_OWNER || u.find(&id).is_some()).then_some(id),
+        None => u.account(args["username"].as_str().unwrap_or("")),
+    };
+    found.ok_or((404, "No account with that username".to_string()))
+}
+
 /// `offer {token, username, from, items, perm}` from Burrow `peer`: `from` there shared `items`
 /// with our account `username`. It goes in their sidebar (once), and their inbox.
 pub fn offered(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<Value, (u16, String)> {
-    let username = args["username"].as_str().unwrap_or("").trim().to_ascii_lowercase();
-    let account = st.users.lock().unwrap().account(&username).ok_or((404, "No account with that username".to_string()))?;
+    let account = meant(st, args)?;
     if token.len() < 16 || token.len() > 128 || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err((400, "bad token".into()));
     }
@@ -229,6 +244,9 @@ pub fn offered(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<
                 id: random_hex(8), account: account.clone(), peer: peer.id.clone(), token: token.into(), session: None,
                 kind: "person".into(), name: Some(from.clone()), perm: args["perm"].clone(), password: false, added: now(),
             };
+            if st.remote.list.lock().unwrap().iter().any(|x| x.peer == peer.id && x.token == token) {
+                return Err((409, "That is shared with someone else here.".into()));
+            }
             let id = r.id.clone();
             st.remote.update(|l| l.push(r)).map_err(|e| (500, e.msg))?;
             id
@@ -253,15 +271,15 @@ const MAX_ASK: usize = 30;
 /// left out: this is for search and the switcher, which do without them).
 fn ask_all(st: &AppState, me: &str, path: &str, query: &str) -> Vec<(RemoteShare, Value)> {
     let mine: Vec<RemoteShare> = st.remote.list.lock().unwrap().iter().filter(|r| r.account == me && (!r.password || r.session.is_some())).take(MAX_ASK).cloned().collect();
-    let who = st.users.lock().unwrap().display_name((me != "owner").then_some(me));
+    let (username, who) = who(st, me);
     std::thread::scope(|sc| {
         let hs: Vec<_> = mine
             .into_iter()
             .map(|r| {
-                let who = who.clone();
+                let (username, who) = (&username, &who);
                 sc.spawn(move || {
                     let peer = st.fed.peer(&r.peer)?;
-                    let args = json!({ "token": r.token, "session": r.session, "method": "GET", "path": path, "query": query, "who": who });
+                    let args = json!({ "token": r.token, "session": r.session, "method": "GET", "path": path, "query": query, "who": who, "username": username, "account": me });
                     let v = fed::call(st, &peer, "api", args).ok()?;
                     if v["status"] != json!(200) {
                         return None;
@@ -326,8 +344,7 @@ pub async fn pages_all(State(st): State<Arc<AppState>>, headers: HeaderMap) -> A
 /// `notify {token, username, kind, path, title, text, who}` from Burrow `peer`: our account was
 /// mentioned on a page it shares with them. Into their inbox, opening the page here.
 pub fn notified(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<Value, (u16, String)> {
-    let username = args["username"].as_str().unwrap_or("").trim().to_ascii_lowercase();
-    let account = st.users.lock().unwrap().account(&username).ok_or((404, "No account with that username".to_string()))?;
+    let account = meant(st, args)?;
     // only for something they have from that Burrow
     let r = st.remote.list.lock().unwrap().iter().find(|r| r.peer == peer.id && r.token == token && r.account == account).cloned().ok_or((404, "not shared".to_string()))?;
     let kind = match args["kind"].as_str() {
@@ -395,7 +412,7 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
         let pw = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["password"].as_str().map(str::to_string)).unwrap_or_default();
         let (p2, tok) = (peer.clone(), r.token.clone());
         let (username, name) = who(&st, &me);
-        let v = blocking(move || fed::call(&st2, &p2, "unlock", json!({ "token": tok, "password": pw, "username": username, "name": name })).map_err(|e| call_err(e, &p2))).await?;
+        let v = blocking(move || fed::call(&st2, &p2, "unlock", json!({ "token": tok, "password": pw, "username": username, "name": name, "account": me })).map_err(|e| call_err(e, &p2))).await?;
         let session = v["session"].as_str().map(str::to_string);
         // unlocked, it became a share with us there: no password from now on, and one entry for it
         let person = v["token"].as_str().filter(|t| valid_token(t)).map(str::to_string);
@@ -422,9 +439,9 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     });
     let download = query.split('&').any(|kv| kv == "download=1");
     // who it is, for their name next to edits and comments there
-    let who = st.users.lock().unwrap().display_name((me != "owner").then_some(me.as_str()));
+    let (username, who) = who(&st, &me);
     let args = json!({
-        "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who,
+        "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who, "username": username, "account": me,
         "type": headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json"),
         "body": (!body.is_empty()).then(|| crate::push::b64e(&body)),
     });
@@ -540,7 +557,7 @@ mod tests {
         let (anna, anna_url) = server("Anna", &[("Trips/Rome.md", "# Rome\n\nPasta."), ("Trips/map.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>"), ("Private.md", "secret")]).await;
         let (bo, bo_url) = server("Bo", &[("Mine.md", "mine")]).await;
         let token = crate::auth::new_token();
-        let share = Share { token: token.clone(), path: "Trips".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: Some(crate::auth::new_share_password("hunter22")), created_at: now(), name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, taken: None, invite: false };
+        let share = Share { token: token.clone(), path: "Trips".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: Some(crate::auth::new_share_password("hunter22")), created_at: now(), name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, to_account: None, taken: None, invite: false };
         crate::api::update_shares(&anna, |v| { v.push(share); true }).unwrap();
         // pair the two Burrows
         let (a2, au) = (anna.clone(), anna_url.clone());
