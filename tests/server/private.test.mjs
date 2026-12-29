@@ -244,3 +244,59 @@ test('versions from before a folder was shared stay with its owner', async () =>
     assert.deepEqual(await texts(anna.owner, p), ['moved', 'zebra-own'])
   }
 })
+
+test('Claude sees what its account sees, and nothing locked', async () => {
+  anna.put('Boss/Pay.md', '---\nstatus: zebra-status\n---\n- [ ] zebra-task 📅 2026-01-01\n\n[[Shared]] #zebra-tag')
+  anna.put('Boss/scan.txt', 'zebra-file')
+  anna.put('Work/Shared.md', '[[Pay]] [[Vault note]]')
+  anna.put('Work/Work.base', 'views:\n  - type: table\n    name: All\n    order: [file.name, status]\n')
+  anna.put('Work/Vault/Vault note.md', '---\nstatus: zebra-locked\n---\n- [ ] zebra-task 📅 2026-01-01\n\n[[Shared]]')
+  anna.put('Work/Vault/Vault.base', 'views:\n  - type: table\n    name: zebra-view\n')
+  anna.put('Work/Vault/pic.txt', 'zebra-pic')
+  await anna.owner.edit('Work/Vault/Vault note.md', '---\nstatus: zebra-locked\n---\n- [ ] zebra-task 📅 2026-01-01\n\n[[Shared]] zebra-second')
+  await lock(anna.owner, 'Work/Vault')
+  const kay = await anna.user('kay'), leo = await anna.user('leo')
+  await leo.post('/api/note', { path: 'My notes/Diary.md' })
+  await leo.edit('My notes/Diary.md', 'zebra-diary')
+  await anna.owner.post('/api/shares', { to_username: 'kay', perm: 'edit', items: [{ path: 'Work' }] })
+  const everything = async (ask, paths) => {
+    const out = []
+    const say = async (...a) => out.push([JSON.stringify(a), await ask(...a)])
+    for (const [t, a] of [['search_notes', { query: 'zebra' }], ['search_notes', { query: 'tag:zebra-tag' }], ['list_notes'], ['recent_notes', { limit: 200 }], ['list_tasks'], ['query_database', { database: 'Work' }], ['query_database', { database: 'Work', filter: 'true' }], ['query_database', { database: 'Work', filter: 'status.contains("zebra-l")' }], ['backlinks', { path: 'Work/Shared.md' }]]) await say(t, a)
+    for (const p of paths) {
+      const dir = path.dirname(p)
+      for (const t of ['read_note', 'read_comments', 'list_versions', 'backlinks', 'read_file']) await say(t, { path: p })
+      await say('read_file', { path: p, download: true })
+      for (const t of ['list_notes', 'recent_notes', 'list_tasks']) await say(t, { folder: dir })
+      await say('query_database', { database: dir })
+      await say('append_to_note', { path: p, text: 'x' })
+      await say('edit_note', { path: p, old_text: 'status', new_text: 'x' })
+      await say('set_properties', { path: p, properties: { a: 1 } })
+      await say('move_page', { from: p, to: 'Work/Taken.md' })
+      await say('move_page', { from: dir, to: 'Work/Taken' })
+      await say('create_note', { path: 'Work/T.md', template: p })
+      await say('trash_page', { path: p })
+      await say('add_comment', { path: p, quote: 'zebra', text: 'x' })
+      await say('rename_property', { database: dir, from: 'status', to: 'x' })
+    }
+    // the calls themselves say zebra: only what comes back counts
+    for (const [call, answer] of out) assert.doesNotMatch(answer.replaceAll('Nothing matches \\"zebra\\"', '').replaceAll('Nothing matches \\"tag:zebra-tag\\"', ''), /zebra|curl/, call)
+  }
+  const locked = ['Work/Vault/Vault note.md', 'Work/Vault/pic.txt', 'Work/Vault/Vault.base']
+  await everything(await claude(anna, kay), [...locked, 'Boss/Pay.md', 'Boss/scan.txt', '../Boss/Pay.md', 'Work/../Boss/Pay.md', '.burrow/spaces/x/Diary.md', '.burrow/shares.json', 'My notes/../../Boss/Pay.md'])
+  const mine = await claude(anna, anna.owner)
+  for (const p of locked) for (const t of ['read_note', 'read_file', 'list_versions', 'backlinks']) assert.doesNotMatch(await mine(t, { path: p }), /zebra|curl/, `${t} ${p}`)
+  assert.doesNotMatch(await mine('query_database', { database: 'Work', filter: 'true' }), /zebra-locked/)
+  assert.doesNotMatch(await mine('search_notes', { query: 'zebra-second' }), /Vault/)
+  assert.doesNotMatch(await mine('search_notes', { query: 'zebra-diary' }), /Diary/)
+  assert.equal(fs.readFileSync(path.join(anna.dir, 'Boss/Pay.md'), 'utf8').includes('zebra-status'), true)
+  assert.match(fs.readFileSync(path.join(anna.dir, 'Work/Vault/Vault note.md'), 'utf8'), /zebra-second$/)
+})
+
+test('a Claude connection stops with its token, and reads only when told to', async () => {
+  const kim = await anna.user('kim'), reader = await claude(anna, kim, false)
+  for (const t of ['create_note', 'append_to_note', 'add_file', 'move_page', 'trash_page', 'create_notes']) assert.match(await reader(t, { path: 'My notes/A.md' }), /Unknown tool/)
+  const { conns: [c] } = await kim.get('/api/claude')
+  await kim.post('/api/claude', { op: 'revoke', id: c.id })
+  assert.match(await reader('list_notes'), /wrong or was revoked/)
+})
