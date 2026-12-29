@@ -144,7 +144,8 @@ button.bw-co-icon:hover, button.bw-co-icon[aria-expanded="true"], .bw-co-fold:ho
 /* a base embed: the view itself, block-sized wherever it sits */
 .md-embed.bw-emb-basev { display: block; width: 100%; margin: 6px 0; line-height: 1.45; vertical-align: baseline; }
 .bw-emb-basev.bw-emb-sel { outline-offset: 4px; }
-/* one being made keeps the height it will have */
+/* selected, it's outlined as a whole; one being made keeps the height it will have */
+.bw-emb-sel:is(.bw-emb-basev, .bw-emb-sync) ::selection { background: transparent; }
 .bw-emb-new:is(:empty, :has(.bv-skel)) { min-height: 244px; }
 .bw-emb-new .bv-skel { visibility: hidden; }
 /* no empty line under one that fills its block: what follows is a paragraph of its own */

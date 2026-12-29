@@ -90,8 +90,17 @@ test('under a database on a page is an ordinary paragraph, before anything is ty
   await app.caretAfter('Top'); await app.key('ArrowDown'); await app.type('1 ')
   await app.key('ArrowUp'); await app.key('End'); await app.type(' 2')
   await file('Inline.md', /^Top 2\n\n!\[\[Trips\.base\]\]\n\n1 under it\n$/)
-  await app.key('ArrowRight'); await app.key('Backspace'); await app.type('x')
+  await app.key('ArrowRight')
+  // Backspace selects the database first, then deletes it
+  const picked = () => app.ev(`document.querySelectorAll('.bw-emb-sel').length`)
+  await app.key('Backspace')
+  await until(async () => await picked() === 1)
+  await app.key('ArrowDown'); await app.type('x')
   await file('Inline.md', /^Top 2\n\n!\[\[Trips\.base\]\]\n\nx1 under it\n$/)
+  await app.key('ArrowLeft'); await app.key('Backspace')
+  await until(async () => await picked() === 1)
+  await app.key('Backspace')
+  await file('Inline.md', /^Top 2\n+x1 under it\n$/)
 })
 
 test('a new database on a page has a paragraph under it, with the caret', async () => {
@@ -108,4 +117,25 @@ test('a new database on a page has a paragraph under it, with the caret', async 
   assert.ok(!seen.includes('card') && Math.max(...seen) - Math.min(...seen) <= 1, seen.join())
   await app.type('after')
   await file('Fresh/Fresh.md', /^Top\n\n!\[\[Untitled database\.base\]\]\n\nafter\n$/)
+})
+
+test('a drag that ends on a database, or starts under it, selects all of it', async () => {
+  const body = 'One\n\n![[Trips.base]]\n'
+  const drag = async (from, to) => {
+    await app.mouse('mouseMoved', ...from, { buttons: 0 }); await app.mouse('mousePressed', ...from)
+    for (let i = 1; i <= 8; i++) { await app.mouse('mouseMoved', from[0] + (to[0] - from[0]) * i / 8, from[1] + (to[1] - from[1]) * i / 8); await new Promise(r => setTimeout(r, 20)) }
+    await app.mouse('mouseReleased', ...to)
+    await until(async () => await app.ev(`document.querySelectorAll('.bw-emb-sel').length`) === 1)
+  }
+  for (const [i, down] of [true, false].entries()) {
+    const p = `Drag${i}.md`
+    app.write(p, body)
+    await app.go(p)
+    await app.see(`!!document.querySelector('.bw-emb-basev .bv-table')`)
+    const db = await app.box('.bw-emb-basev'), one = await app.box('.bw-t', 'One')
+    const start = [one.x + 1, one.y + one.h / 2]
+    if (down) await drag(start, [db.x + 200, db.y + db.h / 2]); else await drag([db.x + 300, db.y + db.h + 60], start)
+    await app.key('Backspace'); await app.type('gone')
+    await file(p, /^gone\n$/)
+  }
 })
