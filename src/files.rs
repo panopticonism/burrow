@@ -350,13 +350,6 @@ pub struct RefsQuery {
 pub(crate) fn ref_json(st: &AppState, scope: &Scope, note: &str, r: &links::Ref) -> Value {
     let syntax = if r.wiki { "wiki" } else { "href" };
     let tok = scope.token.as_deref().map(|t| format!("&s={}", enc_component(t))).unwrap_or_default();
-    let (kind, real) = match &r.target {
-        Target::Note(p) => ("note", Some(p.as_str())),
-        Target::File(p) => ("file", Some(p.as_str())),
-        Target::Missing => ("missing", None),
-    };
-    let name = real.map_or_else(|| basename(r.raw.trim_end_matches('/')), basename);
-    let name = if kind == "note" { name.strip_suffix(".md").unwrap_or(name) } else { name };
     let mut path = None;
     let mut url = None;
     let mut size = None;
@@ -384,6 +377,14 @@ pub(crate) fn ref_json(st: &AppState, scope: &Scope, note: &str, r: &links::Ref)
         }
         _ => {}
     }
+    // what the caller can't open looks the same as what isn't there
+    let (kind, real) = match &r.target {
+        Target::Note(p) if path.is_some() => ("note", Some(p.as_str())),
+        Target::File(p) if path.is_some() || url.is_some() => ("file", Some(p.as_str())),
+        _ => ("missing", None),
+    };
+    let name = real.map_or_else(|| basename(r.raw.trim_end_matches('/')), basename);
+    let name = if kind == "note" { name.strip_suffix(".md").unwrap_or(name) } else { name };
     if let (Some(_), Target::File(p)) = (&url, &r.target) {
         size = resolve(&st.root, p).ok().and_then(|a| fs::metadata(a).ok()).map(|m| m.len());
     }
@@ -791,14 +792,14 @@ mod tests {
         assert_eq!(page[0]["url"], "/api/file?ref=pic.png&t=wiki&s=tok");
         assert_eq!(page[0]["path"], Value::Null);
         assert_eq!(page[1]["url"], "/api/file?ref=..%2Fatt%2FMy%2520doc.pdf&t=href&s=tok");
-        assert_eq!((&page[2]["kind"], &page[2]["path"], &page[2]["url"]), (&json!("note"), &Value::Null, &Value::Null));
+        assert_eq!((&page[2]["kind"], &page[2]["path"], &page[2]["url"]), (&json!("missing"), &Value::Null, &Value::Null));
         // Edit page share: files outside the note's folder get no URL.
         let edit = refs_for(&st, &share("P/page.md", false, Edit), "P/page.md");
         assert_eq!(edit[0]["url"], "/api/file?ref=pic.png&t=wiki&s=tok");
         assert_eq!(edit[1]["url"], Value::Null);
         // Folder share: client paths inside, nothing outside.
         let fold = refs_for(&st, &share("Share", true, Read), "Share/n.md");
-        assert_eq!((&fold[0]["kind"], &fold[0]["path"], &fold[0]["url"]), (&json!("file"), &Value::Null, &Value::Null));
+        assert_eq!((&fold[0]["kind"], &fold[0]["path"], &fold[0]["url"]), (&json!("missing"), &Value::Null, &Value::Null));
         assert_eq!(fold[1]["path"], "sub/s.png");
         assert_eq!(fold[1]["url"], "/api/file?path=sub%2Fs.png&s=tok");
         assert_eq!(fold[2]["path"], Value::Null);

@@ -316,7 +316,7 @@ async fn page_items_follow_page_rules() {
     let (_, r, body) = t.refs("Recipes/Pancakes.md", &tok).await;
     no_leak(&body);
     assert_eq!((r[0]["path"].as_str(), r[0]["url"].as_str()), (Some("Recipes/img/pic.png"), Some(&*format!("/api/file?path=Recipes%2Fimg%2Fpic.png&s={tok}"))));
-    assert_eq!((r[1]["kind"].as_str(), &r[1]["path"]), (Some("note"), &Value::Null)); // [[Secret]]: not available
+    assert_eq!((r[1]["kind"].as_str(), &r[1]["path"]), (Some("missing"), &Value::Null)); // [[Secret]]: not available
     assert_eq!((&r[2]["path"], &r[2]["url"]), (&Value::Null, &Value::Null));
     // A read page item: referenced files via ref URLs naming the page; notes in items by client path.
     let (_, r, body) = t.refs("Plan.md", &tok).await;

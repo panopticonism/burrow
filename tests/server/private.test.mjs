@@ -156,5 +156,16 @@ test('a shared page shows nothing from a password-locked folder', async () => {
     const r = await v.raw('GET', u)
     assert.equal(r.status, 404, u)
   }
-  for (const r of await v.get('/api/refs?path=Letter.md')) assert.deepEqual([r.url, r.size], [null, null])
+  for (const r of await v.get('/api/refs?path=Letter.md')) assert.deepEqual([r.kind, r.url, r.size], ['missing', null, null])
+})
+
+test('a link to a page outside the share looks like a link to nothing', async () => {
+  anna.put('Secret plans/Merger.md', 'zebra-merger')
+  anna.put('Club/Notes.md', '[[Merger]] [[Nothing]] [x](../Secret%20plans/Merger.md) [y](../Secret%20plans/None.md)')
+  await anna.user('gus')
+  await anna.owner.post('/api/shares', { to_username: 'gus', perm: 'edit', items: [{ path: 'Club' }] })
+  const gus = await anna.login('gus')
+  const refs = (await gus.get('/api/refs?path=Club%2FNotes.md')).map(({ raw, name, ...r }) => r)
+  assert.deepEqual(refs[0], refs[1])
+  assert.deepEqual(refs[2], refs[3])
 })
