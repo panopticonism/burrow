@@ -1015,6 +1015,8 @@ function dbLinesGone(path, before, after) {
   const now = baseEmbeds(after), gone = [...baseEmbeds(before)].filter(x => !now.has(x));
   if (gone.length && isLead(path)) dbChain = dbChain.then(() => dropInlineDbs(path, gone)).catch(e => toastErr(e));
 }
+const DROPPED = new Map(); // what went with its line (by file name), for when the line comes back: undo, or cut and paste
+const showsDb = g => !!editor && baseEmbeds(editor.markdown()).has(g);
 async function dropInlineDbs(path, gone) {
   const dir = parentOf(path);
   let changed = false;
@@ -1022,13 +1024,18 @@ async function dropInlineDbs(path, gone) {
     const name = g.replace(/\.base$/i, ''), n = (S.nodes.get(dir)?.children || []).find(c => c.dir && base(c.path).toLowerCase() === name);
     const lead = leadOf(n);
     if (!n || !lead || !/\.base$/i.test(lead.path)) continue; // not a database inside this page
+    const back = () => cur?.path === path && showsDb(g);
+    if (back()) continue;
     const inside = (n.children || []).filter(c => c !== lead).length;
-    if (inside && !await askConfirm({
+    if (inside && (!await askConfirm({
       title: `Delete “${base(n.path)}” too?`,
       body: `It’s no longer shown on this page, but it still holds ${inside} item${inside === 1 ? '' : 's'}. Move the database and everything in it to the trash, or keep it in the sidebar.`,
       ok: 'Move to trash', cancel: 'Keep it', danger: true,
-    })) continue;
+    }) || back())) continue;
+    const was = { name: base(n.path), folder: n.path, text: (await api('GET', '/api/text?path=' + encodeURIComponent(lead.path))).content };
     await api('POST', '/api/delete', { path: n.path });
+    if (inside) was.trash = trashItems(await api('GET', '/api/trash')).filter(t => t.path === n.path).sort((a, b) => b.deleted_at - a.deleted_at)[0]?.id;
+    DROPPED.set(g, was);
     changed = true;
   }
   if (!changed) return;
@@ -1039,33 +1046,73 @@ async function dropInlineDbs(path, gone) {
   }
 }
 
+// a line showing a deleted database is back on the open page: so is the database
+function dbLinesBack() {
+  if (!DROPPED.size) return;
+  const saved = baseEmbeds(cur.saved);
+  for (const g of baseEmbeds(editor.markdown())) {
+    if (!DROPPED.has(g) || saved.has(g)) continue;
+    const was = DROPPED.get(g), c = cur;
+    DROPPED.delete(g); COMING.add(g);
+    dbChain = dbChain.then(() => bringBack(c, g, was)).catch(e => { DROPPED.set(g, was); toastErr(e); })
+      .finally(() => { COMING.delete(g); return embedsArrived(); }).catch(() => {});
+  }
+}
+async function bringBack(c, g, was) {
+  if (c === cur) await flush();
+  if (c !== cur || !showsDb(g)) { DROPPED.set(g, was); return; }
+  const dir = await pageFolder(), folder = dir && join(dir, was.name);
+  if (!dir) throw new Error('Couldn’t bring the database back.');
+  if (was.trash) {
+    const from = parentOf(was.folder), had = S.nodes.has(from);
+    const r = await api('POST', '/api/trash/restore', { id: was.trash });
+    await loadTree();
+    // pasted on another page: it moves there, and the folder the restore made for it goes
+    if (r.path !== folder && await move(r.path, folder) && !had && S.nodes.get(from)?.children?.length === 0) await api('POST', '/api/delete', { path: from });
+  } else await writeDb(folder, was.text.split(JSON.stringify(was.folder)).join(JSON.stringify(folder)));
+  await loadTree(); propsChanged(); trashCount();
+}
+// a database being made is there now: show it
+async function embedsArrived() {
+  await refsChanged();
+  if (U.host.querySelector('.bw-emb-new:empty')) editor?.refreshEmbeds();
+}
+async function writeDb(folder, text) {
+  await api('POST', '/api/folder', { path: folder });
+  await api('PUT', '/api/text', { path: join(folder, base(folder) + '.base'), content: text, version: null });
+}
+// The folder of what's inside the open page, which becomes a page with pages inside if it isn't one yet
+async function pageFolder() {
+  const was = cur.path;
+  if (isLead(was)) return parentOf(was);
+  const dir = join(parentOf(was), stem(base(was)));
+  if (!S.nodes.get(dir)?.dir) await api('POST', '/api/folder', { path: dir });
+  return await move(was, join(dir, base(was))) ? dir : null;
+}
+
 // "/Database": a new database inside the open page, shown where the slash was (as Notion's inline
 // databases). The page becomes a page with pages inside if it isn't one yet; the database is a folder
 // in it holding a base of the same name, with a name no other file has so the embed finds it.
 const COMING = new Set(); // databases being made, by file name
 async function newInlineDatabase(insert) {
   if (!cur || cur.file || !editAt(cur.path) || !manageIn(parentOf(cur.path))) return toast('You can’t add a database here.', 'err');
-  const was = cur.path, lead = isLead(was), dir = lead ? parentOf(was) : join(parentOf(was), stem(base(was)));
   const names = new Set([...S.nodes.keys()].map(p => base(p).toLowerCase()));
   let name = 'Untitled database';
   for (let i = 2; names.has(name.toLowerCase()) || names.has(name.toLowerCase() + '.base'); i++) name = 'Untitled database ' + i;
-  COMING.add(name.toLowerCase() + '.base');
-  if (!insert(name + '.base')) return COMING.clear();
+  const file = name.toLowerCase() + '.base';
+  COMING.add(file);
+  if (!insert(name + '.base')) return COMING.delete(file);
   try {
     await flush();
-    if (!lead) {
-      if (!S.nodes.get(dir)?.dir) await api('POST', '/api/folder', { path: dir });
-      if (!(await move(was, join(dir, base(was))))) return;
-    }
-    const folder = join(dir, name);
-    await api('POST', '/api/folder', { path: folder });
-    await api('PUT', '/api/text', { path: join(folder, name + '.base'), content: dbText(folder), version: null });
+    const dir = await pageFolder();
+    if (!dir) return;
+    await writeDb(join(dir, name), dbText(join(dir, name)));
     await loadTree(); propsChanged();
-    COMING.clear();
-    await refsChanged();
+    COMING.delete(file);
+    await embedsArrived();
     toast('Database added');
   } catch (e) { toastErr(e); } finally {
-    if (COMING.size) { COMING.clear(); editor?.refreshEmbeds(); }
+    if (COMING.delete(file)) editor?.refreshEmbeds();
   }
 }
 
@@ -1685,6 +1732,7 @@ function onChange() {
   if (loading || !cur || !editAt(cur.path)) return;
   cur.dirty = true; cur.seq++;
   setStatus('Unsaved');
+  if (!cur.file) dbLinesBack();
   if (cur.conflict) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 700);
@@ -1921,7 +1969,7 @@ const FILES = {
     if (o.path && isLead(o.path) && !o.sub) host.before(el('a.bv-dbtitle', { href: '#/' + encPath(o.path), text: base(parentOf(o.path)), contenteditable: 'false', onclick: e => { e.preventDefault(); setHash(o.path); } }));
     mountBase(host, { path: o.path, ref: o.target, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true });
   },
-  coming: t => COMING.has(String(t).toLowerCase()),
+  coming: t => { const g = base(String(t)).toLowerCase(); return COMING.has(g) || (DROPPED.has(g) && !!cur && !baseEmbeds(cur.saved).has(g)); },
   page: () => cur?.path,
   refresh() { return cur && !cur.file ? fetchRefs(cur.path) : Promise.resolve(); },
   renderSynced(host, o) { mountSynced(host, o); },

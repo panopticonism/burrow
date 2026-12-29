@@ -1,6 +1,8 @@
 // node tests/browser/databases.test.mjs: a database's table, used with the mouse and keyboard, and the files it leaves
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { open, until } from './app.mjs'
 
 let app
@@ -137,5 +139,65 @@ test('a drag that ends on a database, or starts under it, selects all of it', as
     if (down) await drag(start, [db.x + 200, db.y + db.h / 2]); else await drag([db.x + 300, db.y + db.h + 60], start)
     await app.key('Backspace'); await app.type('gone')
     await file(p, /^gone\n$/)
+  }
+})
+
+const undo = async re => { for (let i = 0; i < 6 && !re.test(await app.ev(`document.querySelector('.bw-embonly .md-embed')?.dataset.t || ''`)); i++) await app.key('z', app.mod) }
+
+test('an empty database deleted from a page is gone, and undo brings it back', async () => {
+  app.write('Undo.md', 'Top\n')
+  await app.go('Undo.md')
+  await app.caretAfter('Top'); await app.key('Enter'); await app.type('/database'); await app.key('Enter')
+  const BASE = /^Untitled database/, dir = 'Undo'
+  await until(() => app.has(dir) && fs.readdirSync(path.join(app.notes, dir)).some(n => BASE.test(n)))
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-new:empty')`)
+  const name = fs.readdirSync(path.join(app.notes, dir)).find(n => BASE.test(n)), made = app.read(`Undo/${name}/${name}.base`)
+  await app.key('Backspace'); await app.key('Backspace')
+  await until(() => app.has('Undo.md') && !app.has('Undo'))
+  assert.doesNotMatch(await app.ev(`fetch('/api/trash').then(r => r.text())`), /Untitled database/)
+  await undo(BASE)
+  await until(() => app.has(`Undo/${name}/${name}.base`) && app.has('Undo/Undo.md'))
+  assert.equal(app.read(`Undo/${name}/${name}.base`), made)
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-missing')`)
+})
+
+test('undo brings a deleted database with pages back from the trash', async () => {
+  app.write('Full/Full.md', 'Top\n\n![[Log.base]]\n\nend\n')
+  app.write('Full/Log/Log.base', 'filters:\n  and:\n    - file.inFolder("Full/Log")\nviews:\n  - type: table\n    name: T\n')
+  app.write('Full/Log/Day.md', 'kept\n')
+  await app.load(); await app.go('Full/Full.md')
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv-table')`)
+  await app.caretAfter('end'); for (let i = 0; i < 3; i++) await app.key('ArrowLeft')
+  await app.key('Backspace'); await app.key('Backspace')
+  await app.click('.dlg button', { text: 'Move to trash' })
+  await until(() => !app.has('Full/Log') && app.has('Full.md'))
+  await undo(/^Log/)
+  await until(() => app.read('Full/Log/Day.md') === 'kept\n' && app.has('Full/Full.md'))
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv-table') && !document.querySelector('.bw-emb-missing')`)
+})
+
+test('a database cut from one page and pasted on another moves there', async () => {
+  const clip = type => app.ev(`(() => { const d = window.__clip ||= new DataTransfer(); document.querySelector('.bw-editor').dispatchEvent(new ClipboardEvent('${type}', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/plain') })()`)
+  const rows = n => ({ [`${n}/${n}.md`]: `Top\n\n![[${n} log.base]]\n\nend\n`, [`${n}/${n} log/${n} log.base`]: `filters:\n  and:\n    - file.inFolder("${n}/${n} log")\nviews:\n  - type: table\n    name: Mine\n`, [`To ${n}.md`]: 'Here\n' })
+  for (const [n, full] of [['Bare', false], ['Kept', true]]) {
+    for (const [p, text] of Object.entries(rows(n))) app.write(p, text)
+    if (full) app.write(`${n}/${n} log/Row.md`, 'row\n')
+    await app.load(); await app.go(`${n}/${n}.md`)
+    await app.see(`!!document.querySelector('.bw-emb-basev .bv')`)
+    await app.caretAfter('end'); for (let i = 0; i < 3; i++) await app.key('ArrowLeft')
+    await app.key('Backspace')
+    assert.equal(await clip('cut'), `![[${n} log.base]]`)
+    if (full) await app.click('.dlg button', { text: 'Move to trash' })
+    await until(() => app.has(n + '.md') && !app.has(n))
+    await app.go(`To ${n}.md`)
+    await app.caretAfter('Here'); await app.key('Enter')
+    await clip('paste')
+    const base = `To ${n}/${n} log/${n} log.base`
+    await until(() => app.has(base) && /Kept|Bare/.test(app.read(`To ${n}/To ${n}.md`) || ''))
+    await until(() => app.read(base).includes(`file.inFolder("To ${n}/${n} log")`) && app.read(base).includes('Mine'), 'its filter follows')
+    if (full) assert.equal(app.read(`To ${n}/${n} log/Row.md`), 'row\n')
+    await until(() => !app.has(n), "nothing is left where it was")
+    await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-missing, .bw-emb-new:empty')`)
+    if (full) await app.see(`!!document.querySelector('.bw-emb-basev tr[data-path$="Row.md"]')`)
   }
 })
