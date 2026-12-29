@@ -181,6 +181,24 @@ test('a database added where one was just deleted is made once, and the sidebar 
   assert.doesNotMatch(await app.ev(`[...__said].join()`), /exists/)
 })
 
+test('a database picked with Backspace stays picked when the browser drops the selection, as iOS does', async () => {
+  app.write('Phone.md', 'Top\n')
+  await app.load(); await app.go('Phone.md')
+  await app.caretAfter('Top'); await app.key('Enter')
+  await app.type('/database'); await app.key('Enter')
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-coming')`)
+  const collapse = () => app.ev(`(() => { const t = document.querySelector('.bw-embonly'); getSelection().setBaseAndExtent(t, 0, t, 0); return new Promise(r => setTimeout(r, 50)) })()`)
+  await app.key('Backspace'); await collapse()
+  await app.see(`!!document.querySelector('.bw-emb-basev.bw-emb-sel')`)
+  await app.key('ArrowUp')
+  await app.see(`!document.querySelector('.bw-emb-sel')`)
+  await app.type('!')
+  await until(() => /^Top!\n/.test(app.read('Phone/Phone.md') || ''))
+  await app.caretAfter('Top!'); await app.key('Delete'); await collapse(); await app.key('Backspace')
+  await until(() => app.has('Phone.md') && !app.has('Phone'))
+  assert.equal(app.read('Phone.md').trim(), 'Top!')
+})
+
 test('undo brings a deleted database with pages back from the trash', async () => {
   app.write('Full/Full.md', 'Top\n\n![[Log.base]]\n\nend\n')
   app.write('Full/Log/Log.base', 'filters:\n  and:\n    - file.inFolder("Full/Log")\nviews:\n  - type: table\n    name: T\n')
