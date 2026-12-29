@@ -756,7 +756,7 @@ mod tests {
             name: None,
             items: Vec::new(),
             by: None,
-            claimed: None, to_remote: None,
+            claimed: None, to_remote: None, to_account: None,
             taken: None,
             invite: false,
         })

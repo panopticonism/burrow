@@ -945,7 +945,7 @@ mod tests {
         let (d, st) = vault("acl");
         let tok = "editdir0000000000";
         *st.shares.lock().unwrap() =
-            vec![Share { token: tok.into(), path: "A".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, taken: None, invite: false }];
+            vec![Share { token: tok.into(), path: "A".into(), is_dir: true, perm: Perm::Edit, expires_at: None, password: None, created_at: 0, name: None, items: Vec::new(), by: None, claimed: None, to_remote: None, to_account: None, taken: None, invite: false }];
         delete_real(&st, "A/note.md", "owner").unwrap();
         fs::write(d.join("top.md"), "x").unwrap();
         delete_real(&st, "top.md", "owner").unwrap();

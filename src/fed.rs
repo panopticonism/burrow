@@ -819,42 +819,76 @@ fn share_of(st: &AppState, peer: &Peer, token: &str) -> Result<crate::shares::Sh
     }
 }
 
-/// Who is adding a link, from a claim's `{username, name}`: an account on the peer.
-fn who_of(args: &Value) -> Option<(String, String)> {
+/// An account on a peer.
+struct Who {
+    username: String,
+    name: String,
+    /// Its id there (Burrows before 0.22 don't say).
+    account: Option<String>,
+}
+
+impl Who {
+    /// Whether share `s` is with this account.
+    fn has(&self, s: &crate::shares::Share) -> bool {
+        match (&s.to_account, &self.account) {
+            (Some(a), Some(b)) => a == b,
+            // an owner without a username is "owner", and may have picked one since
+            (_, Some(b)) if b == crate::shares::TO_OWNER && s.to_remote.as_deref() == Some(b.as_str()) => true,
+            _ => s.to_remote.as_deref() == Some(self.username.as_str()),
+        }
+    }
+
+    /// Note who share `s` is with, as they're called now.
+    fn note(&self, s: &mut crate::shares::Share) {
+        s.to_remote = Some(self.username.clone());
+        if self.account.is_some() {
+            s.to_account = self.account.clone();
+        }
+    }
+}
+
+/// An account's id, as another Burrow says it.
+pub fn account_id(v: &Value) -> Option<String> {
+    v["account"].as_str().filter(|a| *a == crate::shares::TO_OWNER || crate::users::valid_id(a)).map(str::to_string)
+}
+
+/// Who a peer's request is for, from its `{username, name, account?}`.
+fn who_of(args: &Value) -> Option<Who> {
     let un = args["username"].as_str()?.trim().to_ascii_lowercase();
     if un.is_empty() || un.len() > 64 || !un.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
         return None;
     }
     let name = person_name(args["name"].as_str().unwrap_or(""));
-    Some((un.clone(), if name.is_empty() { un } else { name }))
+    Some(Who { name: if name.is_empty() { un.clone() } else { name }, username: un, account: account_id(args) })
 }
 
-/// Link `s` becomes a share with account `username` on `peer`, as if shared by username: its items
+/// Link `s` becomes a share with account `who` on `peer`, as if shared by username: its items
 /// go into the sharer's share with them if there is one (and the link is used up), or the link
 /// itself becomes that share. No password or expiry, as for every account share. The token the
 /// peer keeps, and what it says about it.
-fn to_person(st: &AppState, peer: &Peer, s: &crate::shares::Share, username: &str, name: &str) -> Answer {
+fn to_person(st: &AppState, peer: &Peer, s: &crate::shares::Share, who: &Who) -> Answer {
     let saving = |_| no(500, "Couldn’t save that on the other Burrow.");
     let items = if s.is_person() { s.items.clone() } else { vec![crate::shares_api::new_item(st, s.path.clone(), s.perm).map_err(|e| no(e.status.as_u16(), &e.msg))?] };
     let (t, pid) = (s.token.clone(), peer.id.clone());
     let mut kept = None;
     crate::api::update_shares(st, |v| {
-        let them = v.iter().position(|x| x.token != t && x.by == s.by && x.to_remote.as_deref() == Some(username) && x.claimed.as_deref() == Some(pid.as_str()) && x.taken.is_none());
+        let them = v.iter().position(|x| x.token != t && x.by == s.by && x.to_remote.is_some() && who.has(x) && x.claimed.as_deref() == Some(pid.as_str()) && x.taken.is_none());
         match them {
             Some(i) => {
                 for it in items.clone() {
                     crate::shares_api::add_item(&mut v[i].items, it);
                 }
+                who.note(&mut v[i]);
                 kept = Some(v[i].token.clone());
-                v.iter_mut().filter(|x| x.token == t).for_each(|x| x.taken = Some(format!("{username}@{pid}")));
+                v.iter_mut().filter(|x| x.token == t).for_each(|x| x.taken = Some(format!("{}@{pid}", who.username)));
             }
             None => {
                 for x in v.iter_mut().filter(|x| x.token == t) {
                     x.items = items.clone();
                     (x.path, x.is_dir, x.invite) = (String::new(), false, false);
                     (x.password, x.expires_at) = (None, None);
-                    x.name = Some(name.to_string());
-                    x.to_remote = Some(username.to_string());
+                    x.name = Some(who.name.clone());
+                    who.note(x);
                     x.claimed = Some(pid.clone());
                     kept = Some(t.clone());
                 }
@@ -863,7 +897,7 @@ fn to_person(st: &AppState, peer: &Peer, s: &crate::shares::Share, username: &st
         kept.is_some()
     })
     .map_err(saving)?;
-    crate::notify::claimed(st, s, &format!("{name} · {}", burrow_label(&peer.name)));
+    crate::notify::claimed(st, s, &format!("{} · {}", who.name, burrow_label(&peer.name)));
     let from = st.users.lock().unwrap().display_name(s.by.as_deref());
     Ok(json!({ "kind": "person", "name": from, "perm": s.perm, "locked": false, "token": kept }))
 }
@@ -874,14 +908,17 @@ fn to_person(st: &AppState, peer: &Peer, s: &crate::shares::Share, username: &st
 fn claim(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Answer {
     let s = share_of(st, peer, token)?;
     if s.to_remote.is_some() {
+        if who_of(args).is_some_and(|w| !w.has(&s)) {
+            return Err(no(409, "This link has already been claimed."));
+        }
         let from = st.users.lock().unwrap().display_name(s.by.as_deref());
         return Ok(json!({ "kind": "person", "name": from, "perm": s.perm, "locked": false, "token": s.token }));
     }
-    if let Some((un, name)) = who_of(args)
+    if let Some(who) = who_of(args)
         && s.password.is_none()
         && (s.is_person() || !s.path.is_empty())
     {
-        return to_person(st, peer, &s, &un, &name);
+        return to_person(st, peer, &s, &who);
     }
     if s.claimed.is_none() {
         let (t, pid) = (token.to_string(), peer.id.clone());
@@ -924,7 +961,7 @@ fn lookup(st: &AppState, peer: &Peer, username: &str) -> Answer {
     }
     let u = st.users.lock().unwrap();
     Ok(match u.account(username) {
-        Some(a) => json!({ "exists": true, "name": u.display_name((a != crate::shares::TO_OWNER).then_some(a.as_str())) }),
+        Some(a) => json!({ "exists": true, "account": a, "name": u.display_name((a != crate::shares::TO_OWNER).then_some(a.as_str())) }),
         None => json!({ "exists": false }),
     })
 }
@@ -941,11 +978,11 @@ async fn unlock(st: &AppState, peer: &Peer, token: &str, password: &str, args: &
         return Err(no(401, "That password isn’t right."));
     }
     // unlocked by the account that added it: from now on it's a share with them
-    if let Some((un, name)) = who_of(args)
+    if let Some(who) = who_of(args)
         && s.to_remote.is_none()
         && (s.is_person() || !s.path.is_empty())
     {
-        let mut v = to_person(st, peer, &s, &un, &name)?;
+        let mut v = to_person(st, peer, &s, &who)?;
         v["session"] = Value::Null;
         return Ok(v);
     }
@@ -991,6 +1028,20 @@ async fn api(st: &Arc<AppState>, peer: &Peer, token: &str, args: &Value) -> Answ
     let s = share_of(st, peer, token)?;
     if s.claimed.as_deref() != Some(peer.id.as_str()) {
         return Err(no(403, "Add the link first."));
+    }
+    if s.to_remote.is_some() && let Some(who) = who_of(args) {
+        if !who.has(&s) {
+            return Err(no(410, "This was shared with someone else."));
+        }
+        let mut now = s.clone();
+        who.note(&mut now);
+        if (&now.to_remote, &now.to_account) != (&s.to_remote, &s.to_account) {
+            crate::api::update_shares(st, |v| {
+                v.iter_mut().filter(|x| x.token == s.token).for_each(|x| who.note(x));
+                true
+            })
+            .map_err(|_| no(500, "Couldn’t save that on the other Burrow."))?;
+        }
     }
     let method = args["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
     let path = args["path"].as_str().unwrap_or("");

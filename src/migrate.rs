@@ -287,7 +287,7 @@ mod tests {
         let item = |p: &str, perm| Item { path: p.into(), is_dir: !p.ends_with(".md"), perm, since: None };
         let person = |tok: &str, name: &str, items: Vec<Item>| Share {
             token: tok.into(), path: String::new(), is_dir: false, perm: Perm::Read, expires_at: None, password: None, created_at: 1,
-            name: Some(name.into()), items, by: None, claimed: None, to_remote: None, taken: None, invite: false,
+            name: Some(name.into()), items, by: None, claimed: None, to_remote: None, to_account: None, taken: None, invite: false,
         };
         let mut users = Users::default();
         users.users.push(crate::users::User {
