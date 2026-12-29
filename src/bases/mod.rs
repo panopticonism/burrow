@@ -468,7 +468,7 @@ pub fn base_rows(st: &AppState, scope: &Scope, page: &Root, raw: &str, view: Opt
         return Ok(Outcome::Unsupported("the .base file is too large".into()));
     }
     let text = String::from_utf8_lossy(&std::fs::read(&abs)?).into_owned();
-    match evaluate(st, &text, &base_real, &page.real, page.space().as_deref(), view)? {
+    match evaluate(st, scope, &text, &base_real, &page.real, page.space().as_deref(), view)? {
         Ok(v) => Ok(Outcome::Rows(v)),
         Err(d) => Ok(Outcome::Unsupported(d)),
     }
@@ -501,7 +501,7 @@ pub fn db_row(base: &str, note: &str) -> bool {
 
 /// Evaluate the view over every note. Inner Err: outside the supported subset.
 /// `space`: a user's page, whose base sees only the notes of their own space.
-fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: Option<&str>, view: Option<&str>) -> ApiResult<Unsup<Value>> {
+fn evaluate(st: &AppState, scope: &Scope, text: &str, base_real: &str, this_real: &str, space: Option<&str>, view: Option<&str>) -> ApiResult<Unsup<Value>> {
     let doc = yaml(text);
     let config = if doc.v.is_map() { doc.v } else { Y::Map(Vec::new()) };
     let views = view_list(&config);
@@ -511,23 +511,18 @@ fn evaluate(st: &AppState, text: &str, base_real: &str, this_real: &str, space: 
         Ok(x) => x,
         Err(d) => return Ok(Err(d)),
     };
-    let mut list = Vec::new();
-    let files = match space {
-        Some(sp) => {
-            let abs = resolve(&st.root, sp)?;
-            if abs.is_dir() {
-                notes::md_files(&abs, sp, &mut list);
-            }
-            links::space_client_files(&st.root, sp)?
-        }
-        None => {
-            notes::md_files(&st.root, "", &mut list);
-            links::vault_files(&st.root)?
-        }
-    };
-    // a shared page's tables never list what's in a password-locked folder
+    // a shared page's tables never list what's in a password-locked folder; and what a table lists is up
+    // to who made it, so one the caller can change lists only what they see anyway
     let locks = st.locks.all(st);
-    list.retain(|(p, _)| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)));
+    let theirs = scope.can_edit_at(base_real);
+    let listed = |p: &str| !locks.iter().any(|l| crate::notes::is_at_or_under(p, &l.path)) && (!theirs || scope.root_of(p).is_some());
+    let mut list = Vec::new();
+    let from = resolve(&st.root, space.unwrap_or(""))?;
+    if from.is_dir() {
+        notes::md_files(&from, space.unwrap_or(""), &mut list);
+    }
+    list.retain(|(p, _)| listed(p));
+    let files = links::listed_files(&st.root, space, listed)?;
     // the filters name folders as the page's owner sees them
     let client = |p: &str| space.map_or_else(|| p.to_string(), |sp| links::space_client(sp, p));
     list.iter_mut().for_each(|(p, _)| *p = client(p));
