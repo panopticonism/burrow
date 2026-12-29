@@ -131,7 +131,7 @@ export async function open(files = {}, { mobile = false, dark = true, width = mo
   }
   try { await load(); if (await login() !== 200) throw new Error('login failed'); await load() } catch (e) { await close(); throw e }
   return {
-    base, tmp, mod, errors, ev, nav: page.nav, compose: page.compose, clearCookies: page.clearCookies, see, load, login, go, key, type, click, drag, box, mouse, caretAfter, text, shot, scheme, write, start, stop, close,
+    base, tmp, notes, mod, errors, ev, nav: page.nav, compose: page.compose, clearCookies: page.clearCookies, see, load, login, go, key, type, click, drag, box, mouse, caretAfter, text, shot, scheme, write, start, stop, close,
     gateway: v => { away = v },
     read: p => (fs.existsSync(file(p)) ? fs.readFileSync(file(p), 'utf8') : null),
     has: p => fs.existsSync(file(p)),
