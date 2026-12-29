@@ -89,6 +89,23 @@ test('a share with someone on a connected Burrow follows the account, not the us
   assert.equal(await read(eve, 'New.md'), 404)
 })
 
+test('sharing more with someone whose Burrow is away shares nothing more', async () => {
+  anna.put('First.md', 'first')
+  anna.put('Second.md', 'zebra-second')
+  const away = await burrow('Away', {}), una = await away.user('una')
+  const { invite } = await anna.owner.post('/api/fed', { op: 'invite', url: anna.url })
+  await away.owner.post('/api/fed', { op: 'join', invite, url: away.url })
+  const peer = (await anna.owner.get('/api/fed')).peers.find(p => p.name === 'Away').id
+  const share = p => anna.owner.raw('POST', '/api/shares', { to_remote: { peer, username: 'una' }, perm: 'read', items: [{ path: p }] })
+  assert.equal((await share('First.md')).status, 200)
+  const [r] = await remotes(una)
+  assert.equal((await una.raw('GET', `/api/remote/${r.id}/note?path=First.md`)).status, 200)
+  away.stop()
+  assert.equal((await share('Second.md')).status, 502)
+  const mine = (await anna.owner.get('/api/shares')).filter(s => s.to?.username === 'una')
+  assert.deepEqual(mine.map(s => s.items.map(i => i.path)), [['First.md']])
+})
+
 test('a deleted account takes its shares from other Burrows with it', async () => {
   const vic = await bo.user('vic'), peer = (await anna.owner.get('/api/fed')).peers[0].id
   anna.put('Vic.md', 'zebra-vic')

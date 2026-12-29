@@ -387,13 +387,15 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
         }
         let labels: Vec<String> = new_items.iter().map(|i| shares::path_label(&i.path).to_string()).collect();
         let (pid, un) = (peer.id.clone(), username.clone());
-        let mut made = false;
+        let mut before = None;
         let mut out = None;
         update_shares(&st2, |v| {
             let s = match v.iter().position(|s| s.by == by && s.to_remote.is_some() && with_them(s) && s.claimed.as_deref() == Some(pid.as_str())) {
-                Some(i) => &mut v[i],
+                Some(i) => {
+                    before = Some(v[i].items.clone());
+                    &mut v[i]
+                }
                 None => {
-                    made = true;
                     let created_at = auth::now();
                     v.push(Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: None, password: None, created_at, name: Some(name.clone()), items: Vec::new(), by: by.clone(), claimed: Some(pid.clone()), to_remote: None, to_account: None, taken: None, invite: false });
                     v.last_mut().unwrap()
@@ -411,13 +413,13 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
         // their Burrow puts it in their sidebar, and tells them
         let offer = json!({ "token": s.token, "username": username, "account": s.to_account, "from": from, "items": labels, "perm": s.perm });
         if let Err(e) = crate::fed::call(&st2, &peer, "offer", offer) {
-            if made {
-                let t = s.token.clone();
-                update_shares(&st2, |v| {
-                    v.retain(|x| x.token != t);
-                    true
-                })?;
-            }
+            update_shares(&st2, |v| {
+                match before {
+                    Some(items) => v.iter_mut().filter(|x| x.token == s.token).for_each(|x| x.items = items.clone()),
+                    None => v.retain(|x| x.token != s.token),
+                }
+                true
+            })?;
             return Err(failed(e));
         }
         Ok(link_json(&st2, &scope2, &s))
