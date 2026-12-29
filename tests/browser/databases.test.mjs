@@ -161,6 +161,24 @@ test('an empty database deleted from a page is gone, and undo brings it back', a
   await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-missing')`)
 })
 
+test('a database added where one was just deleted is made once', async () => {
+  app.write('Again.md', 'Top\n')
+  await app.load(); await app.go('Again.md')
+  await app.ev(`window.__said = new Set(); (function look() {
+    const t = document.querySelector('.toasts')?.innerText; if (t) __said.add(t); requestAnimationFrame(look) })()`)
+  await app.caretAfter('Top'); await app.key('Enter')
+  for (const again of [false, true]) {
+    await app.type('/database'); await app.key('Enter')
+    await until(() => app.has('Again/Again.md') && fs.readdirSync(app.notes + '/Again').length === 2)
+    await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-new:empty')`)
+    if (again) break
+    await app.key('Backspace'); await app.key('Backspace')
+    await until(() => app.has('Again.md') && !app.has('Again'))
+  }
+  await new Promise(r => setTimeout(r, 300))
+  assert.doesNotMatch(await app.ev(`[...__said].join()`), /exists/)
+})
+
 test('undo brings a deleted database with pages back from the trash', async () => {
   app.write('Full/Full.md', 'Top\n\n![[Log.base]]\n\nend\n')
   app.write('Full/Log/Log.base', 'filters:\n  and:\n    - file.inFolder("Full/Log")\nviews:\n  - type: table\n    name: T\n')

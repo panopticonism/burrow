@@ -1104,6 +1104,7 @@ async function newInlineDatabase(insert) {
   for (let i = 2; names.has(name.toLowerCase()) || names.has(name.toLowerCase() + '.base'); i++) name = 'Untitled database ' + i;
   const file = name.toLowerCase() + '.base';
   COMING.add(file);
+  DROPPED.delete(file); // one deleted before had this name too: this is a new one
   if (!insert(name + '.base')) return COMING.delete(file);
   try {
     await flush();
