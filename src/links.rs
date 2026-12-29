@@ -837,12 +837,18 @@ pub fn space_client(space: &str, p: &str) -> String {
     }
 }
 
-/// `space_files` by those paths, for bases: their filters name folders that way.
-pub fn space_client_files(root: &Path, space: &str) -> std::io::Result<Files> {
-    let abs = notes::resolve(root, space).map_err(|e| std::io::Error::other(e.msg))?;
+/// The items a shared page's table may know of (`keep`, by real path): the vault's, or private space
+/// `space`'s as its own user sees them (`My notes/…`).
+pub fn listed_files(root: &Path, space: Option<&str>, keep: impl Fn(&str) -> bool) -> std::io::Result<Files> {
+    let at = space.unwrap_or("");
+    let abs = notes::resolve(root, at).map_err(|e| std::io::Error::other(e.msg))?;
     let mut items = Vec::new();
     if abs.is_dir() {
-        flatten(&notes::tree(&abs, crate::users::MY_NOTES, true)?, &mut items);
+        flatten(&notes::tree(&abs, at, true)?, &mut items);
+    }
+    items.retain(|(p, _)| keep(p));
+    if let Some(sp) = space {
+        items.iter_mut().for_each(|(p, _)| *p = space_client(sp, p));
     }
     Ok(Files::from_paths(items.iter().map(|(p, d)| (p.as_str(), *d))))
 }
