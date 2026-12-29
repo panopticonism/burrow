@@ -112,6 +112,7 @@ export function attachFmtBar(editor) {
     if (down || editor.cs || !root.isConnected) return hide()
     const s = getSelection(), a = document.activeElement, ro = editor.readOnly
     if (ro && !canComment()) return hide()
+    if (!ro && editor.picked() >= 0) return hide()
     if (!s.rangeCount || s.isCollapsed || (!ro && !(a === root || (root.contains(a) && a.matches('.bw-cell, .bw-co-title'))))) return hide()
     // read only: just the comment button; a page with comments off: no comment button
     bar.classList.toggle('fmtbar-ro', ro)

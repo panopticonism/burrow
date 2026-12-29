@@ -18,6 +18,7 @@ import { asSheet, coarse } from './touch.js'
 import { attachKeyBar } from './kbbar.js'
 import { attachFmtBar } from './fmtbar.js'
 import { attachHandle } from './handle.js'
+import { attachEmbedSelect } from './embedselect.js'
 import { h, scrollParent } from './util.js'
 import { installProps, PICON, CHEV } from './editor-props.js'
 import { installTables } from './editor-tables.js'
@@ -411,6 +412,7 @@ export class Editor {
     this.links = attachLinks(this, opts.links || {})
     this.kbar = attachKeyBar(this)
     if (!this.ro) this.handle = attachHandle(this)
+    if (!this.ro) this.embedSelect = attachEmbedSelect(this)
     // a read-only page gets it too when its text can be commented on (fmtbar.js decides)
     if (!this.ro || this.linkOpts.comment) this.fmtbar = attachFmtBar(this)
   }
@@ -492,6 +494,7 @@ export class Editor {
     this.kbar?.destroy()
     this.fmtbar?.destroy()
     this.handle?.destroy()
+    this.embedSelect?.destroy()
     this.links?.destroy?.()
     this.kmenu?.()
     this.tmenu?.close()
@@ -780,6 +783,27 @@ export class Editor {
   fills(i) {
     const b = this.blocks[i], x = b?.type === 'p' ? this.els.get(b.id)?.querySelector(':scope > .bw-t')?.firstElementChild : null
     return !!x?.matches('.bw-emb-basev, .bw-emb-sync') && this.alone(x)
+  }
+  caretAt(x, y) { const p = caretFromPoint(x, y); return p && this.root.contains(p[0]) && this.own(elOf(p[0])) ? p : null }
+  // such a block selected on its own: its index, or -1
+  picked() {
+    const c = !collapsed() && this.textCtx(), s = sel()
+    return c && c.t.contains(s.anchorNode) && !elOf(s.anchorNode).closest('.md-embed') && !elOf(s.focusNode).closest('.md-embed') && this.fills(c.i) ? c.i : -1
+  }
+  pick(i) {
+    const id = this.blocks[i].id, a = this.domPoint({ id, off: 0 }), f = this.domPoint({ id, off: 1 })
+    this.root.focus({ preventScroll: true })
+    sel().setBaseAndExtent(a[0], a[1], f[0], f[1])
+    reveal(this.els.get(id))
+  }
+  // the picked block goes, and an empty paragraph takes its place
+  dropPicked(i) {
+    const b = this.blocks[i], n = this.blocks[i + 1]
+    this.record()
+    b.text = ''
+    if (n?.type === 'p' && !n.text && n.indent === b.indent) this.blocks.splice(i + 1, 1)
+    this.render({ id: b.id })
+    this.changed()
   }
   // the caret goes in the paragraph right under (or over) block i, a new one if there's none
   beside(i, under = true) {
@@ -2696,6 +2720,13 @@ export class Editor {
     }
     const c = this.textCtx()
     if (!c) return e.preventDefault()
+    const pk = this.picked()
+    if (pk >= 0 && (it.startsWith('delete') || it === 'insertText')) {
+      e.preventDefault()
+      this.dropPicked(pk)
+      if (it === 'insertText' && e.data) this.insertPlain(e.data)
+      return
+    }
     if (it.startsWith('delete') && R.collapsed) {
       // a deletion that would reach outside the block (word/line delete at an edge) is structural
       const tr = e.getTargetRanges?.()[0]
@@ -3177,6 +3208,13 @@ export class Editor {
   keyText(e, { b, i, t }) {
     if (this.keyFormat(e, t)) return
     const mod = e.metaKey || e.ctrlKey, coll = collapsed()
+    const pk = coll || e.altKey || e.shiftKey || (mod && !/^(Backspace|Delete)$/.test(e.key)) ? -1 : this.picked()
+    if (pk >= 0 && /^(Backspace|Delete|Enter|Arrow\w+)$/.test(e.key)) {
+      e.preventDefault()
+      if (e.key === 'Enter') return this.beside(pk)
+      if (e.key.startsWith('Arrow')) return this.focusIdx(pk, /Up|Left/.test(e.key) ? 'end' : 'start')
+      return this.dropPicked(pk)
+    }
     // an embed is one unit: the arrows step over it, Backspace and Delete remove it whole
     if (coll && !mod && !e.altKey && !e.shiftKey && /^(Backspace|Delete|ArrowLeft|ArrowRight)$/.test(e.key) && t.querySelector('.md-embed, .md-chip')) {
       const off = caretOffset(t), back = e.key === 'Backspace' || e.key === 'ArrowLeft', at = back ? off - 1 : off
@@ -3325,11 +3363,8 @@ export class Editor {
     if (pi < 0) return
     const p = this.blocks[pi]
     if (this.fills(pi)) {
-      // nothing joins its line; an empty paragraph under it goes
-      if (b.text || this.prevVisible(pi) < 0) return
-      this.blocks.splice(i, 1)
-      this.render()
-      this.focusIdx(pi, 'end')
+      // nothing joins its line: it's selected first, and the next Backspace deletes it
+      return this.pick(pi)
     } else if (TEXT.has(p.type)) {
       const at = lenOf(p.text)
       if (p.type === 'callout' && p.fold === '-') p.fold = '+'
@@ -3351,13 +3386,7 @@ export class Editor {
     const ni = this.nextVisible(i)
     if (ni < 0) return
     const n = this.blocks[ni], at = plainLen(t)
-    if (this.fills(ni)) {
-      if (b.text) return
-      this.blocks.splice(i, 1)
-      this.render()
-      this.focusIdx(ni - 1, 'start')
-      return this.changed()
-    }
+    if (this.fills(ni)) return this.pick(ni)
     if (TEXT.has(n.type)) b.text = joinInline(b.text, n.text)
     else if (n.type !== 'hr') return
     this.blocks.splice(ni, 1)
