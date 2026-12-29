@@ -173,7 +173,7 @@ The Folder, Tag and Property buttons under the box add these for you. Visitors a
 
 ## Version history
 
-The clock button next to **Share** opens a page's history: earlier versions grouped by day, with who made them. Pick one to see what changed against the current text (or the whole version), and **Restore** it; the text it replaces is kept as a version too. A version is saved before an edit when the last one is over five minutes old or someone else made it. History follows pages when they're renamed or moved, and comes back with them from the trash. Owners and people who can edit a shared folder see history; view-only links don't.
+The clock button next to **Share** opens a page's history: earlier versions grouped by day, with who made them. Pick one to see what changed against the current text (or the whole version), and **Restore** it; the text it replaces is kept as a version too. A version is saved before an edit when the last one is over five minutes old or someone else made it. History follows pages when they're renamed or moved, and comes back with them from the trash. Owners and people who can edit a shared folder see history; view-only links don't. In a folder shared with you, it starts when the folder was shared.
 
 Deleted pages, folders and files go to the **Trash**, where you can preview them, restore them with their history, or delete them for good.
 

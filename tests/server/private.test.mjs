@@ -210,3 +210,37 @@ test('changing pages names nothing locked, and nobody’s username', async () =>
   const say = username => ivy.raw('POST', '/api/mention', { path: 'Team/B.md', username }).then(r => [r.status, r.text])
   assert.deepEqual(await say('gus'), await say('nobody-here'))
 })
+
+test('versions from before a folder was shared stay with its owner', async () => {
+  const [mia, ned] = [await anna.user('mia'), await bo.user('ned')], peer = (await anna.owner.get('/api/fed')).peers[0].id
+  const versions = async (me, p, at = '/api') => Promise.all((await me.get(`${at}/history?path=${enc(p)}`)).map(async v => [v.id, (await me.get(`${at}/history/version?path=${enc(p)}&id=${v.id}`)).content]))
+  const texts = async (...a) => (await versions(...a)).map(v => v[1])
+  anna.put('Shop/Plan.md', 'zebra-first')
+  await anna.owner.edit('Shop/Plan.md', 'as shared')
+  await anna.owner.post('/api/shares', { to_username: 'mia', perm: 'edit', items: [{ path: 'Shop' }] })
+  await anna.owner.post('/api/shares', { to_remote: { peer, username: 'ned' }, perm: 'edit', items: [{ path: 'Shop' }] })
+  const [r] = await remotes(ned), there = '/api/remote/' + r.id
+  assert.deepEqual([await texts(mia, 'Shop/Plan.md'), await texts(ned, 'Shop/Plan.md', there)], [[], []])
+  await mia.edit('Shop/Plan.md', 'by mia')
+  await anna.owner.edit('Shop/Plan.md', 'by anna')
+  for (const l of [await texts(mia, 'Shop/Plan.md'), await texts(ned, 'Shop/Plan.md', there)]) assert.deepEqual(l, ['by mia', 'as shared'])
+  const all = await versions(anna.owner, 'Shop/Plan.md'), old = all.at(-1)[0]
+  assert.equal(all.length, 3)
+  // nor by its id, to read or restore, or through Claude
+  const ask = await claude(anna, mia), { version } = await mia.get('/api/note?path=Shop%2FPlan.md')
+  assert.equal((await mia.raw('GET', `/api/history/version?path=Shop%2FPlan.md&id=${old}`)).status, 404)
+  assert.equal((await mia.raw('POST', '/api/history/restore', { path: 'Shop/Plan.md', id: old, version })).status, 404)
+  assert.doesNotMatch(await ask('list_versions', { path: 'Shop/Plan.md' }), new RegExp(old))
+  for (const t of ['read_version', 'restore_version']) assert.match(await ask(t, { path: 'Shop/Plan.md', version: old }), /has no version/)
+  // a page, or a folder of them, that moves in later: from then on
+  for (const p of ['Own/Idea.md', 'Own/Sub/Deep.md']) { anna.put(p, 'zebra-own'); await anna.owner.edit(p, 'moved') }
+  await anna.owner.post('/api/move', { from: 'Own/Idea.md', to: 'Shop/Idea.md' })
+  await anna.owner.post('/api/move', { from: 'Own/Sub', to: 'Shop/Sub' })
+  await anna.owner.post('/api/move', { from: 'Shop/Sub/Deep.md', to: 'Shop/Deep.md' })
+  for (const p of ['Shop/Idea.md', 'Shop/Deep.md']) {
+    assert.deepEqual(await texts(mia, p), [])
+    await mia.edit(p, 'more')
+    assert.deepEqual(await texts(mia, p), ['moved'])
+    assert.deepEqual(await texts(anna.owner, p), ['moved', 'zebra-own'])
+  }
+})

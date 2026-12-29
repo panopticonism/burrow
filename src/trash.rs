@@ -490,12 +490,8 @@ pub fn empty_real(st: &AppState, v: &Viewer) -> ApiResult<usize> {
 }
 
 /// Folder `from` moved to `to` (write lock held): what was deleted inside it goes back there.
-pub fn after_move(st: &AppState, from: &str, to: &str) {
+pub fn after_move(st: &AppState, from: &str, to: &str, newly: bool) {
     let trash = trash_of(st, crate::users::space_owner(from));
-    // shared folders the move went into, apart from ones inside the folder itself
-    let into = |p: &str| p != to && notes::is_at_or_under(to, p) && !notes::is_at_or_under(from, p);
-    let newly = st.shares.lock().unwrap().iter().any(|s| s.items.iter().any(|i| into(&i.path)) || (s.is_dir && into(&s.path)))
-        || st.grants.lock().unwrap().iter().any(|g| g.items.iter().any(|i| into(&i.path)));
     for id in ids(&trash) {
         let entry = trash.join(&id);
         let Some(mut rec) = read_record(&entry) else { continue };

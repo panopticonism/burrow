@@ -1659,9 +1659,8 @@ pub(super) fn comments(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: 
 pub(super) fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: &str, op: &str, id: Option<&str>, a: &Map<String, Value>) -> ApiResult<Out> {
     let p = if p.to_ascii_lowercase().ends_with(".base.md") { p.trim_end_matches(".md").to_string() } else { p.to_string() };
     let real = crate::history::target(scope, &p)?;
-    let viewer = Writer::from_scope(scope);
     let Some(id) = id else {
-        let vs = crate::history::versions(st, &real, &viewer)?;
+        let vs = crate::history::versions(st, scope, &real)?;
         if vs.is_empty() {
             return Ok(ok(format!("{p} has no earlier versions yet.")));
         }
@@ -1676,7 +1675,7 @@ pub(super) fn versions(st: &AppState, scope: &Scope, w: &Writer, acct: &str, p: 
     };
     let missing = || Ok(fail(format!("{p} has no version {id}. Use list_versions to see its versions.")));
     let Ok(n) = crate::history::parse_id(id.trim()) else { return missing() };
-    let Ok(b) = crate::history::version_text(st, &real, n) else { return missing() };
+    let Ok(b) = crate::history::version_text(st, scope, &real, n) else { return missing() };
     if op == "read_version" {
         return Ok(some_of(a, &format!("{p} as it was on {}:\n\n", when(st, acct, n)), &String::from_utf8_lossy(&b)));
     }

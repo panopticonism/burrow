@@ -579,6 +579,13 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path, rel: &str, files: &mu
     Ok(())
 }
 
+/// Whether the move `from` → `to` went into a shared folder it wasn't in (not one inside what moved).
+fn newly_shared(st: &AppState, from: &str, to: &str) -> bool {
+    let into = |p: &str| p != to && notes::is_at_or_under(to, p) && !notes::is_at_or_under(from, p);
+    st.shares.lock().unwrap().iter().any(|s| s.items.iter().any(|i| into(&i.path)) || (s.is_dir && into(&s.path)))
+        || st.grants.lock().unwrap().iter().any(|g| g.items.iter().any(|i| into(&i.path)))
+}
+
 /// Move/rename real path `from` → `to` (folders, notes and other files).
 /// Notes must keep a `.md` name; other files are moved with their name as given.
 /// Links to the moved item are then rewritten across the whole vault; returns the
@@ -612,8 +619,12 @@ pub(crate) fn move_real(st: &AppState, from: &str, to: &str) -> ApiResult<Vec<St
     let spaces: Vec<String> = st.users.lock().unwrap().users.iter().map(|u| crate::users::space_of(&u.id)).collect();
     let updated = crate::links::after_move(&st.root, from, to, &spaces);
     history::moved(&st.root, from, to);
+    let newly = newly_shared(st, from, to);
+    if newly {
+        history::newly_shared(&st.root, to, crate::util::now_ms());
+    }
     if meta.is_dir() {
-        crate::trash::after_move(st, from, to);
+        crate::trash::after_move(st, from, to, newly);
     }
     Ok(updated)
 }
