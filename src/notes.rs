@@ -149,6 +149,14 @@ pub fn id_base(file_name: &str) -> Option<&str> {
     (!base.trim().is_empty() && id.len() == 4 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(base)
 }
 
+/// Whether the folder at `abs`, called `real` in the vault, is a database without pages (Books/ with just Books.base).
+pub fn is_empty_database(abs: &Path, real: &str) -> bool {
+    let base = format!("{}.base", real.rsplit('/').next().unwrap_or(real));
+    let Ok(rd) = fs::read_dir(abs) else { return false };
+    let names: Vec<_> = rd.filter_map(|e| Some(e.ok()?.file_name())).filter(|n| n != ".DS_Store").collect();
+    names.len() == 1 && names[0] == *base && abs.join(base).is_file()
+}
+
 pub fn is_md(name: &str) -> bool {
     name.ends_with(".md")
 }

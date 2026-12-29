@@ -454,7 +454,7 @@ fn remove_any(p: &Path) -> io::Result<()> {
 }
 
 /// Erase a trash entry with its history and record.
-fn erase(entry: &Path) -> io::Result<()> {
+pub(crate) fn erase(entry: &Path) -> io::Result<()> {
     remove_any(entry)?;
     remove_any(&trash_sibling(entry))?;
     remove_any(&record_path(entry))

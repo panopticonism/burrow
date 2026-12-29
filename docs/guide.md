@@ -175,7 +175,7 @@ The Folder, Tag and Property buttons under the box add these for you. Visitors a
 
 The clock button next to **Share** opens a page's history: earlier versions grouped by day, with who made them. Pick one to see what changed against the current text (or the whole version), and **Restore** it; the text it replaces is kept as a version too. A version is saved before an edit when the last one is over five minutes old or someone else made it. History follows pages when they're renamed or moved, and comes back with them from the trash. Owners and people who can edit a shared folder see history; view-only links don't. In a folder shared with you, it starts when the folder was shared.
 
-Deleted pages, folders and files go to the **Trash**, where you can preview them, restore them with their history, or delete them for good.
+Deleted pages, folders and files go to the **Trash** (empty folders and databases are just deleted), where you can preview them, restore them with their history, or delete them for good.
 
 Everyone has a Trash of their own. In a folder you share, whoever can delete can also restore: they see what was deleted there since you shared it, and who deleted it. Only you can delete those for good. What was deleted from a locked folder shows once you unlock it.
 
