@@ -1042,13 +1042,15 @@ async function dropInlineDbs(path, gone) {
 // "/Database": a new database inside the open page, shown where the slash was (as Notion's inline
 // databases). The page becomes a page with pages inside if it isn't one yet; the database is a folder
 // in it holding a base of the same name, with a name no other file has so the embed finds it.
+const COMING = new Set(); // databases being made, by file name
 async function newInlineDatabase(insert) {
   if (!cur || cur.file || !editAt(cur.path) || !manageIn(parentOf(cur.path))) return toast('You can’t add a database here.', 'err');
   const was = cur.path, lead = isLead(was), dir = lead ? parentOf(was) : join(parentOf(was), stem(base(was)));
   const names = new Set([...S.nodes.keys()].map(p => base(p).toLowerCase()));
   let name = 'Untitled database';
   for (let i = 2; names.has(name.toLowerCase()) || names.has(name.toLowerCase() + '.base'); i++) name = 'Untitled database ' + i;
-  if (!insert(name + '.base')) return;
+  COMING.add(name.toLowerCase() + '.base');
+  if (!insert(name + '.base')) return COMING.clear();
   try {
     await flush();
     if (!lead) {
@@ -1059,9 +1061,12 @@ async function newInlineDatabase(insert) {
     await api('POST', '/api/folder', { path: folder });
     await api('PUT', '/api/text', { path: join(folder, name + '.base'), content: dbText(folder), version: null });
     await loadTree(); propsChanged();
+    COMING.clear();
     await refsChanged();
     toast('Database added');
-  } catch (e) { toastErr(e); }
+  } catch (e) { toastErr(e); } finally {
+    if (COMING.size) { COMING.clear(); editor?.refreshEmbeds(); }
+  }
 }
 
 // New database: a folder holding a base of its own name (Projects/Projects.base) that shows the pages
@@ -1914,6 +1919,8 @@ const FILES = {
     if (o.path && isLead(o.path) && !o.sub) host.before(el('a.bv-dbtitle', { href: '#/' + encPath(o.path), text: base(parentOf(o.path)), contenteditable: 'false', onclick: e => { e.preventDefault(); setHash(o.path); } }));
     mountBase(host, { path: o.path, ref: o.target, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true });
   },
+  coming: t => COMING.has(String(t).toLowerCase()),
+  page: () => cur?.path,
   refresh() { return cur && !cur.file ? fetchRefs(cur.path) : Promise.resolve(); },
   renderSynced(host, o) { mountSynced(host, o); },
   // a synced block's latest text: part `sub` of the page (a block or section), or the whole page (Unsync copies it in)

@@ -97,10 +97,15 @@ test('under a database on a page is an ordinary paragraph, before anything is ty
 test('a new database on a page has a paragraph under it, with the caret', async () => {
   app.write('Fresh.md', 'Top\n')
   await app.go('Fresh.md')
-  await app.caretAfter('Top'); await app.key('Enter'); await app.type('/database'); await app.key('Enter')
+  await app.caretAfter('Top'); await app.key('Enter'); await app.type('/database')
+  // its place is kept while it's made: no "missing" card, and nothing under it moves
+  await app.ev(`window.__seen = new Set(); (function look() { const x = document.querySelector('.md-embed'); if (x) __seen.add(x.querySelector('.bw-emb-card') ? 'card' : Math.round(x.offsetHeight / 4)); requestAnimationFrame(look) })()`)
+  await app.key('Enter')
   await until(() => app.has('Fresh/Untitled database/Untitled database.base'))
   await app.see(`location.hash.endsWith('/Fresh/Fresh.md') && !!document.querySelector('.bw-emb-basev .bv')`)
   await app.see(`document.querySelectorAll('.bw-b').length === 3 && !!document.querySelector('.bw-b.bw-cur > .bw-t.bw-empty')`)
+  const seen = await app.ev(`[...__seen]`)
+  assert.ok(!seen.includes('card') && Math.max(...seen) - Math.min(...seen) <= 1, seen.join())
   await app.type('after')
   await file('Fresh/Fresh.md', /^Top\n\n!\[\[Untitled database\.base\]\]\n\nafter\n$/)
 })
