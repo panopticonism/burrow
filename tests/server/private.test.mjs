@@ -182,3 +182,19 @@ test('a table someone else can change lists only what they can see', async () =>
   assert.match(r.text, /Agenda\.md/)
   assert.doesNotMatch(r.text, /zebra|Raise/)
 })
+
+test('a mention inside a password-locked folder tells nobody what it says', async () => {
+  anna.put('Crew/Locker/Plan.md', 'x')
+  anna.put('Crew/Open.md', 'x')
+  const ivy = await anna.user('ivy'), jon = await bo.user('jon'), peer = (await anna.owner.get('/api/fed')).peers[0].id
+  await anna.owner.post('/api/shares', { to_username: 'ivy', perm: 'read', items: [{ path: 'Crew' }] })
+  await anna.owner.post('/api/shares', { to_remote: { peer, username: 'jon' }, perm: 'read', items: [{ path: 'Crew' }] })
+  await lock(anna.owner, 'Crew/Locker')
+  const opened = anna.owner.also((await anna.owner.raw('POST', '/api/unlock', { path: 'Crew/Locker', password: 'open-sesame' })).cookies)
+  await opened.edit('Crew/Locker/Plan.md', 'x\n\n@ivy @jon zebra-mention')
+  await opened.post('/api/comments', { path: 'Crew/Locker/Plan.md', op: 'new', quote: 'x', text: '@ivy @jon zebra-comment' })
+  await opened.edit('Crew/Open.md', 'x\n\n@ivy @jon hello')
+  const inbox = me => until(async () => { const t = JSON.stringify(await me.get('/api/inbox')); return /hello/.test(t) && t }, 'the open mention')
+  assert.doesNotMatch(await inbox(ivy), /zebra/)
+  assert.doesNotMatch(await inbox(jon), /zebra/)
+})
