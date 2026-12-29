@@ -150,7 +150,7 @@ test('an empty database deleted from a page is gone, and undo brings it back', a
   await app.caretAfter('Top'); await app.key('Enter'); await app.type('/database'); await app.key('Enter')
   const BASE = /^Untitled database/, dir = 'Undo'
   await until(() => app.has(dir) && fs.readdirSync(path.join(app.notes, dir)).some(n => BASE.test(n)))
-  await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-new:empty')`)
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-coming')`)
   const name = fs.readdirSync(path.join(app.notes, dir)).find(n => BASE.test(n)), made = app.read(`Undo/${name}/${name}.base`)
   await app.key('Backspace'); await app.key('Backspace')
   await until(() => app.has('Undo.md') && !app.has('Undo'))
@@ -161,21 +161,23 @@ test('an empty database deleted from a page is gone, and undo brings it back', a
   await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-missing')`)
 })
 
-test('a database added where one was just deleted is made once', async () => {
+test('a database added where one was just deleted is made once, and the sidebar changes in one step', async () => {
   app.write('Again.md', 'Top\n')
   await app.load(); await app.go('Again.md')
-  await app.ev(`window.__said = new Set(); (function look() {
+  await app.ev(`window.__rows = new Set(); window.__said = new Set(); (function look() {
+    const rows = [...document.querySelectorAll('.row')].filter(r => /^Again(\\.md)?$/.test(r.dataset.path)); __rows.add(rows.length + (rows.some(r => r.classList.contains('active')) ? '' : ' not marked'))
     const t = document.querySelector('.toasts')?.innerText; if (t) __said.add(t); requestAnimationFrame(look) })()`)
   await app.caretAfter('Top'); await app.key('Enter')
   for (const again of [false, true]) {
     await app.type('/database'); await app.key('Enter')
     await until(() => app.has('Again/Again.md') && fs.readdirSync(app.notes + '/Again').length === 2)
-    await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-new:empty')`)
+    await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-coming')`)
     if (again) break
     await app.key('Backspace'); await app.key('Backspace')
     await until(() => app.has('Again.md') && !app.has('Again'))
   }
   await new Promise(r => setTimeout(r, 300))
+  assert.deepEqual(await app.ev(`[...__rows]`), ['1'])
   assert.doesNotMatch(await app.ev(`[...__said].join()`), /exists/)
 })
 
@@ -226,7 +228,7 @@ test('a database cut from one page and pasted on another moves there', async () 
     await until(() => app.read(base).includes(`file.inFolder("To ${n}/${n} log")`) && app.read(base).includes('Mine'), 'its filter follows')
     if (full) assert.equal(app.read(`To ${n}/${n} log/Row.md`), 'row\n')
     await until(() => !app.has(n), "nothing is left where it was")
-    await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-missing, .bw-emb-new:empty')`)
+    await app.see(`!!document.querySelector('.bw-emb-basev .bv') && !document.querySelector('.bw-emb-missing, .bw-emb-coming')`)
     if (full) await app.see(`!!document.querySelector('.bw-emb-basev tr[data-path$="Row.md"]')`)
   }
 })

@@ -17,7 +17,7 @@ import { api, useInApi } from './api.js';
 import { closePop, ensureToasts, modal, field, askConfirm, toastErr, toast, openMenu, pop, tidyItems, placePop, avatar, copyText, dropdown } from './menus.js';
 import { offQueue, OFF_ME, offline, offFlush, offPrefetch, setOffline, offSet, offGet, offForget, offDone, offWaiting, offFlushing, offNote, offOn, useInOffline } from './offline.js';
 import { syncRef, headingsAfterSave, flushSynced, sendHeadRen, mountSynced, SYNCED, useInSynced } from './synced.js';
-import { baseText, templatesIn, propsChanged, refreshFields, fmHead, PROPS, computedForOpen, mountBase, showBase, useInDatabases } from './databases.js';
+import { baseText, templatesIn, propsChanged, refreshFields, fmHead, PROPS, computedForOpen, mountBase, basesMod, previewBase, showBase, useInDatabases } from './databases.js';
 import { showInvite, askClaim, joinFoot, useInSignup } from './signup.js';
 import { useInTreesel, together, clearSel, selectRow, paintSel, selClick, selKey, dragImage, moveDialog, things } from './treesel.js';
 import * as CM from './comments.js';
@@ -439,7 +439,7 @@ async function start() {
   teardown();
   S.started = true;
   buildShell();
-  setPage({ editor: new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, syncRef, comment: () => CM.startFromSelection(), canComment: () => CM.available(), people: () => PEOPLE.list, mentioned: offerShare }, files: FILES }) });
+  setPage({ editor: new Editor(U.host, { readOnly: !S.canEdit || S.person, onChange, confirm: askConfirm, links: { search: linkSearch, navigate: followLink, navigateWiki: followWiki, makePageLink, newPage: newSubpage, newDatabase: newInlineDatabase, warm: () => basesMod().catch(() => {}), syncRef, comment: () => CM.startFromSelection(), canComment: () => CM.available(), people: () => PEOPLE.list, mentioned: offerShare }, files: FILES }) });
   U.host.addEventListener('click', e => CM.clicked(e));
   U.title.readOnly = !S.canManage || S.person;
   // Stay blank while the tree and the page load; showing the empty state
@@ -592,7 +592,18 @@ function toggleFav(p) {
   saveFavs(); renderTree();
 }
 const favItem = p => (account() || S.remote) && S.nodes.has(favKey(p)) ? [isFav(p) ? 'Remove from Favorites' : 'Add to Favorites', () => toggleFav(p)] : null;
+// Several changes in a row that end as one (a page becoming a folder with pages inside): the sidebar and the
+// header wait for the last, so nothing shows halfway. Unless another page was opened meanwhile.
+let held = null, holds = 0;
+const waiting = () => holds > 0 && held === cur;
+async function atOnce(run) {
+  if (!holds++) held = cur;
+  try { return await run(); } finally {
+    if (!--holds) { held = null; updateHeader(); renderTree(); }
+  }
+}
 function renderTree() {
+  if (waiting()) return;
   // a name being typed in the tree stays put; finishing the rename redraws it
   if (!U.tree || S.renaming) return;
   const open = openSet();
@@ -717,7 +728,7 @@ function renderTree() {
 }
 
 function markActive() {
-  if (!U.tree) return;
+  if (!U.tree || waiting()) return;
   U.tree.querySelectorAll('.row.active, .row[aria-current]').forEach(r => { r.classList.remove('active'); r.removeAttribute('aria-current'); });
   if (cur) { const r = rowFor(cur.path); if (r) { r.classList.add('active'); r.setAttribute('aria-current', 'page'); } }
   U.tree.querySelectorAll('.row.in-fav').forEach(r => r.classList.toggle('active', !!cur && (r.dataset.path === cur.path || r.dataset.lead === cur.path)));
@@ -1019,6 +1030,8 @@ function dbLinesGone(path, before, after) {
   if (gone.length && isLead(path)) dbChain = dbChain.then(() => dropInlineDbs(path, gone)).catch(e => toastErr(e));
 }
 const DROPPED = new Map(); // what went with its line (by file name), for when the line comes back: undo, or cut and paste
+const BACK = new Map(); // those on their way back
+const stemBase = p => base(p).replace(/\.base$/i, '');
 const showsDb = g => !!editor && baseEmbeds(editor.markdown()).has(g);
 async function dropInlineDbs(path, gone) {
   const dir = parentOf(path);
@@ -1042,11 +1055,13 @@ async function dropInlineDbs(path, gone) {
     changed = true;
   }
   if (!changed) return;
-  await loadTree(); propsChanged(); trashCount();
-  const d = S.nodes.get(dir);
-  if (cur && cur.path === path && d && (d.children || []).length === 1 && !cur.dirty) {
-    if (await move(path, join(parentOf(dir), base(path)))) { await api('POST', '/api/delete', { path: dir }); await loadTree(); }
-  }
+  await atOnce(async () => {
+    await loadTree(); propsChanged(); trashCount();
+    const d = S.nodes.get(dir);
+    if (cur && cur.path === path && d && (d.children || []).length === 1 && !cur.dirty) {
+      if (await move(path, join(parentOf(dir), base(path)))) { await api('POST', '/api/delete', { path: dir }); await loadTree(); }
+    }
+  });
 }
 
 // a line showing a deleted database is back on the open page: so is the database
@@ -1056,9 +1071,9 @@ function dbLinesBack() {
   for (const g of baseEmbeds(editor.markdown())) {
     if (!DROPPED.has(g) || saved.has(g)) continue;
     const was = DROPPED.get(g), c = cur;
-    DROPPED.delete(g); COMING.add(g);
-    dbChain = dbChain.then(() => bringBack(c, g, was)).catch(e => { DROPPED.set(g, was); toastErr(e); })
-      .finally(() => { COMING.delete(g); return embedsArrived(); }).catch(() => {});
+    DROPPED.delete(g); COMING.add(g); BACK.set(g, was);
+    dbChain = dbChain.then(() => atOnce(() => bringBack(c, g, was))).catch(e => { DROPPED.set(g, was); toastErr(e); })
+      .finally(() => { COMING.delete(g); BACK.delete(g); return embedsArrived(); }).catch(() => {});
   }
 }
 async function bringBack(c, g, was) {
@@ -1078,7 +1093,7 @@ async function bringBack(c, g, was) {
 // a database being made is there now: show it
 async function embedsArrived() {
   await refsChanged();
-  if (U.host.querySelector('.bw-emb-new:empty')) editor?.refreshEmbeds();
+  if (U.host.querySelector('.bw-emb-coming')) editor?.refreshEmbeds();
 }
 async function writeDb(folder, text) {
   await api('POST', '/api/folder', { path: folder });
@@ -1108,10 +1123,13 @@ async function newInlineDatabase(insert) {
   if (!insert(name + '.base')) return COMING.delete(file);
   try {
     await flush();
-    const dir = await pageFolder();
-    if (!dir) return;
-    await writeDb(join(dir, name), dbText(join(dir, name)));
-    await loadTree(); propsChanged();
+    if (!await atOnce(async () => {
+      const dir = await pageFolder();
+      if (!dir) return false;
+      await writeDb(join(dir, name), dbText(join(dir, name)));
+      await loadTree(); propsChanged();
+      return true;
+    })) return;
     COMING.delete(file);
     await embedsArrived();
     toast('Database added');
@@ -1210,7 +1228,8 @@ async function move(from, to) {
   return from === to || (await moveAll([[from, to]])).length === 1;
 }
 // Move each [from, to]; returns the ones that moved, and says why another didn't.
-async function moveAll(pairs) {
+const moveAll = pairs => atOnce(() => moveItems(pairs));
+async function moveItems(pairs) {
   await flush();
   const done = [], failed = [], updated = new Set();
   let n = 0, handed = false;
@@ -1683,7 +1702,7 @@ async function openNote(path, opt = {}) {
 
 let saidPath = null; // the page last announced
 function updateHeader() {
-  if (!cur) return;
+  if (!cur || waiting()) return;
   // a database (a base in its own folder) is called by its name, like its sidebar row
   const t = cur.file && !isLead(cur.path) ? base(cur.path) : shown(isNotePath(cur.path) ? pageName(cur.path) : base(cur.path).replace(/\.(md|base)$/i, ''));
   // the title field belongs to one page: a new page replaces its text even while it has the cursor
@@ -1972,6 +1991,14 @@ const FILES = {
     // a database shows its name above the table, opening it in full
     if (o.path && isLead(o.path) && !o.sub) host.before(el('a.bv-dbtitle', { href: '#/' + encPath(o.path), text: base(parentOf(o.path)), contenteditable: 'false', onclick: e => { e.preventDefault(); setHash(o.path); } }));
     mountBase(host, { path: o.path, ref: o.target, thisPath: cur && !cur.file ? cur.path : o.path, viewName: o.sub, embed: true });
+  },
+  // the database at `t` as it will look, while it's being made (one coming back from the trash has pages: just its place)
+  renderComing(host, t) {
+    const file = base(String(t)), was = DROPPED.get(file.toLowerCase()) || BACK.get(file.toLowerCase());
+    if (!cur || was?.trash) return;
+    const name = stemBase(file), folder = join(isLead(cur.path) ? parentOf(cur.path) : join(parentOf(cur.path), stem(base(cur.path))), name);
+    host.before(el('a.bv-dbtitle', { text: name, contenteditable: 'false' }));
+    previewBase(host, join(folder, file), was?.text || dbText(folder));
   },
   coming: t => { const g = base(String(t)).toLowerCase(); return COMING.has(g) || (DROPPED.has(g) && !!cur && !baseEmbeds(cur.saved).has(g)); },
   page: () => cur?.path,
