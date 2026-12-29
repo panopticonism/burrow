@@ -23,7 +23,7 @@ use crate::error::{ApiError, ApiResult, J};
 use crate::fed::{self, CallErr, Peer};
 use crate::notes::atomic_write;
 
-/// Most links one Burrow keeps.
+/// Most links one account keeps.
 const MAX: usize = 500;
 /// Most bytes sent to another Burrow in one call (an upload, base64 in a sealed request).
 const MAX_SEND: usize = 5 << 20;
@@ -77,6 +77,14 @@ impl Remote {
     pub fn forget(&self, account: &str) -> ApiResult<()> {
         let any = self.list.lock().unwrap().iter().any(|r| r.account == account);
         if any { self.update(|l| l.retain(|r| r.account != account)) } else { Ok(()) }
+    }
+
+    /// Add `r`, unless its account has too many.
+    fn add(&self, r: RemoteShare) -> ApiResult<()> {
+        if self.list.lock().unwrap().iter().filter(|x| x.account == r.account).count() >= MAX {
+            return Err(ApiError::conflict("There are too many shares from other Burrows. Remove some first."));
+        }
+        self.update(|l| l.push(r))
     }
 
     fn mine(&self, account: &str, id: &str) -> Option<RemoteShare> {
@@ -191,13 +199,7 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                     added: now(),
                 };
                 let out = json_of(&r, &peers);
-                st.remote.update(|l| {
-                    l.push(r);
-                    let n = l.len();
-                    if n > MAX {
-                        l.drain(..n - MAX);
-                    }
-                })?;
+                st.remote.add(r)?;
                 Ok(out)
             }
             "remove" => {
@@ -248,7 +250,7 @@ pub fn offered(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<
                 return Err((409, "That is shared with someone else here.".into()));
             }
             let id = r.id.clone();
-            st.remote.update(|l| l.push(r)).map_err(|e| (500, e.msg))?;
+            st.remote.add(r).map_err(|e| (e.status.as_u16(), e.msg))?;
             id
         }
     };
