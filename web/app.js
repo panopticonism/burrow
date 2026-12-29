@@ -513,7 +513,10 @@ async function loadTree() {
   // a person share's virtual root may come as one node holding the items
   S.tree = Array.isArray(t) ? (t.length === 1 && t[0] && t[0].path === '' && Array.isArray(t[0].children) ? t[0].children : t) : [];
   S.nodes = new Map();
-  const walk = ns => ns.forEach(n => { S.nodes.set(n.path, n); if (n.children) walk(n.children); });
+  // folders come first, but a page with pages inside (a folder too, on disk) keeps its place among the pages
+  const page = n => (n.dir ? /\.md$/i.test(leadOf(n)?.path || '') : true), key = n => (base(n.path) + (n.dir ? '.md' : '')).toLowerCase();
+  const order = ns => { const ps = ns.filter(page); if (ps.some(n => n.dir)) ns.splice(0, ns.length, ...ns.filter(n => !page(n)), ...ps.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))); };
+  const walk = ns => { order(ns); ns.forEach(n => { S.nodes.set(n.path, n); if (n.children) walk(n.children); }); };
   walk(S.tree);
   S.paths = null;
   if (S.user) for (const n of S.tree) if (!S.items.some(i => i.label === n.path)) S.items.push({ label: n.path, is_dir: !!n.dir, perm: 'read' });

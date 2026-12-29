@@ -176,6 +176,17 @@ test('undo brings a deleted database with pages back from the trash', async () =
   await app.see(`!!document.querySelector('.bw-emb-basev .bv-table') && !document.querySelector('.bw-emb-missing')`)
 })
 
+test('a page keeps its place in the sidebar when it gets a database', async () => {
+  for (const n of ['Place a', 'Place b', 'Place c']) app.write(n + '.md', 'Text\n')
+  await app.load(); await app.go('Place b.md')
+  const order = () => app.ev(`[...document.querySelectorAll('.row')].map(n => n.dataset.path || '').filter(p => /^Place [abc](\\.md)?$/.test(p)).map(p => p.slice(6, 7)).join('')`)
+  await until(async () => await order() === 'abc')
+  await app.caretAfter('Text'); await app.key('Enter'); await app.type('/database'); await app.key('Enter')
+  await until(() => app.has('Place b/Place b.md'))
+  await app.see(`!!document.querySelector('.bw-emb-basev .bv')`)
+  assert.equal(await order(), 'abc')
+})
+
 test('a database cut from one page and pasted on another moves there', async () => {
   const clip = type => app.ev(`(() => { const d = window.__clip ||= new DataTransfer(); document.querySelector('.bw-editor').dispatchEvent(new ClipboardEvent('${type}', { clipboardData: d, bubbles: true, cancelable: true })); return d.getData('text/plain') })()`)
   const rows = n => ({ [`${n}/${n}.md`]: `Top\n\n![[${n} log.base]]\n\nend\n`, [`${n}/${n} log/${n} log.base`]: `filters:\n  and:\n    - file.inFolder("${n}/${n} log")\nviews:\n  - type: table\n    name: Mine\n`, [`To ${n}.md`]: 'Here\n' })
