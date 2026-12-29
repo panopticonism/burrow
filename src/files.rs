@@ -265,6 +265,9 @@ pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> 
         Some(_) => Some(scope.page(q.page.as_deref()).map_err(|_| ApiError::bad("ref is for page shares; use path"))?.clone()),
         None => None,
     };
+    if let Some(pg) = &page {
+        scope.lock_check(&pg.real)?;
+    }
     let real = match &q.path {
         Some(p) => scope.to_real(p)?,
         None => String::new(),
@@ -274,7 +277,7 @@ pub async fn get_file(State(st): St, headers: HeaderMap, Q(q): Q<FileQuery>) -> 
         (Some((wiki, raw)), Some(pg)) => blocking(move || page_ref_real(&st2, &pg, wiki, &raw)).await?.ok_or_else(|| ApiError::not_found("not found"))?,
         _ => real,
     };
-    if real.is_empty() {
+    if real.is_empty() || scope.hidden(&real) {
         return Err(ApiError::not_found("not found"));
     }
     let download = q.download.as_deref().is_some_and(|v| matches!(v, "1" | "true" | "yes"));
@@ -359,6 +362,8 @@ pub(crate) fn ref_json(st: &AppState, scope: &Scope, note: &str, r: &links::Ref)
     let mut size = None;
     let ref_url = |page: &str| format!("/api/file?ref={}&t={syntax}{page}{tok}", enc_component(&r.raw));
     match &r.target {
+        // locked to this caller, and not their own: as if it weren't there
+        Target::Note(p) | Target::File(p) if scope.hidden(p) && !scope.owns(p) => {}
         // Legacy page links see no other notes; others see the ones in scope.
         Target::Note(p) if !scope.legacy_file() => path = scope.to_client(p),
         Target::File(p) if scope.legacy_page().is_some() => {

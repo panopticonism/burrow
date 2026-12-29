@@ -145,3 +145,16 @@ test('a share with a person on a connected Burrow never becomes an open link', a
   await anna.owner.raw('POST', '/api/shares/update', { token, release: true })
   assert.doesNotMatch((await anna.link(token).raw('GET', '/api/note?path=Only.md')).text, /zebra/)
 })
+
+test('a shared page shows nothing from a password-locked folder', async () => {
+  anna.put('Safe/scan.txt', 'zebra-scan')
+  anna.put('Safe/Safe.base', 'views:\n  - type: table\n    name: zebra-view\n')
+  anna.put('Letter.md', '![[scan.txt]] ![[Safe.base]]')
+  await lock(anna.owner, 'Safe')
+  const { token } = await anna.owner.post('/api/shares', { path: 'Letter.md', perm: 'read' }), v = anna.link(token)
+  for (const u of ['/api/file?ref=scan.txt&t=wiki', '/api/base-rows?ref=Safe.base&view=0']) {
+    const r = await v.raw('GET', u)
+    assert.equal(r.status, 404, u)
+  }
+  for (const r of await v.get('/api/refs?path=Letter.md')) assert.deepEqual([r.url, r.size], [null, null])
+})

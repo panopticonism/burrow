@@ -447,8 +447,8 @@ fn embedded_base(st: &AppState, page: &Root, raw: &str, files: &Files) -> ApiRes
     })
 }
 
-/// Rows of the base `raw` embedded in the shared page `page` (see `Scope::page`).
-pub fn base_rows(st: &AppState, page: &Root, raw: &str, view: Option<&str>) -> ApiResult<Outcome> {
+/// Rows of the base `raw` embedded in the shared page `page` (see `Scope::page`), as `scope` sees them.
+pub fn base_rows(st: &AppState, scope: &Scope, page: &Root, raw: &str, view: Option<&str>) -> ApiResult<Outcome> {
     if !page.is_page() {
         return Err(ApiError::bad("use /api/props"));
     }
@@ -456,6 +456,9 @@ pub fn base_rows(st: &AppState, page: &Root, raw: &str, view: Option<&str>) -> A
     let Some(base_real) = embedded_base(st, page, raw, &files)? else {
         return Err(ApiError::not_found("not found"));
     };
+    if scope.hidden(&base_real) {
+        return Err(ApiError::not_found("not found"));
+    }
     let abs = resolve(&st.root, &base_real)?;
     let meta = std::fs::metadata(&abs).map_err(|_| ApiError::not_found("not found"))?;
     if !meta.is_file() {
@@ -776,7 +779,8 @@ pub struct BaseRowsQuery {
 pub async fn get_base_rows(State(st): State<Arc<AppState>>, headers: HeaderMap, Q(q): Q<BaseRowsQuery>) -> ApiResult<Response> {
     let scope = st.scope_with_token(&headers, q.s.as_deref())?;
     let page = scope.page(q.page.as_deref()).map_err(|_| ApiError::bad("use /api/props"))?.clone();
-    match blocking(move || base_rows(&st, &page, &q.reference, q.view.as_deref())).await? {
+    scope.lock_check(&page.real)?;
+    match blocking(move || base_rows(&st, &scope, &page, &q.reference, q.view.as_deref())).await? {
         Outcome::Rows(v) => Ok(Json(v).into_response()),
         Outcome::Unsupported(d) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "error": "unsupported", "detail": d }))).into_response()),
     }

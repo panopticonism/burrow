@@ -24,7 +24,7 @@ fn page(path: &str, perm: Perm) -> Scope {
 fn rows_of(st: &AppState, sc: &Scope, raw: &str, view: Option<&str>) -> Result<Value, (u16, String)> {
     // As the handler does: the page whose rules apply, else 400.
     let pg = sc.page(None).map_err(|e| (e.status.as_u16(), e.msg))?;
-    match base_rows(st, pg, raw, view) {
+    match base_rows(st, sc, pg, raw, view) {
         Ok(Outcome::Rows(v)) => Ok(v),
         Ok(Outcome::Unsupported(d)) => Err((422, d)),
         Err(e) => Err((e.status.as_u16(), e.msg)),
