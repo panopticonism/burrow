@@ -1,9 +1,8 @@
 //! User accounts: `.burrow/users.json`, PBKDF2-HMAC-SHA256 password hashes,
 //! name rules, and the per-IP attempt limiter for logins and sign-ups.
 //!
-//! A user is like a person share signed in with a password: their scope has a
-//! "My notes" root (their private space) followed by the items of the person
-//! shares linked to them.
+//! A user's scope has a "My notes" root (their private space) followed by the
+//! items of the account shares with them.
 //!
 //! A space lives at `.burrow/spaces/<user id>/`: inside the notes directory
 //! (so the volume and backups hold it) but in the state folder, which no
@@ -26,7 +25,6 @@ use sha2::{Digest, Sha256};
 
 use crate::auth::{ct_eq, hex, random_hex};
 use crate::error::{ApiError, ApiResult};
-use crate::shares::Share;
 
 /// PBKDF2 iterations for new hashes (lower in tests, which hash a lot unoptimized).
 pub const ITER: u32 = if cfg!(test) { 1000 } else { 120_000 };
@@ -159,8 +157,9 @@ pub struct User {
     pub pw: PwHash,
     /// Real path of the user's private space: always `space_of(id)`.
     pub space: String,
-    /// Linked person-share tokens, in order.
-    #[serde(default)]
+    /// Tokens of the links this account was made from before 0.22: what was written through them
+    /// is still theirs in the history (`user_of_writer`). They give no access.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<String>,
     #[serde(default)]
     pub created_at: u64,
@@ -174,10 +173,10 @@ fn yes() -> bool {
 pub struct Users {
     #[serde(default)]
     pub owner: OwnerInfo,
-    /// Person-link visitors may turn their link into an account.
+    /// Whoever gets an invite may make an account with it.
     #[serde(default = "yes")]
     pub signup: bool,
-    /// Visitors of users' person links may turn them into accounts too.
+    /// Users may send invites too.
     #[serde(default)]
     pub signup_user_links: bool,
     #[serde(default)]
@@ -241,12 +240,7 @@ impl Users {
         self.owner.username.as_deref() == Some(username) || self.users.iter().any(|u| u.username == username && Some(u.id.as_str()) != except)
     }
 
-    /// The user a share token is linked to.
-    pub fn linked(&self, token: &str) -> Option<&User> {
-        self.users.iter().find(|u| u.shares.iter().any(|t| t == token))
-    }
-
-    /// The user behind a history writer id: `user:<id>`, or `share:<prefix>` of a linked share.
+    /// The user behind a history writer id: `user:<id>`, or `share:<prefix>` of a link it was made from.
     pub fn user_of_writer(&self, by: &str) -> Option<&User> {
         if let Some(id) = by.strip_prefix("user:") {
             return self.find(id);
@@ -255,27 +249,9 @@ impl Users {
         self.users.iter().find(|u| u.shares.iter().any(|t| t.starts_with(prefix)))
     }
 
-    /// Drop a revoked share token from every user.
-    pub fn unlink(&mut self, token: &str) -> bool {
-        let mut changed = false;
-        for u in &mut self.users {
-            let n = u.shares.len();
-            u.shares.retain(|t| t != token);
-            changed |= u.shares.len() != n;
-        }
-        changed
-    }
-
-    /// `GET /api/users` entry: never the hash; linked shares that still exist.
-    pub fn out(u: &User, shares: &[Share], now: u64) -> Value {
-        let linked: Vec<Value> = u
-            .shares
-            .iter()
-            // only the owner's own links: what users share stays theirs
-            .filter_map(|t| shares.iter().find(|s| &s.token == t && s.is_person() && s.by.is_none() && !s.expired(now)))
-            .map(|s| json!({ "token": s.token, "name": s.label() }))
-            .collect();
-        json!({ "id": u.id, "username": u.username, "name": u.name, "private": true, "shares": linked, "created_at": u.created_at })
+    /// `GET /api/users` entry: never the hash.
+    pub fn out(u: &User) -> Value {
+        json!({ "id": u.id, "username": u.username, "name": u.name, "private": true, "created_at": u.created_at })
     }
 }
 
@@ -569,18 +545,16 @@ mod tests {
     fn file_defaults_and_spaces() {
         let u: Users = serde_json::from_str("{}").unwrap();
         assert!(u.signup && u.users.is_empty() && u.owner.username.is_none());
-        let mut u: Users = serde_json::from_value(json!({ "owner": { "name": "Ann", "username": "ann" }, "signup": false, "users": [
+        let u: Users = serde_json::from_value(json!({ "owner": { "name": "Ann", "username": "ann" }, "signup": false, "users": [
             { "id": "u_1", "username": "maja", "name": "Maja", "pw": PwHash::new("pw123456"), "space": ".burrow/spaces/u_1", "shares": ["tok1"], "created_at": 1 },
             { "id": "u_2", "username": "ola", "name": "Ola", "pw": PwHash::new("pw123456"), "space": ".burrow/spaces/u_2" }
         ]})).unwrap();
         assert!(u.taken("ann", None) && u.taken("ola", Some("u_1")) && !u.taken("ola", Some("u_2")) && !u.taken("x", None));
-        assert_eq!(u.linked("tok1").unwrap().id, "u_1");
         assert_eq!(u.user_of_writer("share:tok1").unwrap().id, "u_1");
         assert_eq!(u.user_of_writer("user:u_2").unwrap().id, "u_2");
         assert!(u.user_of_writer("share:").is_none() && u.user_of_writer("owner").is_none());
-        assert!(u.unlink("tok1") && u.users[0].shares.is_empty() && !u.unlink("tok1"));
         // Owner-facing output: no path of the space at all.
-        let out = Users::out(&u.users[0], &[], 0).to_string();
+        let out = Users::out(&u.users[0]).to_string();
         assert!(!out.contains("spaces") && out.contains("\"private\":true"));
         // Ids and spaces.
         let id = new_id();

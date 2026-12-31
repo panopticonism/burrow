@@ -148,6 +148,12 @@ impl Fed {
         h.get(INTERNAL).and_then(|v| v.to_str().ok()).is_some_and(|v| crate::auth::ct_eq(v.as_bytes(), want.as_bytes()))
     }
 
+    /// The header that marks a request as `peer`'s.
+    #[cfg(test)]
+    pub fn internal_header(&self, peer: &str) -> String {
+        format!("{INTERNAL}: {}:{peer}\r\n", self.internal)
+    }
+
     pub fn peers(&self) -> Vec<Peer> {
         self.data.lock().unwrap().peers.clone()
     }
@@ -911,7 +917,7 @@ fn readdress(st: &AppState, p: &Peer, url: &str) -> Result<Peer, String> {
 /// A share link, as long as it's this peer's (or nobody's yet, when claiming it).
 fn share_of(st: &AppState, peer: &Peer, token: &str) -> Result<crate::shares::Share, (u16, String)> {
     let s = st.find_share(token).ok_or_else(|| no(404, "This link doesn’t work anymore. It may have been removed or have expired."))?;
-    if s.taken.is_some() || st.users.lock().unwrap().linked(&s.token).is_some() {
+    if s.taken.is_some() {
         return Err(no(409, "This link has already been claimed."));
     }
     match &s.claimed {

@@ -101,9 +101,8 @@ pub struct Share {
     /// it's been claimed rather than that it never existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<String>,
-    /// A person share made as an invite (people-and-links): it opens nothing by itself. Whoever
-    /// gets it signs in or makes an account, and accepting it turns it into an account share
-    /// for them (`taken`). Older person links (false) work as before until migrated.
+    /// Set on invites (`is_invite`), and read only by versions before 0.22, where a person share
+    /// without it opens by itself: keep writing it, so going back doesn't open anyone's invite.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invite: bool,
 }
@@ -295,6 +294,11 @@ impl Share {
     }
     pub fn is_person(&self) -> bool {
         self.name.is_some()
+    }
+    /// A person share no connected Burrow holds: it opens nothing by itself. Whoever gets it signs
+    /// in or makes an account, and accepting it makes it an account share for them (`taken`).
+    pub fn is_invite(&self) -> bool {
+        self.is_person() && self.claimed.is_none()
     }
     pub fn out(&self) -> ShareOut {
         self.out_with(|p| p.to_string())
@@ -543,15 +547,8 @@ impl Scope {
         Self { roots, person: s.name.clone(), label: s.label().to_string(), token: Some(s.token.clone()), user: None, link_by: s.by.clone(), locked: Vec::new(), open: Vec::new(), remote: None }
     }
 
-    /// A signed-in user: "My notes" (their space, edit and manage) first, then
-    /// the items of their linked person shares, in share order, labels
-    /// deduplicated as in a person share ("My notes" is never reused).
-    pub fn for_user(id: &str, name: &str, space: &str, linked: &[Share]) -> Self {
-        let sources: Vec<Source> = linked.iter().filter(|s| s.is_person()).map(|s| Source { by: s.by.as_deref(), from: "", items: &s.items }).collect();
-        Self::for_user_with(id, name, space, &sources)
-    }
-
-    /// `for_user` from item sources: linked person links, then account shares.
+    /// A signed-in user: "My notes" (their space, edit and manage) first, then the items of the
+    /// account shares with them, labels deduplicated as in a person share ("My notes" is never reused).
     pub fn for_user_with(id: &str, name: &str, space: &str, sources: &[Source]) -> Self {
         let mut mine = Root::new(space, crate::users::MY_NOTES.to_string(), false, true, Some(id));
         mine.own = true;

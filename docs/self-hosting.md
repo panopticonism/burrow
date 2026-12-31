@@ -138,14 +138,3 @@ docker exec burrow /burrow migrate <name> --apply           # writes; originals 
 ```
 
 Migrations are idempotent, and `--dir <folder>` points at a folder other than `$BURROW_NOTES_DIR`.
-
-**`people-and-links`** (from 0.13.0) moves personal links to the new sharing: a personal link someone made an account with becomes a share with that account (added to one they already have; an expiry is dropped, as account shares don't expire), and one nobody has claimed becomes an invite at the same address. Links added to a connected Burrow are listed and left as they are. It changes Burrow's own state rather than notes, so stop Burrow while applying it:
-
-```sh
-docker exec burrow /burrow migrate people-and-links                  # dry run
-docker compose stop burrow
-docker compose run --rm burrow migrate people-and-links --apply      # backs up .burrow/shares.json and grants.json
-docker compose start burrow
-```
-
-Until it's run, personal links keep working the old way.

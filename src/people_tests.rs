@@ -1,4 +1,4 @@
-//! Person shares end to end, through the real router: every endpoint family,
+//! Person shares end to end, as a connected Burrow opens one, through the real router: every endpoint family,
 //! with attempted escapes (`..`, absolute paths, other items' names, nested
 //! items, renamed items).
 
@@ -14,6 +14,8 @@ use crate::shares::{Item, Perm, Share};
 use crate::{AppState, router, test_state};
 
 const SECRET: &str = "topsecret";
+/// The connected Burrow the visitors come from.
+const PEER: &str = "peer1";
 
 struct T {
     addr: SocketAddr,
@@ -33,6 +35,11 @@ fn enc(s: &str) -> String {
 }
 
 impl T {
+    /// Invite `token` is added to the connected Burrow.
+    fn claim(&self, token: &str) {
+        self.st.shares.lock().unwrap().iter_mut().find(|s| s.token == token).unwrap().claimed = Some(PEER.into());
+    }
+
     async fn req(&self, method: &str, path: &str, who: Option<&str>, body: Option<Value>) -> (u16, Value, String) {
         self.raw(method, path, who, body.map(|b| b.to_string().into_bytes()), &[]).await
     }
@@ -41,7 +48,7 @@ impl T {
     async fn raw(&self, method: &str, path: &str, who: Option<&str>, body: Option<Vec<u8>>, extra: &[(&str, &str)]) -> (u16, Value, String) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut s = tokio::net::TcpStream::connect(self.addr).await.unwrap();
-        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{}", self.st.fed.internal_header(PEER));
         match who {
             None => head.push_str(&format!("Cookie: {SESSION_COOKIE}={}\r\n", self.owner)),
             Some(t) => head.push_str(&format!("X-Burrow-Share: {t}\r\n")),
@@ -132,7 +139,7 @@ async fn maja(t: &T) -> String {
         .post(
             "/api/shares",
             None,
-            json!({ "legacy": true, "name": "  Maja ", "perm": "edit", "items": [
+            json!({ "name": "  Maja ", "perm": "edit", "items": [
                 { "path": "Recipes" },
                 { "path": "Work/Recipes", "perm": "read" },
                 { "path": "Work/Plan.md", "perm": "read" },
@@ -143,7 +150,9 @@ async fn maja(t: &T) -> String {
         .await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["name"], "Maja");
-    v["token"].as_str().unwrap().to_string()
+    let tok = v["token"].as_str().unwrap().to_string();
+    t.claim(&tok);
+    tok
 }
 
 fn labels(v: &Value) -> Vec<String> {
@@ -379,6 +388,9 @@ async fn search_props_zip_history_stay_inside() {
     let scope = t.st.scope(&{
         let mut h = axum::http::HeaderMap::new();
         h.insert(crate::auth::SHARE_HEADER, tok.parse().unwrap());
+        let line = t.st.fed.internal_header(PEER);
+        let (k, v) = line.trim().split_once(": ").unwrap();
+        h.insert(axum::http::HeaderName::try_from(k).unwrap(), v.parse().unwrap());
         h
     }).unwrap();
     let (entries, _) = crate::export::zip_entries(&t.st, &scope, "").unwrap();
@@ -455,9 +467,10 @@ async fn owner_moves_and_deletes() {
 async fn management_api() {
     let t = setup("mgmt").await;
     // A person with one item still gets the virtual root.
-    let (s, v) = t.post("/api/shares", None, json!({ "legacy": true, "name": "Ola", "perm": "read", "items": [{ "path": "Recipes" }] })).await;
+    let (s, v) = t.post("/api/shares", None, json!({ "name": "Ola", "perm": "read", "items": [{ "path": "Recipes" }] })).await;
     assert_eq!(s, 200);
     let ola = v["token"].as_str().unwrap().to_string();
+    t.claim(&ola);
     assert_eq!(v["items"], json!([{ "path": "Recipes", "is_dir": true, "perm": "read", "label": "Recipes" }]));
     assert_eq!(t.note("Recipes/Pancakes.md", &ola).await.0, 200);
     assert_eq!(t.note("Pancakes.md", &ola).await.0, 404);
@@ -517,8 +530,8 @@ async fn management_api() {
         assert_eq!(s, 401, "{m} {p}");
     }
     assert_eq!(t.post("/api/shares", None, json!({ "perm": "read" })).await.0, 400);
-    assert_eq!(t.post("/api/shares", None, json!({ "legacy": true, "name": "", "perm": "read" })).await.0, 400);
-    let (s, v) = t.post("/api/shares", None, json!({ "legacy": true, "name": "Empty", "perm": "read" })).await;
+    assert_eq!(t.post("/api/shares", None, json!({ "name": "", "perm": "read" })).await.0, 400);
+    let (s, v) = t.post("/api/shares", None, json!({ "name": "Empty", "perm": "read" })).await;
     assert_eq!((s, v["items"].clone()), (200, json!([])));
 }
 
