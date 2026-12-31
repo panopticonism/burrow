@@ -18,7 +18,7 @@ import { closePop, ensureToasts, modal, field, askConfirm, toastErr, toast, open
 import { offQueue, OFF_ME, offline, offFlush, offPrefetch, setOffline, offSet, offGet, offForget, offDone, offWaiting, offFlushing, offNote, offOn, useInOffline } from './offline.js';
 import { syncRef, headingsAfterSave, flushSynced, sendHeadRen, mountSynced, SYNCED, useInSynced } from './synced.js';
 import { baseText, templatesIn, propsChanged, refreshFields, fmHead, PROPS, computedForOpen, mountBase, basesMod, previewBase, showBase, useInDatabases } from './databases.js';
-import { showInvite, askClaim, joinFoot, useInSignup } from './signup.js';
+import { showInvite, askClaim, useInSignup } from './signup.js';
 import { useInTreesel, together, clearSel, selectRow, paintSel, selClick, selKey, dragImage, moveDialog, things } from './treesel.js';
 import * as CM from './comments.js';
 import * as IB from './inbox.js';
@@ -123,7 +123,7 @@ async function boot() {
       if (S.remote) S.from = await remoteFrom();
       try {
         S.info = await shareInfo();
-        // a used personal link, opened by the account it became: on to its notes
+        // a used link or invite, opened by the account that claimed it: on to its notes
         if (S.info.used) return location.replace('/');
         // signed in, on someone's link: add it to your space (it's yours then), or just look
         if (S.info.kind !== 'invite' && S.info.claim && await askClaim(S.info.name)) return;
@@ -246,7 +246,7 @@ function setPerms() {
       S.canManage = S.items.some(i => i.perm === 'edit' && i.is_dir);
     }
   } else if (S.me && S.me.kind === 'user') {
-    // a user: like a person link signed in with a password. "My notes" (edit, manage) first, then what's shared.
+    // a user: "My notes" (edit, manage) first, then what's shared.
     const items = userItems(S.me);
     Object.assign(S, { user: true, person: true, canShare: false, fileShare: false, rootFile: false, items, canEdit: true, canManage: true,
       home: (items.find(i => i.own) || items[0]).label });
@@ -366,7 +366,6 @@ function buildShell() {
       trashButton(),
       U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
     share && hasTrash() && !S.remote && el('div.side-foot', {}, trashButton()),
-    share && S.person && !S.remote && joinFoot(),
     S.remote && el('div.side-foot', {}, hasTrash() && trashButton(), el('a.side-btn', { href: '/' }, el('span.side-back', { html: I.back }), 'Back to my notes')));
   if (U.acctBtn) setAcct();
   if (!share) IB.start(IBC);

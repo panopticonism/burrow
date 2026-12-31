@@ -349,11 +349,10 @@ fn covers_and_names() {
 fn user_scope() {
     let sp = ".burrow/spaces/u_1";
     let a = person(&[("Work", true, Perm::Edit), ("People/maja", true, Perm::Read), ("Home/My notes", true, Perm::Read)]);
-    let mut b = person(&[("Work", true, Perm::Read), ("Other/Work", true, Perm::Read), ("att/x.png", false, Perm::Edit)]);
-    b.token = "second".into();
-    let sc = Scope::for_user("u_1", "Maja", sp, &[a, b, share("Legacy", true, Perm::Edit)]);
+    let b = person(&[("Work", true, Perm::Read), ("Other/Work", true, Perm::Read), ("att/x.png", false, Perm::Edit)]);
+    let sc = Scope::for_user_with("u_1", "Maja", sp, &[Source { by: None, from: "Owner", items: &a.items }, Source { by: None, from: "Owner", items: &b.items }]);
     let l: Vec<_> = sc.roots.iter().map(|r| (r.label.as_str(), r.edit, r.own)).collect();
-    // "My notes" is never reused; first item wins; legacy links add nothing.
+    // "My notes" is never reused; first item wins.
     assert_eq!(l, [("My notes", true, true), ("Work", true, false), ("maja", false, false), ("My notes (2)", false, false), ("Work (2)", false, false), ("x.png", false, false)]);
     assert!(sc.is_virtual() && !sc.is_owner() && sc.token.is_none() && sc.legacy().is_none());
     // The internal real paths live under .burrow; client paths still can't name dot folders.

@@ -240,26 +240,10 @@ impl AppState {
         if !crate::users::valid_id(&u.id) || u.space != crate::users::space_of(&u.id) {
             return Err(ApiError::internal());
         }
-        let t = now();
         let users = self.users.lock().unwrap().clone();
-        let linked: Vec<Share> = {
-            let shares = self.shares.lock().unwrap();
-            u.shares.iter().filter_map(|tok| shares.iter().find(|s| &s.token == tok && s.is_person() && !s.expired(t)).cloned()).collect()
-        };
-        let grants = self.grants_to(&u.id);
-        let names: Vec<String> = linked.iter().map(|s| s.by.as_deref()).chain(grants.iter().map(|g| g.by.as_deref())).map(|b| users.display_name(b)).collect();
-        let mut sources: Vec<Source> = Vec::new();
-        for (i, s) in linked.iter().enumerate() {
-            // a link of a deleted account (left behind by hand) shares nothing
-            if s.by.as_deref().is_none_or(|b| users.find(b).is_some()) {
-                sources.push(Source { by: s.by.as_deref(), from: &names[i], items: &s.items });
-            }
-        }
-        for (j, g) in grants.iter().enumerate() {
-            if g.by.as_deref().is_none_or(|b| users.find(b).is_some()) {
-                sources.push(Source { by: g.by.as_deref(), from: &names[linked.len() + j], items: &g.items });
-            }
-        }
+        let grants: Vec<Grant> = self.grants_to(&u.id).into_iter().filter(|g| g.by.as_deref().is_none_or(|b| users.find(b).is_some())).collect();
+        let names: Vec<String> = grants.iter().map(|g| users.display_name(g.by.as_deref())).collect();
+        let sources: Vec<Source> = grants.iter().zip(&names).map(|(g, n)| Source { by: g.by.as_deref(), from: n, items: &g.items }).collect();
         Ok(Scope::for_user_with(&u.id, &u.name, &u.space, &sources))
     }
 
@@ -297,9 +281,8 @@ impl AppState {
     }
 
     /// The share a request uses: not expired, and a link a connected Burrow claimed only when the
-    /// request comes from it (fed.rs runs those through here with its internal header). A link that
-    /// became an account (sign-up, or the owner linked it) is used up: its account reaches what it
-    /// shares by logging in (`user_scope`), and the link itself opens nothing anymore.
+    /// request comes from it (fed.rs runs those through here with its internal header). One an
+    /// account here claimed is used up: it opens nothing anymore.
     pub fn find_share_for(&self, token: &str, h: &HeaderMap) -> ApiResult<Share> {
         let s = self.find_share(token).ok_or_else(|| ApiError::not_found("share not found"))?;
         match &s.claimed {
@@ -307,9 +290,6 @@ impl AppState {
                 Err(ApiError::new(axum::http::StatusCode::GONE, "This link has been added to another Burrow, and works only there."))
             }
             _ if s.taken.is_some() => Err(ApiError::new(axum::http::StatusCode::GONE, "This link has already been claimed by an account.")),
-            _ if self.users.lock().unwrap().linked(&s.token).is_some() => {
-                Err(ApiError::new(axum::http::StatusCode::GONE, "This link belongs to an account now. Log in to open what it shares."))
-            }
             _ => Ok(s),
         }
     }
@@ -337,7 +317,7 @@ impl AppState {
     fn scope_unlocked(&self, h: &HeaderMap) -> ApiResult<Scope> {
         if let Some(share) = self.header_share(h) {
             let share = share?;
-            if share.invite && share.claimed.is_none() {
+            if share.is_invite() {
                 return Err(ApiError::forbidden("This is an invite: accept it to open what’s on it."));
             }
             if !self.share_unlocked(h, &share) {
@@ -381,7 +361,7 @@ impl AppState {
             return self.scope(h);
         };
         let share = self.find_share_for(token, h)?;
-        if share.invite && share.claimed.is_none() {
+        if share.is_invite() {
             return Err(ApiError::forbidden("This is an invite: accept it to open what’s on it."));
         }
         if !self.share_unlocked(h, &share) {

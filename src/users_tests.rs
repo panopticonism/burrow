@@ -158,10 +158,10 @@ async fn setup(tag: &str) -> T {
     setup_with(tag, 1000).await
 }
 
-/// A person share for Maja: an edit folder, a clashing read folder, a read page.
+/// An invite for Maja: an edit folder, a clashing read folder, a read page.
 async fn maja_share(t: &T) -> String {
     let r = t
-        .post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Maja", "perm": "edit", "items": [
+        .post("/api/shares", &t.own(), json!({ "name": "Maja", "perm": "edit", "items": [
             { "path": "Recipes" }, { "path": "Work/Recipes", "perm": "read" }, { "path": "Work/Plan.md", "perm": "read" }
         ]}))
         .await;
@@ -169,7 +169,12 @@ async fn maja_share(t: &T) -> String {
     r.v["token"].as_str().unwrap().to_string()
 }
 
-/// Sign Maja up from her link; returns (share token, user session).
+/// A one-off link to Recipes, open to anyone.
+async fn recipes_link(t: &T) -> String {
+    t.post("/api/shares", &t.own(), json!({ "path": "Recipes", "perm": "edit" })).await.v["token"].as_str().unwrap().to_string()
+}
+
+/// Sign Maja up with her invite; returns (its token, user session).
 async fn maja(t: &T) -> (String, String) {
     let tok = maja_share(t).await;
     let r = t.post("/api/signup", &sh(&tok), json!({ "username": "Maja", "name": "Maja", "password": "maja-pass-1" })).await;
@@ -234,19 +239,18 @@ async fn signup_rules() {
     let t = &t0;
     let tok = maja_share(t).await;
     let info = t.get("/api/share-info", &sh(&tok)).await.v;
-    assert_eq!((info["account"].as_bool(), info["signup"].as_bool()), (Some(false), Some(true)));
+    assert_eq!((info["kind"].as_str(), info["signup"].as_bool()), (Some("invite"), Some(true)));
     let su = |h: H, b: Value| async move { t.post("/api/signup", &h, b).await };
     let good = json!({ "username": "maja", "password": "maja-pass-1" });
-    // Legacy links, locked links, unknown links, no link.
+    // One-off links, locked invites, unknown links, no link.
     let leg = t.post("/api/shares", &t.own(), json!({ "path": "Recipes", "perm": "edit" })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(su(sh(&leg), good.clone()).await.s, 403);
-    assert!(t.get("/api/share-info", &sh(&leg)).await.v.get("account").is_none()); // legacy share-info unchanged
-    let locked = t.post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Lock", "perm": "read", "password": "pw", "items": [] })).await.v["token"].as_str().unwrap().to_string();
+    let locked = t.post("/api/shares", &t.own(), json!({ "name": "Lock", "perm": "read", "password": "pw", "items": [] })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(su(sh(&locked), good.clone()).await.s, 403);
     assert_eq!(t.get("/api/share-info", &sh(&locked)).await.v["signup"], false);
     assert_eq!(su(sh("nope"), good.clone()).await.s, 404);
     assert_eq!(su(anon(), good.clone()).await.s, 404);
-    let exp = t.post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Exp", "perm": "read", "items": [], "expires_at": auth::now() + 1 })).await.v["token"].as_str().unwrap().to_string();
+    let exp = t.post("/api/shares", &t.own(), json!({ "name": "Exp", "perm": "read", "items": [], "expires_at": auth::now() + 1 })).await.v["token"].as_str().unwrap().to_string();
     // Switched off.
     assert_eq!(t.post("/api/settings", &t.own(), json!({ "signup": false })).await.v["signup"], false);
     assert_eq!(su(sh(&tok), good.clone()).await.s, 403);
@@ -279,7 +283,7 @@ async fn signup_rules() {
     // The link is used up: it opens nothing anymore, for anyone. She reaches it all by logging in.
     let info = t.get("/api/share-info", &sh(&tok)).await;
     assert_eq!(info.s, 410, "{}", info.body);
-    assert!(info.body.contains("belongs to an account"), "{}", info.body);
+    assert!(info.body.contains("claimed by an account"), "{}", info.body);
     assert_eq!(t.get("/api/tree", &sh(&tok)).await.s, 410);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &sh(&tok), "x").await, 410);
     // Opened while signed in: her own account is sent to its notes; anyone else, the owner
@@ -298,7 +302,7 @@ async fn signup_rules() {
     // A given name wins over the person's; each space is its own, by id.
     let r = su(sh(&tok2), json!({ "username": "kim", "password": "kim-pass-12", "name": "  Kim K " })).await;
     assert_eq!((r.s, r.v["name"].as_str()), (200, Some("Kim K")));
-    // The owner shares with both through their links, so Share suggests both, newest first.
+    // The owner shares with both, so Share suggests both, newest first.
     // Kim isn't suggested to Maja: nobody gets a list of accounts.
     assert_eq!(t.get("/api/people/recent", &t.own()).await.v, json!([{ "username": "kim", "name": "Kim K" }, { "username": "maja", "name": "maja" }]));
     assert_eq!(t.get("/api/people/recent", &ck(&sess)).await.v, json!([]));
@@ -307,7 +311,6 @@ async fn signup_rules() {
     let list = list.v;
     assert_eq!((list["users"][1]["private"].as_bool(), list["users"][1].get("space")), (Some(true), None));
     assert!(space(t, "kim").is_dir() && space(t, "kim") != space(t, "maja"));
-    assert_eq!(list["users"][0]["shares"], json!([{ "token": tok, "name": "Maja" }]));
     assert!(!t.get("/api/users", &t.own()).await.body.contains("hash"));
     // The file holds a PBKDF2 hash, never the password.
     let raw = fs::read_to_string(t.dir.join(".burrow/users.json")).unwrap();
@@ -320,11 +323,33 @@ async fn signup_rules() {
     // An expired link can't sign up.
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     assert_eq!(su(sh(&exp), json!({ "username": "exp", "password": "exp-pass-12" })).await.s, 404);
-    // Revoking a link unlinks it; the account stays.
+    // What's shared with the account ends with that share, not with the used invite.
+    let of = |v: &Value| v["items"].as_array().unwrap().len();
     assert_eq!(t.post("/api/shares/delete", &t.own(), json!({ "token": tok })).await.s, 200);
-    let me = t.get("/api/me", &ck(&sess)).await.v;
-    assert_eq!(me["items"].as_array().unwrap().len(), 1);
-    assert_eq!(t.get("/api/users", &t.own()).await.v["users"][0]["shares"], json!([]));
+    assert_eq!(of(&t.get("/api/me", &ck(&sess)).await.v), 4);
+    let all = t.get("/api/shares", &t.own()).await.v;
+    let acct = all.as_array().unwrap().iter().find(|s| s["to"]["username"] == "maja").unwrap()["token"].clone();
+    assert_eq!(t.post("/api/shares/delete", &t.own(), json!({ "token": acct })).await.s, 200);
+    assert_eq!(of(&t.get("/api/me", &ck(&sess)).await.v), 1);
+}
+
+#[tokio::test]
+async fn accounts_tied_to_an_invite_before_0_22_keep_it() {
+    let t = setup("tied").await;
+    ola(&t).await;
+    let (tok, free) = (maja_share(&t).await, maja_share(&t).await);
+    // as New user left it: the invite open, and only named on the account
+    t.st.users.lock().unwrap().users[0].shares = vec![tok.clone(), "gone".into()];
+    let u = t.login("ola", "ola-pass-12").await;
+    let labels = |v: Value| v["items"].as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    for _ in 0..2 {
+        crate::shares_api::accept_tied(&t.st).unwrap();
+        assert_eq!(labels(t.get("/api/me", &ck(&u)).await.v), ["My notes", "Recipes", "Recipes (2)", "Plan.md"]);
+        assert_eq!(t.st.grants.lock().unwrap().len(), 1);
+    }
+    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.s, 410);
+    assert_eq!(t.get("/api/share-info", &sh(&free)).await.v["kind"], "invite");
+    assert_eq!(t.get("/api/inbox", &t.own()).await.v["items"], json!([]));
 }
 
 #[tokio::test]
@@ -361,7 +386,7 @@ async fn logins() {
     assert_eq!(t.get("/api/me", &ck(&a)).await.v["kind"], "owner");
     t.login("", "pw").await;
     // A share visitor.
-    let tok = maja_share(&t).await;
+    let tok = recipes_link(&t).await;
     let me = t.get("/api/me", &sh(&tok)).await.v;
     assert_eq!((me["kind"].as_str(), &me["name"]), (Some("share"), &Value::Null));
     // Logout ends the session.
@@ -397,8 +422,8 @@ async fn throttled() {
     // Sign-ups count every attempt.
     let shh = sh(&tok);
     let s = |b: Value| t.post("/api/signup", &shh, b);
-    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 410); // already linked: used up
-    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 410); // already linked: used up
+    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 410); // used up
+    assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 410); // used up
     assert_eq!(s(json!({ "username": "x", "password": "maja-pass-1" })).await.s, 429);
     // Without BURROW_TRUST_PROXY, forwarded headers are ignored: no dodging by spoofing.
     for h in ["X-Forwarded-For", "X-Real-IP"] {
@@ -443,26 +468,27 @@ async fn throttled_behind_trusted_proxy() {
 async fn owner_only_endpoints() {
     let t = setup("owneronly").await;
     let (tok, u) = maja(&t).await;
+    let link = recipes_link(&t).await;
     // Share management is open to users for their OWN shares (multi-user
     // sharing): the owner's shares are out of reach (404), paths outside
     // "My notes" are refused (403), and link visitors still get 401.
     let share_cases: [(&str, &str, Value, u16); 6] = [
         ("GET", "/api/shares", Value::Null, 200),
-        ("POST", "/api/shares", json!({ "legacy": true, "name": "x", "perm": "edit", "items": [{ "path": "Private" }] }), 403),
+        ("POST", "/api/shares", json!({ "name": "x", "perm": "edit", "items": [{ "path": "Private" }] }), 403),
         ("POST", "/api/shares/items", json!({ "token": tok, "add": [{ "path": "My notes/Garden" }] }), 404),
         ("POST", "/api/shares/update", json!({ "token": tok, "name": "x" }), 404),
         ("POST", "/api/shares/delete", json!({ "token": tok }), 404),
         ("GET", "/api/shares/for?path=Recipes", Value::Null, 403),
     ];
     for (m, p, b, user_want) in &share_cases {
-        for (who, want) in [(ck(&u), *user_want), (sh(&tok), 401), (anon(), 401)] {
+        for (who, want) in [(ck(&u), *user_want), (sh(&link), 401), (anon(), 401)] {
             let r = if *m == "GET" { t.get(p, &who).await } else { t.post(p, &who, b.clone()).await };
             assert_eq!(r.s, want, "{m} {p} as {who:?}");
             assert!(!r.body.contains(&tok) && !r.body.contains("Private"), "{}", r.body);
         }
     }
     assert_eq!(t.get("/api/shares", &ck(&u)).await.v, json!([]));
-    assert_eq!(t.get("/api/shares", &t.own()).await.v.as_array().unwrap().len(), 1);
+    assert_eq!(t.get("/api/shares", &t.own()).await.v.as_array().unwrap().len(), 2);
     let cases: [(&str, &str, Value); 6] = [
         ("GET", "/api/users", Value::Null),
         ("POST", "/api/users", json!({ "username": "evil", "password": "evil-pass-1" })),
@@ -472,7 +498,7 @@ async fn owner_only_endpoints() {
         ("POST", "/api/settings", json!({ "signup": false })),
     ];
     for (m, p, b) in &cases {
-        for (who, want) in [(ck(&u), 403), (sh(&tok), 401), (anon(), 401)] {
+        for (who, want) in [(ck(&u), 403), (sh(&link), 401), (anon(), 401)] {
             let r = if *m == "GET" { t.get(p, &who).await } else { t.post(p, &who, b.clone()).await };
             assert_eq!(r.s, want, "{m} {p} as {who:?}");
             assert!(!r.body.contains("maja-pass") && !r.body.contains("pbkdf2"));
@@ -480,7 +506,7 @@ async fn owner_only_endpoints() {
     }
     assert!(t.st.users.lock().unwrap().signup && t.st.users.lock().unwrap().users.len() == 1);
     // A share visitor can't edit a profile.
-    assert_eq!(t.post("/api/me", &sh(&tok), json!({ "name": "x" })).await.s, 403);
+    assert_eq!(t.post("/api/me", &sh(&link), json!({ "name": "x" })).await.s, 403);
     assert_eq!(t.post("/api/me", &anon(), json!({ "name": "x" })).await.s, 401);
     // The owner's view: settings, users.
     let s = t.get("/api/settings", &t.own()).await.v;
@@ -488,8 +514,8 @@ async fn owner_only_endpoints() {
     assert!(s["env"].is_array());
     // Users can't create shares or users even with a share header naming their own link.
     let mut both = ck(&u);
-    both.extend(sh(&tok));
-    assert_eq!(t.post("/api/shares", &both, json!({ "legacy": true, "name": "x", "perm": "edit", "items": [] })).await.s, 403);
+    both.extend(sh(&link));
+    assert_eq!(t.post("/api/shares", &both, json!({ "name": "x", "perm": "edit", "items": [] })).await.s, 403);
 }
 
 #[tokio::test]
@@ -498,10 +524,11 @@ async fn owner_manages_users() {
     let tok = maja_share(&t).await;
     let r = t.post("/api/users", &t.own(), json!({ "username": "maja", "name": "Maja M", "password": "maja-pass-1", "share": tok })).await;
     assert_eq!(r.s, 200, "{}", r.body);
-    assert_eq!((r.v["private"].as_bool(), r.v["shares"][0]["name"].as_str()), (Some(true), Some("Maja")));
+    assert_eq!(r.v["private"], true);
+    assert_eq!(t.get("/api/inbox", &t.own()).await.v["items"], json!([]), "the owner did it themselves");
     let id = r.v["id"].as_str().unwrap().to_string();
     assert!(id.starts_with("u_"));
-    // The link is now taken; legacy links and unknown tokens can't be linked.
+    // The invite is used up; one-off links and unknown tokens can't go with an account.
     let leg = t.post("/api/shares", &t.own(), json!({ "path": "Recipes", "perm": "edit" })).await.v["token"].as_str().unwrap().to_string();
     for (b, want) in [
         (json!({ "username": "kim", "password": "kim-pass-12", "share": tok }), 409),
@@ -515,10 +542,10 @@ async fn owner_manages_users() {
     }
     assert_eq!(t.st.users.lock().unwrap().users.len(), 1);
     assert_eq!(fs::read_dir(t.dir.join(".burrow/spaces")).unwrap().count(), 1);
-    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.s, 410); // linked to an account: used up
+    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.s, 410); // used up
     // Reset a password: old sessions end, the new password works.
     let u = t.login("maja", "maja-pass-1").await;
-    assert_eq!(t.get("/api/tree", &ck(&u)).await.s, 200);
+    assert_eq!(t.get("/api/me", &ck(&u)).await.v["items"].as_array().unwrap().len(), 4);
     let r = t.post("/api/users/update", &t.own(), json!({ "id": id, "password": "new-pass-12", "name": "Maja N" })).await;
     assert_eq!((r.s, r.v["name"].as_str()), (200, Some("Maja N")));
     assert_eq!(t.get("/api/tree", &ck(&u)).await.s, 401);
@@ -527,7 +554,7 @@ async fn owner_manages_users() {
     assert_eq!(t.post("/api/users/update", &t.own(), json!({ "id": id, "password": "short" })).await.s, 400);
     assert_eq!(t.post("/api/users/update", &t.own(), json!({ "id": "u_nope", "name": "x" })).await.s, 404);
     assert_eq!(t.post("/api/users/update", &t.own(), json!({ "id": id, "username": "owner" })).await.s, 400);
-    // Delete: the session ends, the private notes stay on disk, the link is free again.
+    // Delete: the session ends, the private notes stay on disk, the invite stays used.
     let sp = space(&t, "maja");
     fs::write(sp.join("keep.md"), "kept").unwrap();
     assert_eq!(t.post("/api/users/delete", &t.own(), json!({ "id": id })).await.s, 200);
@@ -535,7 +562,7 @@ async fn owner_manages_users() {
     assert_eq!(t.get("/api/tree", &ck(&u)).await.s, 401);
     assert!(sp.join("keep.md").is_file());
     assert_eq!(t.get("/api/users", &t.own()).await.v, json!({ "signup": true, "users": [] }));
-    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.v["signup"], true);
+    assert_eq!(t.get("/api/share-info", &sh(&tok)).await.s, 410);
 }
 
 #[tokio::test]
@@ -740,8 +767,7 @@ async fn user_scope_on_every_endpoint() {
         assert!(t.note(&bad, &oh).await.s >= 400, "{bad}");
     }
     assert_eq!(t.get("/api/search?q=mine", &oh).await.v["total"], 0);
-    assert_eq!(o["shares"], json!([]));
-    // The share link itself opens nothing anymore (it belongs to her account).
+    // The invite itself opens nothing anymore.
     let r = t.get("/api/tree", &sh(&tok)).await;
     assert_eq!(r.s, 410);
     assert!(!r.body.contains("My notes") && !r.body.contains("Mine.md"));
@@ -750,12 +776,12 @@ async fn user_scope_on_every_endpoint() {
 #[tokio::test]
 async fn history_and_trash_labels() {
     let t = setup("labels").await;
-    // Maja edits through her link (p2) before she makes an account with it.
-    let tok = maja_share(&t).await;
-    assert_eq!(t.put_note("Recipes/Pancakes.md", &sh(&tok), "p2").await, 200);
-    let r = t.post("/api/signup", &sh(&tok), json!({ "username": "Maja", "name": "Maja", "password": "maja-pass-1" })).await;
-    assert_eq!(r.s, 200, "{}", r.body);
-    let h = ck(&r.cookie.expect("cookie"));
+    // Maja edited through a link (p2) and made her account with it, before 0.22.
+    let tok = recipes_link(&t).await;
+    assert_eq!(t.put_note("Pancakes.md", &sh(&tok), "p2").await, 200);
+    let (_, u) = maja(&t).await;
+    t.st.users.lock().unwrap().users[0].shares = vec![tok.clone()];
+    let h = ck(&u);
     let sp = space(&t, "maja");
     fs::write(sp.join("Mine.md"), "v0").unwrap();
     // Maja replaces text she didn't write (v0): it is kept.
@@ -780,10 +806,10 @@ async fn history_and_trash_labels() {
     assert_eq!(l[0].1, "You"); // p1, as the user
     assert_eq!(l[1].1, "You"); // p2, through the link before she signed up
     // Others see her edits only by name.
-    let other = t.post("/api/shares", &t.own(), json!({ "legacy": true, "name": "Kim", "perm": "edit", "items": [{ "path": "Recipes" }] })).await.v["token"].as_str().unwrap().to_string();
+    let other = t.post("/api/shares", &t.own(), json!({ "path": "Recipes", "perm": "edit" })).await.v["token"].as_str().unwrap().to_string();
     assert_eq!(t.put_note("Recipes/Pancakes.md", &h, "p4").await, 200);
     assert_eq!(t.put_note("Recipes/Pancakes.md", &t.own(), "p5").await, 200);
-    let r = t.get("/api/history?path=Recipes%2FPancakes.md", &sh(&other)).await;
+    let r = t.get("/api/history?path=Pancakes.md", &sh(&other)).await;
     assert!(!r.body.contains(&id) && !r.body.contains(&tok[..8]), "{}", r.body);
     assert_eq!(labels(&r.v)[0], ("user".to_string(), "Maja".to_string()));
     // Deletes by a user in a shared folder go to the owner's trash, labelled with their name…
@@ -908,7 +934,7 @@ async fn owner_cannot_reach_private_notes() {
             ("/api/move", json!({ "from": "Links.md", "to": format!("{n}/Links.md") })),
             ("/api/delete", json!({ "path": n })),
             ("/api/shares", json!({ "path": n, "perm": "read" })),
-            ("/api/shares", json!({ "legacy": true, "name": "Spy", "perm": "read", "items": [{ "path": n }] })),
+            ("/api/shares", json!({ "name": "Spy", "perm": "read", "items": [{ "path": n }] })),
             ("/api/shares/items", json!({ "token": tok, "add": [{ "path": n }] })),
             ("/api/history/restore", json!({ "path": n, "id": "1", "version": "x" })),
             ("/api/trash/restore", json!({ "id": n })),
@@ -1073,8 +1099,8 @@ async fn locked_folders() {
     assert!(!found.to_string().contains("Pancakes"), "search leaves locked notes out");
     assert!(!t.get("/api/props", &own).await.body.contains("Pancakes"));
     // a link to it: locked for its visitors as well
-    let tok = maja_share(&t).await;
-    assert_eq!(t.get(&format!("/api/note?path={}", enc("Recipes/Pancakes.md")), &sh(&tok)).await.s, 423);
+    let tok = recipes_link(&t).await;
+    assert_eq!(t.note("Pancakes.md", &sh(&tok)).await.s, 423);
     // wrong password, then the right one: open for this browser only
     assert_eq!(t.post("/api/unlock", &own, json!({ "path": "Recipes", "password": "nope" })).await.s, 403);
     let r = t.post("/api/unlock", &own, json!({ "path": "Recipes", "password": "pancake" })).await;
@@ -1087,7 +1113,7 @@ async fn locked_folders() {
     assert_eq!(rec["lock"], "open");
     assert!(!rec["children"].as_array().unwrap().is_empty());
     assert_eq!(t.note("Recipes/Pancakes.md", &own).await.s, 423, "another browser is still locked out");
-    assert_eq!(t.get(&format!("/api/note?path={}", enc("Recipes/Pancakes.md")), &sh(&tok)).await.s, 423);
+    assert_eq!(t.note("Pancakes.md", &sh(&tok)).await.s, 423);
     // only the folder's owner sets or removes its password
     let (_, maja) = maja(&t).await;
     assert_eq!(t.post("/api/lock", &ck(&maja), json!({ "path": "Recipes", "old": "pancake" })).await.s, 403);

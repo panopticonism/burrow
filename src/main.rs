@@ -425,6 +425,9 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("runtime: {e}")));
     rt.block_on(async {
         let state = Arc::new(build_state());
+        if let Err(e) = shares_api::accept_tied(&state) {
+            fail(format!("moving invites to the accounts made with them: {}", e.msg));
+        }
         if state.trash_days > 0 {
             // Retention: at startup, then once a day.
             let st = state.clone();

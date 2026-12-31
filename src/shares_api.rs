@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::api::{St, blocking, ok, update_shares, update_users};
+use crate::api::{St, blocking, ok, update_shares};
 use crate::auth::{self, SessionKind};
 use crate::error::{ApiError, ApiResult, J, Q};
 use crate::notes::resolve;
@@ -84,7 +84,7 @@ fn share_real(scope: &Scope, c: &Caller, client: &str) -> ApiResult<String> {
 
 fn link_json(st: &AppState, scope: &Scope, s: &Share) -> Value {
     let mut v = json!(s.out_with(|p| scope.own_client(p).unwrap_or_default()));
-    if s.invite {
+    if s.is_invite() {
         v["invite"] = json!(true);
     }
     // shared with an account on a connected Burrow: shown like an account share, with its Burrow
@@ -103,10 +103,6 @@ fn link_json(st: &AppState, scope: &Scope, s: &Share) -> Value {
     if let Some(pid) = &s.claimed {
         let peer = st.fed.peer(pid);
         v["added_to"] = json!({ "name": peer.as_ref().map(|p| p.name.clone()), "connected": peer.is_some() });
-    }
-    // made into an account here: the link is used up (auth.rs), the account logs in instead
-    if let Some(u) = st.users.lock().unwrap().linked(&s.token) {
-        v["used_by"] = json!({ "username": u.username, "name": u.name });
     }
     v
 }
@@ -208,11 +204,6 @@ pub struct NewShare {
     password: Option<String>,
     #[serde(default)]
     items: Vec<ItemIn>,
-    /// Tests only: make an old-style personal link (it opens by itself, and can be linked to an
-    /// account) instead of an invite, as made before people-and-links and kept until migrated.
-    #[cfg(test)]
-    #[serde(default)]
-    legacy: bool,
 }
 
 /// A new item for real path `path` (clean), `is_dir` from disk.
@@ -251,11 +242,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         return create_remote(st, c, scope, b).await;
     }
     let name = b.name.as_deref().map(shares::clean_name).transpose()?;
-    #[cfg(test)]
-    let legacy_in = b.legacy;
-    #[cfg(not(test))]
-    let legacy_in = false;
-    if name.is_some() && !legacy_in && c.by().is_some() && !st.users.lock().unwrap().signup_user_links {
+    if name.is_some() && c.by().is_some() && !st.users.lock().unwrap().signup_user_links {
         return Err(ApiError::forbidden("Only the owner can send invites here."));
     }
     let path = match (&name, &b.path) {
@@ -269,10 +256,6 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
         return Err(ApiError::bad("expiry is in the past"));
     }
     let by = c.by().map(str::to_string);
-    #[cfg(test)]
-    let legacy = b.legacy;
-    #[cfg(not(test))]
-    let legacy = false;
     let st2 = st.clone();
     let share = blocking(move || {
         let password = b.password.filter(|p| !p.is_empty()).map(|p| auth::new_share_password(&p));
@@ -287,7 +270,7 @@ pub async fn create_share(State(st): St, headers: HeaderMap, J(b): J<NewShare>) 
                     add_item(&mut list, new_item(&st2, p, perm)?);
                 }
                 // The top-level fields point at nothing for older binaries (see `Share`).
-                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by, claimed: None, to_remote: None, to_account: None, taken: None, invite: !legacy }
+                Share { token: auth::new_token(), path: String::new(), is_dir: false, perm: b.perm, expires_at: b.expires_at, password, created_at, name, items: list, by, claimed: None, to_remote: None, to_account: None, taken: None, invite: true }
             }
         };
         let s = share.clone();
@@ -646,13 +629,6 @@ pub async fn delete_share(State(st): St, headers: HeaderMap, J(b): J<TokenBody>)
                 crate::fed::tell(&st2, p, "release", json!({ "token": b.token }));
             }
         })
-        .and_then(|removed| {
-            // A revoked link no longer feeds anyone's account.
-            if removed {
-                update_users(&st2, |u| u.unlink(&b.token))?;
-            }
-            Ok(removed)
-        })
     })
     .await?;
     if removed { Ok(ok()) } else { Err(ApiError::not_found("share not found")) }
@@ -678,7 +654,12 @@ pub async fn claim_link(State(st): St, headers: HeaderMap, J(b): J<ClaimBody>) -
         return Err(ApiError::unauthorized("password"));
     }
     let st2 = st.clone();
-    blocking(move || claim_for(&st2, &s, &u.id)).await?;
+    blocking(move || {
+        claim_for(&st2, &s, &u.id)?;
+        crate::notify::claimed(&st2, &s, &u.name);
+        Ok(())
+    })
+    .await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -719,8 +700,18 @@ pub(crate) fn claim_for(st: &AppState, s: &Share, uid: &str) -> ApiResult<()> {
         });
         return Err(e);
     }
-    let who = st.users.lock().unwrap().display_name(Some(uid));
-    crate::notify::claimed(st, s, &who);
+    Ok(())
+}
+
+/// Before 0.22 a new account could be tied to a link or invite that stayed open, and got what's on
+/// it through that. Accept those for the accounts they belong to, so they keep it.
+pub fn accept_tied(st: &AppState) -> ApiResult<()> {
+    let users = st.users.lock().unwrap().users.clone();
+    for u in &users {
+        for s in u.shares.iter().filter_map(|t| st.find_share(t)).filter(|s| s.is_invite() && s.taken.is_none()) {
+            claim_for(st, &s, &u.id)?;
+        }
+    }
     Ok(())
 }
 
@@ -768,8 +759,7 @@ pub async fn lookup(State(st): St, headers: HeaderMap, J(b): J<LookupBody>) -> A
 }
 
 /// `GET /api/people/recent`: people to suggest in Share: the accounts the caller shares with,
-/// newest first, then the accounts made from the caller's personal links (they share with
-/// those too, through the link). Nobody else: accounts are never listed.
+/// newest first. Nobody else: accounts are never listed.
 pub async fn recent(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let c = caller(&st, &headers)?;
     let users = st.users.lock().unwrap().clone();
@@ -792,15 +782,6 @@ pub async fn recent(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>>
     };
     for g in &mine {
         push(&g.to, grant_name(&users, g), &mut out);
-    }
-    // personal links of the caller's that someone made an account with, newest first
-    let mut links: Vec<Share> = st.shares.lock().unwrap().iter().filter(|s| s.is_person() && s.by.as_deref() == c.by()).cloned().collect();
-    links.reverse();
-    links.sort_by_key(|s| std::cmp::Reverse(s.created_at));
-    for s in &links {
-        if let Some(u) = users.linked(&s.token) {
-            push(&u.id, u.name.clone(), &mut out);
-        }
     }
     Ok(Json(json!(out)))
 }

@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as P from '../web/accounts.js'
-import { genPassword, joined, loginText, freePeople } from '../web/settings.js'
+import { genPassword, joined, loginText, openInvites } from '../web/settings.js'
 
 test('usernames: 2–32 of a–z 0–9 . _ -, lowercase, not reserved', () => {
   for (const ok of ['maja', 'ma', 'maja.novak', 'm_j-2', 'a'.repeat(32)]) assert.equal(P.usernameError(ok), null, ok)
@@ -72,14 +72,12 @@ test('joined dates', () => {
   assert.match(joined(new Date(2024, 0, 5).getTime() / 1000, now), /2024/)
 })
 
-test('person links free to tie to a new account', () => {
+test('invites a new account can accept', () => {
   const shares = [
-    { token: 't1', name: 'Sam' }, { token: 't2', name: 'Maja' }, { token: 't3', name: null, path: 'Projects' }, { token: 't4', name: 'Ana' },
+    { kind: 'person', token: 't1', name: 'Sam', invite: true }, { kind: 'person', token: 't2', name: 'Ana', invite: true },
+    { kind: 'link', token: 't3', name: null, path: 'Projects' }, { kind: 'person', token: 't4', name: 'Bo', added_to: { name: 'Bo', connected: true } },
+    { kind: 'account', token: 'acct_1', name: 'Bea', to: { username: 'bea', name: 'Bea' } },
   ]
-  const users = [{ id: 'u1', shares: [{ token: 't2', name: 'Maja' }] }]
-  assert.deepEqual(freePeople(shares, users).map(s => s.name), ['Ana', 'Sam'], 'persons only, not linked, by name')
-  assert.deepEqual(freePeople(shares, []).map(s => s.token), ['t4', 't2', 't1'])
-  assert.deepEqual(freePeople(null, null), [])
-  const acct = { kind: 'account', token: 'acct_1', name: 'Bea', to: { username: 'bea', name: 'Bea' } }
-  assert.deepEqual(freePeople([...shares, acct], []).map(s => s.token), ['t4', 't2', 't1'], 'an account share is no person link')
+  assert.deepEqual(openInvites(shares).map(s => s.name), ['Ana', 'Sam'], 'invites only, by name')
+  assert.deepEqual(openInvites(null), [])
 })

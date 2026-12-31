@@ -20,10 +20,9 @@ export const joined = (t, now = Date.now()) => {
 }
 // What to send someone so they can log in.
 export const loginText = (origin, username, password) => `${origin}\nUsername: ${username}${password ? '\nPassword: ' + password : ''}`
-// Person links a new account can be tied to: person shares not linked to anyone yet.
-export function freePeople(shares, users) {
-  const used = new Set((users || []).flatMap(u => (u.shares || []).map(s => s.token)))
-  return (shares || []).filter(s => s && s.name && (s.kind || 'person') === 'person' && !used.has(s.token)).sort((a, b) => a.name.localeCompare(b.name))
+// The invites a new account can accept: those nobody has yet.
+export function openInvites(shares) {
+  return (shares || []).filter(s => s && s.name && s.invite).sort((a, b) => a.name.localeCompare(b.name))
 }
 // The MCP address of this server, and whether other devices can reach it by that address.
 export function mcpAddress(origin) {
@@ -280,7 +279,7 @@ function users(ctx, panel) {
       data = d || { users: [] }; shares = Array.isArray(sh) ? sh : []
       setSw(data.signup !== false)
       const us = (data.users || []).slice().sort((a, b) => (a.name || a.username).localeCompare(b.name || b.username))
-      list.replaceChildren(...(us.length ? us.map(u => userRow(u)) : [el('p.muted.set-empty', { text: 'No accounts yet. Create one here, or let people turn their personal link into an account.' })]))
+      list.replaceChildren(...(us.length ? us.map(u => userRow(u)) : [el('p.muted.set-empty', { text: 'No accounts yet. Create one here, or invite someone from Sharing.' })]))
     } catch (e) { if (live(panel)) list.replaceChildren(el('p.err', { text: e.message })) }
   }
 
@@ -292,14 +291,12 @@ function users(ctx, panel) {
       null,
       ['Delete account', () => delUser(u), 'danger'],
     ], more)
-    const links = (u.shares || []).map(s => el('span.set-chip', { title: 'Linked person link' }, el('span', { html: ctx.I.link }), el('span', { text: (s.name || 'Person') + '’s link' })))
     return el('div.set-user', { role: 'listitem' },
       ctx.avatar(name),
       el('div.set-user-m', {},
         el('div.set-user-n', {}, el('span.person-name', { text: name }), el('span.set-handle', { text: '@' + u.username })),
         el('div.set-user-meta', {},
           el('span.set-private', { text: 'Private notes' }),
-          links,
           el('span.set-when', { text: joined(u.created_at) }))),
       more)
   }
@@ -333,7 +330,7 @@ function users(ctx, panel) {
     const name = u.name || u.username
     const ok = await ctx.askConfirm({
       title: `Delete ${name}’s account?`,
-      body: `${name} can’t log in anymore, and their personal link keeps working. Their private notes are kept, but no one can open them in Burrow, you included.`,
+      body: `${name} can’t log in anymore, and loses what’s shared with them. Their private notes are kept, but no one can open them in Burrow, you included.`,
       ok: 'Delete account', danger: true,
     })
     if (!ok) return
@@ -351,8 +348,8 @@ function users(ctx, panel) {
     name.addEventListener('input', () => { if (!own) un.value = ctx.usernameFrom(name.value) })
     un.addEventListener('input', () => { own = !!un.value; const c = ctx.usernameClean(un.value); if (c !== un.value) un.value = c })
     const { f: pwF, inp: pw } = pwField(ctx, 'Password', 'At least 8 characters. You pass it on; they can change it in Settings.')
-    const free = freePeople(shares, data.users)
-    const link = ctx.dropdown([['', 'None'], ...(free.length ? [null] : []), ...free.map(s => [s.token, s.name + '’s link'])], { value: '', label: 'Person link' })
+    const free = openInvites(shares)
+    const link = ctx.dropdown([['', 'None'], ...(free.length ? [null] : []), ...free.map(s => [s.token, s.name + '’s invite'])], { value: '', label: 'Invite' })
     // picking a person fills in an empty name
     link.addEventListener('change', () => {
       const s = free.find(x => x.token === link.value)
@@ -374,7 +371,7 @@ function users(ctx, panel) {
         try { await api('POST', '/api/users', { username: u, name: n, password: pw.value, ...(link.value ? { share: link.value } : {}) }) }
         catch (x) {
           ok.disabled = false
-          if (x.status === 409) { err.textContent = /link|share/i.test(x.message) ? 'That person link already belongs to an account.' : 'That username is taken. Pick another one.'; return un.focus() }
+          if (x.status === 409) { err.textContent = /invite/i.test(x.message) ? 'That invite has already been accepted.' : 'That username is taken. Pick another one.'; return un.focus() }
           err.textContent = x.message; return
         }
         const pass = pw.value
@@ -386,10 +383,10 @@ function users(ctx, panel) {
         refresh()
       },
     },
-    el('div.np-title', {}, el('strong', { text: 'New user' }), el('span.muted', { text: 'They get My notes, private pages only they can see, and what you share with their link.' })),
+    el('div.np-title', {}, el('strong', { text: 'New user' }), el('span.muted', { text: 'They get My notes, private pages only they can see, and what you share with them.' })),
     el('div.np-row', {}, ctx.field('Name', name), ctx.field('Username', un)),
     pwF,
-    ctx.field('Person link', link, free.length ? 'Optional. What’s shared on that link shows up in their account.' : 'No unlinked person links. Create one from Shared links to share with them.'),
+    free.length && ctx.field('Invite', link, 'Optional. What’s on the invite is shared with the account, and the invite is used up.'),
     err,
     el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
     formHost.replaceChildren(form)

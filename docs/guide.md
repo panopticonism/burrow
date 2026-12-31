@@ -200,7 +200,6 @@ Click **Share** on a page, or **⋯ → Share** on a folder or file. The owner a
 **With an invite.** For someone without an account here: **Invite them** (or **New invite** in **Sharing**) makes a link with a name, default access, optional password and expiry, and you can add more pages to it from **Add to an invite** until it's accepted.
 - The invite opens nothing by itself. It says "Anna invited you" and what's on it (the items' own names, never where they sit in your notes or the name you gave them), with **Create account** and **Log in and accept**. Someone already signed in gets **Accept** or **Not now**.
 - Accepting uses it up: what was on it becomes a share with their account, in your **Sharing** under People, and the link says "This link has already been claimed" from then on. From then on you share with them by username.
-- Personal links made by an older Burrow keep working as before, until `burrow migrate people-and-links` turns them into invites or account shares (see [Migrations](self-hosting.md#migrations)).
 
 **Anyone with the link.** A one-off link to a single page or folder: **Can view** or **Can edit**, an expiry (never, 1 day, 7 days or 30 days) and an optional password. A folder link shows just that folder; a page link opens the page on its own. Someone signed in with an account here who opens your link is asked **Add "Rome" to your space?** **Add to my space** claims it: it becomes a share with their account (same access, in their sidebar under **Shared with you**, and in your **Sharing** under People), and the link opens nothing for anyone else from then on ("This link has already been claimed"). **View only** opens it like anyone else would, and the link stays open. You aren't asked about your own links, and the owner isn't asked about users' links. Your **Inbox** tells you when someone claims your link ("Kim added Rome to their space") or accepts your invite ("Kim accepted your invite to Rome and Diary").
 
@@ -218,7 +217,7 @@ The same rules hold for every kind:
 
 Click your name at the bottom of the sidebar to open **Settings**:
 - **Profile:** your display name (shown to others next to your edits and above what you share with them; empty shows "Owner"), username and password, and **Log out**. Leaving the username empty at login also logs you in as the owner.
-- **Users** (the owner): who has an account, **New user** (name, username, password, and optionally their person link), and two switches:
+- **Users** (the owner): who has an account, **New user** (name, username, password, and optionally one of your invites, which it accepts), and two switches:
   - **Let people create an account from an invite** (on): invites offer **Create account**. Off, only people with an account can accept them.
   - **Let users send invites** (off): users can invite people to their own notes too. Off, they share with people who already have an account.
 
@@ -229,10 +228,10 @@ Click your name at the bottom of the sidebar to open **Settings**:
 
 A user logs in with their username and password and gets:
 - **My notes**, a private space of their own. Only they, and the people they share with, can see it: it isn't in your notes, search, exports or trash. What they delete there goes to a trash of their own.
-- **Shared with you**: what others shared with their account, and everything on their person link, grouped by who shared it.
+- **Shared with you**: what others shared with their account, grouped by who shared it.
 - **Sharing**, the same as yours, for what they share from My notes.
 
-Anyone with an invite can make an account with it, as the switches allow; the account gets what's on the invite. Anyone with an older personal link can turn it into an account from **Create your own space** in the sidebar. Either way the link is used up: from then on it opens nothing, for them or anyone else they may have passed it to, and they log in instead. Your **Sharing** list shows it as used, with their username. The same goes for a link you give an account yourself. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
+Anyone with an invite can make an account with it, as the switches allow; the account gets what's on the invite. The invite is used up: from then on it opens nothing, for them or anyone else they may have passed it to, and they log in instead. The same goes for an invite you give an account yourself, under **New user**. Passwords are stored as salted PBKDF2-SHA256 hashes, and repeated wrong passwords lock that account's login for a minute. Looking up usernames in the Share dialog is limited to 20 a minute, so it can't be used to list accounts.
 
 When a user shares with you, the owner, it shows up in your sidebar under **Shared with you**, below your notes. These pages live in that user's space, not in your notes folder.
 

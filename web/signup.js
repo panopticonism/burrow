@@ -54,18 +54,6 @@ export function showInvite() {
     i.signup && el('p.sub.invite-or', { text: 'Already have an account?' }),
     login);
 }
-// A visitor on a person link (when the owner allows it) can turn the link into an account with a space of their own.
-export function joinFoot() {
-  if (!S.info) return null;
-  if (S.info.account) return el('div.side-foot.join', {},
-    el('p.join-text', { text: 'This link belongs to an account. Log in to see your own notes.' }),
-    el('a.btn.small.join-btn', { href: '/' }, 'Log in to your space'));
-  if (!S.info.signup) return null;
-  return el('div.side-foot.join', {},
-    el('strong.join-title', { text: 'Create your own space' }),
-    el('p.join-text', { text: 'Keep notes of your own here, next to what’s shared with you.' }),
-    el('button.btn.small.primary.join-btn', { type: 'button', text: 'Create account', onclick: signupDialog }));
-}
 function signupDialog() {
   closeSide();
   const name = el('input', { type: 'text', maxlength: '60', autocomplete: 'name', spellcheck: 'false' });

@@ -148,8 +148,7 @@ function personCreated(s, onDone) {
 
 // People with an account here, picked by their exact username (never from a list of accounts):
 // type it, press Enter or Add, confirm the name it belongs to, pick the access, Share.
-// People you share with are suggested as you type: accounts you've shared with, and accounts
-// made from your personal links. done(share) after sharing.
+// People you've shared with are suggested as you type. done(share) after sharing.
 let recentP = null;
 const recentPeople = () => (recentP ??= api('GET', '/api/people/recent').then(r => (Array.isArray(r) ? r : []), () => { recentP = null; return []; }));
 let sugSeq = 0;
@@ -369,7 +368,7 @@ function shareDialog(path, isDir) {
 }
 
 // The Sharing page: everything you share, nothing anyone else does. People with an account first,
-// then invites not accepted yet (and older personal links), then one-off links.
+// then invites not accepted yet then one-off links.
 function sharedLinks() {
   const accts = el('div.pcards', {}, el('p.muted', { text: 'Loading…' }));
   const list = el('div.links');
@@ -459,10 +458,7 @@ function personCard(s, refresh, dlg) {
           s.has_password && el('span.locked', { title: 'Password protected' }, ' · ', el('span', { html: I.lock }), 'Password'),
           )),
       menuBtn),
-    // used to make an account: the link opens nothing now, so no address to copy
-    s.used_by
-      ? el('div.link-used', {}, el('span', { text: `${s.used_by.name || s.name} made an account with this link (@${s.used_by.username}), so it doesn’t open anymore. They log in to see what you share here.` }), revokeBtn(s, refresh))
-      : el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
+    el('div.link-actions', {}, inp, copy, revokeBtn(s, refresh)),
     addedRow(s),
     shareItems(s, refresh, dlg, s.name));
 }

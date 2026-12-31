@@ -293,25 +293,12 @@ pub async fn update_me(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<
 
 // ---------- creating accounts ----------
 
-/// Create a user, their private space `.burrow/spaces/<id>` and, optionally,
-/// link a person share to them.
-fn create_user(st: &AppState, username: String, name: String, password: &str, share: Option<String>, any_link: bool) -> ApiResult<User> {
+/// Create a user and their private space `.burrow/spaces/<id>`.
+fn create_user(st: &AppState, username: String, name: String, password: &str) -> ApiResult<User> {
     let pw = PwHash::new(password);
-    if let Some(t) = &share {
-        let s = st.find_share(t).ok_or_else(|| ApiError::not_found("share not found"))?;
-        // the owner links only their own person links; sign-up checked its link already
-        if !s.is_person() || (s.by.is_some() && !any_link) {
-            return Err(ApiError::bad("only a person link can belong to an account"));
-        }
-    }
     let check = |u: &Users| -> ApiResult<()> {
         if u.taken(&username, None) {
             return Err(ApiError::conflict("that username is taken"));
-        }
-        if let Some(t) = &share
-            && u.linked(t).is_some()
-        {
-            return Err(ApiError::conflict("this link already belongs to an account"));
         }
         Ok(())
     };
@@ -333,7 +320,7 @@ fn create_user(st: &AppState, username: String, name: String, password: &str, sh
         }
     }
     let (id, space) = made.ok_or_else(|| ApiError::conflict("exists"))?;
-    let user = User { id, username: username.clone(), name, pw, space: space.clone(), shares: share.iter().cloned().collect(), created_at: auth::now() };
+    let user = User { id, username: username.clone(), name, pw, space: space.clone(), shares: Vec::new(), created_at: auth::now() };
     let u2 = user.clone();
     let res = try_update_users(st, |u| {
         check(u)?;
@@ -358,31 +345,21 @@ pub struct SignupBody {
     name: Option<String>,
 }
 
-/// `POST /api/signup` (share header): turn an unlocked person link into an account.
+/// `POST /api/signup` (share header): make an account with an unlocked invite.
 pub async fn signup(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<SignupBody>) -> ApiResult<Response> {
     throttle_signup(&st, &ip)?;
     let share: Share = st.header_share(&headers).unwrap_or_else(|| Err(ApiError::not_found("share not found")))?;
-    if !share.is_person() {
-        return Err(ApiError::forbidden("only a personal link can become an account"));
+    if !share.is_invite() {
+        return Err(ApiError::forbidden("only an invite can become an account"));
     }
     if !st.share_unlocked(&headers, &share) {
         return Err(ApiError::forbidden("unlock the link first"));
     }
     {
         let u = st.users.lock().unwrap();
-        // Owner's links: `signup`. Users' links: `signup_user_links`.
-        let user_ok = |b: &str| u.signup_user_links && u.find(b).is_some();
-        let on = match share.by.as_deref() {
-            None => u.signup,
-            // an invite from a user: sign-up from invites, and users may send them
-            Some(b) if share.invite => u.signup && user_ok(b),
-            Some(b) => user_ok(b),
-        };
-        if !on {
+        // a user's invite: only while users may send them
+        if !(u.signup && share.by.as_deref().is_none_or(|b| u.signup_user_links && u.find(b).is_some())) {
             return Err(ApiError::forbidden("creating accounts is switched off"));
-        }
-        if u.linked(&share.token).is_some() {
-            return Err(ApiError::conflict("this link already belongs to an account"));
         }
     }
     let username = users::clean_username(&b.username)?;
@@ -393,14 +370,11 @@ pub async fn signup(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<Sig
         None => username.clone(),
     };
     let st2 = st.clone();
-    let token = share.token.clone();
     let user = blocking(move || {
-        if !share.invite {
-            return create_user(&st2, username, name, &b.password, Some(token), true);
-        }
-        // an invite: the new account gets what's on it, and the invite is used up
-        let user = create_user(&st2, username, name, &b.password, None, true)?;
+        // the new account gets what's on the invite, and the invite is used up
+        let user = create_user(&st2, username, name, &b.password)?;
         crate::shares_api::claim_for(&st2, &share, &user.id)?;
+        crate::notify::claimed(&st2, &share, &user.name);
         Ok(user)
     })
     .await?;
@@ -410,17 +384,10 @@ pub async fn signup(State(st): St, ip: ClientIp, headers: HeaderMap, J(b): J<Sig
 
 // ---------- user management (owner) ----------
 
-fn user_out(st: &AppState, u: &User) -> Value {
-    let shares = st.shares.lock().unwrap();
-    Users::out(u, &shares, auth::now())
-}
-
 pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
     st.require_owner(&headers)?;
     let u = st.users.lock().unwrap().clone();
-    let shares = st.shares.lock().unwrap().clone();
-    let t = auth::now();
-    let list: Vec<Value> = u.users.iter().map(|x| Users::out(x, &shares, t)).collect();
+    let list: Vec<Value> = u.users.iter().map(Users::out).collect();
     Ok(Json(json!({ "signup": u.signup, "users": list })))
 }
 
@@ -434,7 +401,8 @@ pub struct NewUser {
     share: Option<String>,
 }
 
-/// `POST /api/users`: create a user (and their space), optionally linking a person share.
+/// `POST /api/users`: create a user (and their space), optionally
+/// accepting one of the owner's invites for them.
 pub async fn create(State(st): St, headers: HeaderMap, J(b): J<NewUser>) -> ApiResult<Json<Value>> {
     st.require_owner(&headers)?;
     let username = users::clean_username(&b.username)?;
@@ -445,8 +413,28 @@ pub async fn create(State(st): St, headers: HeaderMap, J(b): J<NewUser>) -> ApiR
     users::check_password(&b.password)?;
     let share = b.share.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let st2 = st.clone();
-    let user = blocking(move || create_user(&st2, username, name, &b.password, share, false)).await?;
-    Ok(Json(user_out(&st, &user)))
+    let user = blocking(move || {
+        let invite = match &share {
+            Some(t) => {
+                let s = st2.find_share(t).ok_or_else(|| ApiError::not_found("share not found"))?;
+                if !s.is_invite() || s.by.is_some() {
+                    return Err(ApiError::bad("only your own invite can go with a new account"));
+                }
+                if s.taken.is_some() {
+                    return Err(ApiError::conflict("this invite has already been accepted"));
+                }
+                Some(s)
+            }
+            None => None,
+        };
+        let user = create_user(&st2, username, name, &b.password)?;
+        if let Some(s) = &invite {
+            crate::shares_api::claim_for(&st2, s, &user.id)?;
+        }
+        Ok(user)
+    })
+    .await?;
+    Ok(Json(Users::out(&user)))
 }
 
 #[derive(Deserialize)]
@@ -496,7 +484,7 @@ pub async fn update(State(st): St, headers: HeaderMap, J(b): J<UpdateUser>) -> A
         Ok(user)
     })
     .await?;
-    Ok(Json(user_out(&st, &user)))
+    Ok(Json(Users::out(&user)))
 }
 
 #[derive(Deserialize)]
@@ -517,13 +505,11 @@ pub async fn delete(State(st): St, headers: HeaderMap, J(b): J<IdBody>) -> ApiRe
         })?;
         st2.end_sessions_of(&SessionKind::User(b.id.clone()), None);
         // Everything they shared, and every account share to them, goes too.
-        let mut gone: Vec<String> = Vec::new();
         crate::api::update_shares(&st2, |v| {
-            gone = v.iter().filter(|s| s.by.as_deref() == Some(b.id.as_str())).map(|s| s.token.clone()).collect();
+            let n = v.len();
             v.retain(|s| s.by.as_deref() != Some(b.id.as_str()));
-            !gone.is_empty()
+            v.len() != n
         })?;
-        crate::api::update_users(&st2, |u| gone.iter().fold(false, |c, t| u.unlink(t) | c))?;
         crate::shares_api::update_grants(&st2, |v| {
             let n = v.len();
             v.retain(|g| g.by.as_deref() != Some(b.id.as_str()) && g.to != b.id);

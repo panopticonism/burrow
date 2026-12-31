@@ -48,18 +48,6 @@ pub(crate) fn update_shares(st: &AppState, f: impl FnOnce(&mut Vec<Share>) -> bo
     Ok(true)
 }
 
-/// Apply a change to the users file and persist it; memory is updated only on success.
-pub(crate) fn update_users(st: &AppState, f: impl FnOnce(&mut crate::users::Users) -> bool) -> ApiResult<bool> {
-    let mut guard = st.users.lock().unwrap();
-    let mut next = guard.clone();
-    if !f(&mut next) {
-        return Ok(false);
-    }
-    crate::users::save(&st.users_file, &next)?;
-    *guard = next;
-    Ok(true)
-}
-
 #[derive(Deserialize)]
 pub struct PasswordBody {
     password: String,
@@ -67,7 +55,7 @@ pub struct PasswordBody {
 
 // ---------- share visitors ----------
 
-/// A personal link that became an account opens nothing (auth.rs). Opened while signed in as that
+/// A link or invite an account claimed opens nothing (auth.rs). Opened while signed in as that
 /// account, the page sends it to its notes (`yours`); everyone else gets the plain 410.
 fn used_link(st: &AppState, h: &HeaderMap) -> Option<Value> {
     let token = h.get(crate::auth::SHARE_HEADER)?.to_str().ok()?.trim().to_string();
@@ -77,7 +65,7 @@ fn used_link(st: &AppState, h: &HeaderMap) -> Option<Value> {
         crate::auth::SessionKind::Owner => crate::shares::TO_OWNER.to_string(),
         _ => return None,
     };
-    let mine = s.taken.as_deref() == Some(me.as_str()) || st.users.lock().unwrap().linked(&s.token).is_some_and(|u| u.id == me);
+    let mine = s.taken.as_deref() == Some(me.as_str());
     mine.then(|| json!({ "used": true, "yours": true }))
 }
 
@@ -87,8 +75,7 @@ fn used_link(st: &AppState, h: &HeaderMap) -> Option<Value> {
 /// don't take over users' links.
 pub(crate) fn can_claim(st: &AppState, h: &HeaderMap, s: &Share) -> bool {
     // an invite, or a plain link to a page, folder or file
-    let kind_ok = if s.is_person() { s.invite } else { !s.path.is_empty() };
-    if !kind_ok || s.to_remote.is_some() || s.claimed.is_some() || s.taken.is_some() {
+    if !(s.is_person() || !s.path.is_empty()) || s.to_remote.is_some() || s.claimed.is_some() || s.taken.is_some() {
         return false;
     }
     match st.session_kind(h) {
@@ -108,7 +95,7 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
     }
     let s = require_header_share(&st, &headers)?;
     let locked = !st.share_unlocked(&headers, &s);
-    if s.invite {
+    if s.is_invite() {
         // who it's from and what's on it (names only, once unlocked); never the name it was given
         let (from, signup) = {
             let u = st.users.lock().unwrap();
@@ -130,6 +117,7 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
             "claim": !locked && can_claim(&st, &headers, &s),
         })));
     }
+    // a share a connected Burrow holds, asked about by that Burrow
     if s.is_person() {
         // Item names only once unlocked; real paths never.
         let items: Vec<Value> = if locked {
@@ -138,14 +126,7 @@ pub async fn share_info(State(st): St, headers: HeaderMap) -> ApiResult<Json<Val
             Scope::for_share(&s).roots.iter().map(|r| json!({ "label": r.label, "is_dir": !r.file, "perm": if r.edit { Perm::Edit } else { Perm::Read } })).collect()
         };
         // the name is the owner's label for this person: never shown to them
-        let (account, signup) = {
-            let u = st.users.lock().unwrap();
-            let account = u.linked(&s.token).is_some();
-            // the owner's links: `signup`; users' links: `signup_user_links`
-            let on = if s.by.is_none() { u.signup } else { u.signup_user_links };
-            (account, on && !account && !locked)
-        };
-        return Ok(Json(json!({ "name": null, "kind": "person", "items": items, "locked": locked, "account": account, "signup": signup })));
+        return Ok(Json(json!({ "name": null, "kind": "person", "items": items, "locked": locked })));
     }
     Ok(Json(json!({
         "name": s.label(),
