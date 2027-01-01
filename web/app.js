@@ -2706,13 +2706,13 @@ let trashP = null, trashM = null;
 const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce(new URL('./trash.css', import.meta.url).href)]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
 // GET /api/trash is {retention_days, items}; older servers answered with the bare list.
 const trashItems = r => (Array.isArray(r) ? r : (r && Array.isArray(r.items) ? r.items : []));
-const trashButton = () => (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => (hasTrash() ? openTrash() : go('', TRASH)) }, el('span', { html: I.trash }), 'Trash',
+const trashButton = () => (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => (S.remote ? go('', TRASH) : openTrash()) }, el('span', { html: I.trash }), 'Trash',
   U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' })));
 async function trashCount(list) {
   if (!U.trashCount) return;
   let n;
-  // the open space's (your own, on a share that has none for you)
-  try { n = trashItems(list || await (hasTrash() ? api : mine)('GET', '/api/trash')).length; } catch { return; }
+  // always your own, also on a share
+  try { n = trashItems((!S.remote && list) || await (S.remote ? mine : api)('GET', '/api/trash')).length; } catch { return; }
   if (!U.trashCount) return;
   U.trashCount.textContent = n ? String(n) : '';
   U.trashCount.hidden = !n;
@@ -2887,24 +2887,17 @@ async function createNamed(name) {
   } catch (e) { toastErr(e); }
 }
 const NAV = {
-  el, I, api, toastErr, lsGet, lsSet, isMac, nodeIcon,
-  nodes: () => S.nodes, cur: () => cur, dir: curDir, recent: () => lsGet('recent', []),
+  // the same everywhere: your own notes, then what other Burrows share
+  el, I, api: (...a) => (S.remote ? mine : api)(...a), toastErr, isMac, nodeIcon,
+  lsGet: (k, d) => (S.remote ? lsGetIn('', k, d) : lsGet(k, d)), lsSet: (k, v) => (S.remote ? lsSetIn('', k, v) : lsSet(k, v)),
+  nodes: () => (S.remote ? S.own?.nodes || new Map() : S.nodes), cur: () => (S.remote ? null : cur), dir: curDir, recent: () => NAV.lsGet('recent', []),
   canCreate: () => manageIn(curDir()),
-  go: n => (n.dir ? revealFolder(n.path) : openPath(n.path)),
-  create: createNamed, openAt,
+  go: n => (S.remote ? openIn('', n.path) : n.dir ? revealFolder(n.path) : openPath(n.path)),
+  create: createNamed, openAt: (p, at) => (S.remote ? openIn('', p) : openAt(p, at)),
   search: q => openSearch(q),
-  // the other spaces, after the open one: your own notes (on a share), then what other Burrows share
-  remoteSearch: async q => {
-    if (guest() || !(S.remotes || []).length) return [];
-    const e = encodeURIComponent(q);
-    const [own, rest] = await Promise.all([S.remote ? mine('GET', '/api/search?limit=8&q=' + e).catch(() => null) : null, api('GET', '/api/remote-search?q=' + e).catch(() => [])]);
-    return [...(own?.results?.length ? [{ id: '', from: 'your notes', ...own }] : []), ...rest.filter(g => g.id !== S.remote)];
-  },
-  remotePages: async () => {
-    if (guest() || !(S.remotes || []).length) return [];
-    const own = S.remote && S.own ? [...S.own.nodes.values()].map(n => ({ id: '', path: n.path, dir: !!n.dir, parent: parentOf(n.path), from: 'Your notes' })) : [];
-    return [...own, ...(await remotePages()).filter(p => p.id !== S.remote)];
-  },
+  // the shares from connected Burrows, searched; and their pages, for the switcher
+  remoteSearch: q => (!guest() && (S.remotes || []).length ? api('GET', '/api/remote-search?q=' + encodeURIComponent(q)).catch(() => []) : Promise.resolve([])),
+  remotePages: () => (!guest() && (S.remotes || []).length ? remotePages() : Promise.resolve([])),
   openRemote: (id, path) => (path ? openIn(id, path) : go(id)),
 };
 let rpCache = null;

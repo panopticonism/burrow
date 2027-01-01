@@ -72,7 +72,7 @@ test('one sidebar: your notes and theirs, from either side', async () => {
   await bo.see(`${names} === ${JSON.stringify(home)}`)
 })
 
-test('on a shared page, New page and search start there, and your notes stay yours', async () => {
+test('on a shared page, New page starts there, search doesn’t change, and your notes stay yours', async () => {
   await bo.click('.row[data-space]', { text: 'Norway' })
   await bo.see(`location.pathname.startsWith('/r/') && !!document.querySelector('.row[data-space=""]') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
   const all = () => anna.ev(`fetch('/api/tree?all=1').then(r => r.text())`), before = await all()
@@ -82,11 +82,11 @@ test('on a shared page, New page and search start there, and your notes stay you
     for (const k of ['dragover', 'drop']) to.dispatchEvent(new DragEvent(k, { dataTransfer: d, bubbles: true, cancelable: true })) }`)
   await new Promise(r => setTimeout(r, 300))
   assert.equal(await all(), before)
-  // search: this share first, then your notes
+  // search: your notes, then theirs
   await bo.click('.search-btn'); await bo.type('mine')
-  await bo.see(`document.querySelector('.sx')?.innerText.includes('From your notes')`)
+  await bo.see(`[...document.querySelectorAll('.sx .sx-title')].some(n => n.textContent.includes('Mine')) && !document.querySelector('.sx-remote')`)
   await bo.ev(`document.querySelector('.sx input').select()`); await bo.type('boots')
-  await bo.see(`[...document.querySelectorAll('.sx .sx-title')].some(n => n.textContent.includes('Boots')) && !document.querySelector('.sx-remote')`)
+  await bo.see(`document.querySelector('.sx-remote')?.innerText.includes('From Anna’s Burrow')`)
   await bo.key('Escape'); await bo.key('Escape')
   // New page and its shortcut: beside the open page
   await bo.click('.side-new')
@@ -134,9 +134,7 @@ test('the Shared banner closes, and the Trash has theirs beside yours', async ()
   await bo.click('.dlg-confirm .danger-solid')
   await until(() => !there())
   await bo.click('.side-btn', { text: 'Trash' })
-  await bo.see(`document.querySelector('.tr-places [aria-pressed=true]')?.textContent === 'Anna’s Burrow'`)
-  await bo.click('.tr-places button', { text: 'Your notes' })
-  await bo.see(`location.pathname === '/' && !!document.querySelector('.tr-list')`)
+  await bo.see(`location.pathname === '/' && document.querySelector('.tr-places [aria-pressed=true]')?.textContent === 'Your notes'`)
   assert.doesNotMatch(await bo.ev(`document.querySelector('.tr-list').innerText`), /Boots/)
   await bo.click('.tr-places button', { text: 'Anna’s Burrow' })
   await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.tr-list')?.innerText.includes('Boots')`)
