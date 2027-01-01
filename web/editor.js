@@ -17,13 +17,14 @@ import { closedMark } from './marks.js'
 import { asSheet, coarse } from './touch.js'
 import { attachKeyBar } from './kbbar.js'
 import { attachFmtBar } from './fmtbar.js'
-import { attachHandle } from './handle.js'
+import { attachHandle, stepBlocks, duplicateBlocks } from './handle.js'
 import { attachEmbedSelect } from './embedselect.js'
 import { h, scrollParent } from './util.js'
 import { installProps, PICON, CHEV } from './editor-props.js'
 import { installTables } from './editor-tables.js'
 import { installCellSel } from './editor-cellsel.js'
 import { svgIcon } from './icons.js'
+import { isMac } from './state.js'
 // an element that brings up the on-screen keyboard when focused
 const isTextField = e => !!e && e.nodeType === 1 && (e.isContentEditable || e.matches('textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color])') && !e.readOnly)
 
@@ -2966,6 +2967,7 @@ export class Editor {
     if (mod && k === 'a' && !e.shiftKey && !e.altKey && t === this.root) { e.preventDefault(); return this.selectAll() }
     if ((e.key === 'Enter' || e.key === ' ') && t.classList?.contains('bw-emb-card')) { e.preventDefault(); return t.closest('.md-embed')?.bwOpen?.() }
     if (this.ro) return
+    if (this.keyBlock(e)) return
     const c = this.ctx(e)
     if (t.classList?.contains('bw-cell')) return c && this.keyCell(e, c)
     if (t.classList?.contains('bw-co-title')) return c && this.keyTitle(e, c)
@@ -2981,6 +2983,33 @@ export class Editor {
     if (R && !R.native && !R.collapsed) return this.keyMulti(e, R)
     const tc = this.textCtx()
     if (tc) this.keyText(e, tc)
+  }
+
+  // keys for whole blocks: ⌥↑/↓ move, ⌘D duplicate, ⌘⌥0-3 text or a heading (Ctrl+Shift elsewhere, where Ctrl+Alt is AltGr)
+  keyBlock(e) {
+    const t = e.target, mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+    const step = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && { ArrowUp: -1, ArrowDown: 1 }[e.key]
+    const dup = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'd'
+    // by place, as ⌥ and Shift change what a number key types
+    const turn = mod && (isMac ? e.altKey && !e.shiftKey : e.shiftKey && !e.altKey) && { Digit0: 'p', Digit1: 'h1', Digit2: 'h2', Digit3: 'h3' }[e.code]
+    if (!step && !dup && !turn) return false
+    const cell = t.classList?.contains('bw-cell')
+    if (dup && cell) return false // fills down
+    const R = t === this.root ? this.selRange() : null
+    const b = R ? this.blocks[R.s.i] : cell || t.matches?.('.bw-src, .bw-co-title') || this.ctx(e)?.b.type === 'hr' ? this.ctx(e)?.b : null
+    if (!b) return false
+    e.preventDefault()
+    this.slash?.close()
+    this.mention?.close()
+    if (step) stepBlocks(this, b.id, step)
+    else if (dup) duplicateBlocks(this, b.id)
+    else {
+      const st = this.selState(), i = this.idx(b)
+      const turned = this.blocks.slice(i, (R ? R.e.i : i) + 1).filter(x => TEXT.has(x.type) && x.type !== turn)
+      for (const x of turned) this.replaceBlock(x.id, { type: turn })
+      if (turned.length && st?.k === 'text') this.restoreSel(st)
+    }
+    return true
   }
 
   // ⌘A: first the block's text, then everything

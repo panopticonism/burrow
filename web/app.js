@@ -1528,12 +1528,16 @@ const MD_SHORTCUTS = [
 ];
 const KEYS = [
   [MOD + 'B', 'Bold'], [MOD + 'I', 'Italic'], [MOD + 'E', 'Inline code'], [MOD + 'K', 'Link'], ['[[', 'Link to a page'], ['@', 'Mention a person, a date or a reminder'], [MOD + (isMac ? '⇧M' : 'Shift+M'), 'Comment on the selection'], [MOD + (isMac ? '⇧S' : 'Shift+S'), 'Strikethrough'], [MOD + (isMac ? '⇧H' : 'Shift+H'), 'Highlight'],
+  [MOD + 'U', 'Underline'],
   [MOD + (isMac ? '↵' : 'Enter'), 'Toggle to-do'], ['Tab / ' + (isMac ? '⇧Tab' : 'Shift+Tab'), 'Indent / outdent'],
-  [MOD + (isMac ? '⇧↑ / ⌘⇧↓' : 'Shift+↑ / ↓'), 'Table: insert a row above / below'], [isMac ? '⇧F10' : 'Shift+F10', 'Table menu (or right-click a cell)'],
-  ['Esc', 'Leave code block'], [MOD + 'S', 'Save now'],
+  [isMac ? '⌥↑ / ⌥↓' : 'Alt+↑ / ↓', 'Move the block up / down'], [MOD + 'D', 'Duplicate the block'],
+  [isMac ? '⌘⌥1 / 2 / 3' : 'Ctrl+Shift+1 / 2 / 3', 'Turn into heading 1 / 2 / 3'], [isMac ? '⌘⌥0' : 'Ctrl+Shift+0', 'Turn into text'],
+  [MOD + (isMac ? '⇧↑ / ⌘⇧↓' : 'Shift+↑ / ↓'), 'Table: insert a row above / below'], [MOD + 'D / ' + MOD + 'R', 'Table: fill down / right'], [isMac ? '⇧F10' : 'Shift+F10', 'Table menu (or right-click a cell)'],
+  [MOD + 'S', 'Save now'],
 ];
 const NAV_KEYS = [
   [MOD + 'P', 'Jump to a note'], [MOD + (isMac ? '⇧F' : 'Shift+F'), 'Search all notes'], [MOD + '.', 'Hide or show the sidebar'],
+  [isMac ? '⌥F' : 'Alt+F', 'Add to Favorites, or remove'], ['?', 'This list'],
 ];
 function helpPop(anchor) {
   if (pop && pop.anchor === anchor) return closePop();
@@ -1542,7 +1546,7 @@ function helpPop(anchor) {
   const p = el('div.menu.help-pop', { role: 'dialog', 'aria-label': 'Keyboard shortcuts' },
     el('h3', { text: 'Type at the start of a line, then space' }), tbl(MD_SHORTCUTS),
     el('div.keys-hw', {}, el('h3', { text: 'Keys' }), tbl(KEYS),
-      el('h3', { text: 'Find' }), tbl(NAV_KEYS)));
+      el('h3', { text: 'Get around' }), tbl(NAV_KEYS)));
   p.addEventListener('keydown', e => { if (e.key === 'Escape') { closePop(); anchor.focus(); } });
   p.tabIndex = 0; // the keys can scroll it
   placePop(p, anchor);
@@ -2697,6 +2701,12 @@ window.addEventListener('keydown', e => {
     if (cur && cur.dirty && !cur.conflict) flush(); else if (cur && !cur.file && !cur.conflict && editAt(cur.path)) setStatus('Saved');
   } else if ((isMac ? e.metaKey : e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'm') {
     if (CM.startFromSelection()) e.preventDefault();
+  } else if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.keyCode === 70) { // the key is 'ƒ' on a Mac
+    e.preventDefault();
+    const fav = cur && !e.repeat && !S.inSettings && !S.inTrash && !document.querySelector('dialog[open]') && favItem(cur.path);
+    if (fav) { fav[1](); toast(isFav(cur.path) ? 'Added to Favorites' : 'Removed from Favorites'); }
+  } else if (e.key === '?' && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.target.closest?.('input, textarea, select, [contenteditable=true]') && !document.querySelector('dialog[open]') && U.helpBtn?.offsetParent) {
+    e.preventDefault(); helpPop(U.helpBtn);
   } else if (e.key === 'Escape' && pop) closePop();
 });
 window.addEventListener('pagehide', () => savePos());

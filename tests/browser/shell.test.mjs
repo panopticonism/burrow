@@ -175,4 +175,24 @@ test('Settings tells about backups, and makes one', async () => {
   assert.equal(fs.readdirSync(dir).length, 1)
 })
 
+test('? lists the keys unless you’re typing, and ⌥F adds the page to Favorites or removes it', async () => {
+  await app.go('Alpha.md')
+  await app.ev(`document.activeElement.blur()`)
+  await app.key('?', 'shift')
+  await app.see(`!!document.querySelector('.help-pop')`)
+  await app.shot('help')
+  await app.key('Escape')
+  await app.see(`!document.querySelector('.help-pop')`)
+  await app.ev(`document.querySelector('.bw-editor').focus()`)
+  await app.key('?', 'shift')
+  assert.equal(await app.ev(`!!document.querySelector('.help-pop')`), false)
+  const was = await app.text()
+  await app.key('f', 'alt')
+  await app.see(`!!document.querySelector('.tree .row.in-fav[data-path="Alpha.md"]') && document.querySelector('.toasts').innerText.includes('Added to Favorites')`)
+  assert.equal(await app.text(), was) // no ƒ typed
+  await app.shot('favorite')
+  await app.key('f', 'alt')
+  await app.see(`!document.querySelector('.tree .row.in-fav')`)
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
