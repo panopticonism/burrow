@@ -676,7 +676,8 @@ async fn deletes_go_to_the_right_trash() {
     // Maja inside the owner's folder: the owner's trash, "by Maja".
     assert_eq!(t.post("/api/delete", &t.m(), json!({ "path": "Recipes/Pancakes.md" })).await.s, 200);
     let tr = t.get("/api/trash", &t.o()).await.v;
-    assert_eq!(tr["items"][0]["label"], "by Maja");
+    // (two deleted in the same second come in either order)
+    assert_eq!(tr["items"].as_array().unwrap().iter().filter(|i| i["label"] == "by Maja").count(), 1);
     assert_eq!(count(&maja_trash), 2);
     // Nobody deletes a read item or a shared item itself.
     assert_eq!(t.post("/api/delete", &t.s(), json!({ "path": "Page.md" })).await.s, 403);

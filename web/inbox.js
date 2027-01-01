@@ -42,6 +42,7 @@ function setUnread(n) {
 let panel = null
 const isOpen = () => !!panel && ctx?.popEl() === panel
 export async function toggle(anchor) {
+  if (!ctx) return
   if (isOpen()) return ctx.closePop()
   const { el } = ctx
   panel = el('div.menu.ib', { role: 'dialog', 'aria-label': 'Inbox' })

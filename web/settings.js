@@ -624,8 +624,9 @@ function burrows(ctx, panel) {
         try { r = await api('POST', '/api/fed', { op: 'moved', url: inp.value.trim() }) }
         catch (x) { ok.disabled = false; err.textContent = x.message; return }
         done()
-        const n = r.told.length
-        if (n === r.of) ctx.toast(`Told ${n === 1 ? burrowName(r.told[0]) : n + ' Burrows'}. Their owners switch to the new address in Settings.`)
+        const n = r.told.length, by = (r.untold || []).map(burrowName).join(', ')
+        if (by) ctx.toast(`${n ? `Told ${n} of ${r.of}. ` : ''}One-way connections can’t be told. Ask their owners to change the address themselves: ${by}.`)
+        else if (n === r.of) ctx.toast(`Told ${n === 1 ? burrowName(r.told[0]) : n + ' Burrows'}. Their owners switch to the new address in Settings.`)
         else ctx.toast(`Told ${n} of ${r.of}. The others couldn’t be reached: their owners can change the address themselves.`, 'err')
       },
     },

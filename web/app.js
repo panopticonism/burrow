@@ -80,9 +80,11 @@ function pwForm(btnText, submit, { user = false, hint = null } = {}) {
 
 function showLogin(msg) {
   forgetSide(); forgetAct();
+  // the next to log in may be someone else
+  Object.assign(S, { remotes: [], pages: new Map(), own: null, asked: false, shared: new Map(), favsAll: [], favs: [], treeHtml: null }); rpCache = null;
   // the login screen tells nobody anything about the accounts here (an empty username still logs in the owner)
   card('Burrow', msg || 'Log in to open your notes.', pwForm('Log in', async (pw, username) => {
-    await api('POST', '/api/login', username ? { username, password: pw } : { password: pw });
+    await mine('POST', '/api/login', username ? { username, password: pw } : { password: pw }); // never to another Burrow
     await boot();
   }, { user: true }));
 }
@@ -106,7 +108,8 @@ function authLost() {
     S.pending = { path: cur.path, content: editor.markdown(), version: cur.version };
     if (!cur.conflict) offQueue(cur.path, S.pending.content, cur.version); // also if this tab is closed now
   }
-  if (S.token) { teardown(); shareInfo().then(i => { S.info = i; showUnlock('Your access expired. Enter the password again to keep working.'); }, showInvalid); }
+  if (S.remote) { teardown(); shareInfo().then(i => { S.info = i; i.locked ? showUnlock('Your access expired. Enter the password again to keep working.') : start(); }, remoteGone); }
+  else if (S.token) { teardown(); shareInfo().then(i => { S.info = i; showUnlock('Your access expired. Enter the password again to keep working.'); }, showInvalid); }
   else showLogin('Your session ended. Log in again to keep working.' + (S.pending ? ' Unsaved changes will be restored.' : ''));
 }
 
@@ -194,8 +197,9 @@ function ownSpace(me, raw) {
 }
 const keepPages = l => { S.asked = true; S.pages = new Map(l.map(p => { const tree = rootsOf(p.tree); return [p.id, { info: okInfo(p.info || { kind: p.kind }), tree, nodes: indexed(tree) }]; })); };
 // what another Burrow answers may have any shape
-const okInfo = i => ({ ...i, ...(i.items != null && { items: Array.isArray(i.items) ? i.items.filter(x => x && typeof x.label === 'string') : [] }) });
-const okNodes = ns => (Array.isArray(ns) ? ns.filter(n => n && typeof n.path === 'string').map(n => (n.children == null ? n : { ...n, children: okNodes(n.children) })) : []);
+const okInfo = i => ({ ...i, name: typeof i.name === 'string' ? i.name : '', ...(i.items != null && { items: Array.isArray(i.items) ? i.items.filter(x => x && typeof x.label === 'string') : [] }) });
+const okNode = n => (['title', 'name', 'kind'].every(k => n[k] == null || typeof n[k] === 'string') ? n : { path: n.path, dir: !!n.dir, children: n.children });
+const okNodes = ns => (Array.isArray(ns) ? ns.filter(n => n && typeof n.path === 'string').map(okNode).map(n => (n.children == null ? n : { ...n, children: okNodes(n.children) })) : []);
 let sideAt = 0;
 async function loadSide() {
   if (guest() || !S.started) return;
@@ -268,10 +272,10 @@ function runAct() {
 // where New and Upload put things: on a share, beside the open page, or null when that can't be added to
 function newDir() {
   if (!S.remote) return S.home;
-  const d = cur ? parentOf(cur.path) : '';
+  const d = parentOf(cur ? cur.path : parseHash() || '');
   return manageIn(d) ? d : null;
 }
-const makeHere = what => { const d = newDir(); d == null ? go('', '', [what]) : ACTS[what](d); };
+const makeHere = what => { if (!S.started) return; const d = newDir(); d == null ? go('', '', [what]) : ACTS[what](d); };
 // calls to any space's server
 const urlAt = (id, url) => (id ? '/api/remote/' + id + url.slice(4) : url);
 const apiAt = id => (method, url, body) => mine(method, urlAt(id, url), body);

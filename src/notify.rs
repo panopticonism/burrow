@@ -495,15 +495,20 @@ fn notify_remote(st: &AppState, real: &str, old: &str, new: &str, kind: &str, te
 }
 
 /// Reminder `r` on page `real`, for the person share `token` is with: in their inbox, on their Burrow.
-fn remind_remote(st: &AppState, token: &str, real: &str, r: &Reminder) {
-    let Some(s) = st.find_share(token).filter(|s| s.to_remote.is_some() && s.taken.is_none() && s.covers(real)) else { return };
+/// False: that Burrow is too old to take reminders.
+fn remind_remote(st: &AppState, token: &str, real: &str, r: &Reminder) -> bool {
+    let Some(s) = st.find_share(token).filter(|s| s.to_remote.is_some() && s.taken.is_none() && s.covers(real)) else { return true };
     if under_lock(st, real) {
-        return;
+        return true;
     }
-    let Some(peer) = s.claimed.as_deref().and_then(|p| st.fed.peer(p)) else { return };
+    let Some(peer) = s.claimed.as_deref().and_then(|p| st.fed.peer(p)) else { return true };
+    if !st.fed.line.collects(&peer.id) {
+        return false;
+    }
     let page = Scope::for_share(&s).to_client(real).unwrap_or_default();
     let args = json!({ "token": s.token, "username": s.to_remote, "account": s.to_account, "kind": "reminder", "path": page, "title": title_of(real), "text": snippet(&r.line), "when": format!("{} {}", r.date, r.time) });
     crate::fed::tell(st, peer, "notify", args);
+    true
 }
 
 // ---------------------------------------------------------------- saves and comments
@@ -703,10 +708,13 @@ pub fn tick(st: &AppState) -> usize {
         write_json(&p, &merged);
     }
     for (real, r, to) in fire {
-        for acct in to {
+        for (i, mut acct) in to.clone().into_iter().enumerate() {
             if let Some(token) = acct.strip_prefix(REMOTE) {
-                remind_remote(st, token, &real, &r);
-                continue;
+                let owner = default_owner(st, &real);
+                if remind_remote(st, token, &real, &r) || i > 0 || to.contains(&owner) {
+                    continue;
+                }
+                acct = owner;
             }
             if !can_see(st, &acct, &real) {
                 continue;

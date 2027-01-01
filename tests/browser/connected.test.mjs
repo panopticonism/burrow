@@ -160,14 +160,28 @@ test('the password of your own folder is never asked for on a shared page', asyn
 })
 
 test('a broken answer from another Burrow leaves your own sidebar working', async () => {
-  for (const [info, tree] of [[{ kind: 'person', items: { a: 1 } }, [{ path: 'Trips', dir: true }]], [{ kind: 'person', items: [null, {}] }, [null, { dir: true }, { path: 7 }, { path: 'Odd', dir: true, children: 'x' }]]]) {
+  for (const [info, tree] of [[{ kind: 'person', items: { a: 1 } }, [{ path: 'Trips', dir: true }]], [{ kind: 'person', items: [null, {}] }, [null, { dir: true }, { path: 7 }, { path: 'Odd', dir: true, children: 'x' }]], [{ kind: 'person', name: {} }, [{ path: 'Strange.md', title: { toString: 1 } }]]]) {
     await bo.ev(`{ const f = window.realFetch ??= window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (!String(u).startsWith('/api/remote-pages')) return r
       const l = await r.json(); Object.assign(l[0], ${JSON.stringify({ info, tree })}); return new Response(JSON.stringify(l), { headers: { 'content-type': 'application/json' } }) }
       dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })) }`)
-    await bo.see(`[...document.querySelectorAll('.row[data-space] .name')].map(n => n.textContent).join() === '${tree.at(-1).path}'`)
+    await bo.see(`[...document.querySelectorAll('.row[data-space] .name')].map(n => n.textContent).join() === '${tree.at(-1).path.replace('.md', '')}'`)
   }
   await bo.click('.side-new')
   await bo.see(`[...document.querySelectorAll('.tree .row.active .name')].some(n => n.textContent.startsWith('Untitled'))`)
+  await bo.load()
+})
+
+test('logging out leaves nothing of it for the next account', async () => {
+  await send(bo, '/api/users', { username: 'kim', name: 'Kim', password: 'longpassword1' })
+  await bo.load()
+  await bo.see(`!!document.querySelector('.row[data-space]')`)
+  await bo.ev(`{ const f = window.realFetch ??= window.fetch; window.fetch = async (u, o) => { if (String(u) === '/api/remote') await new Promise(r => setTimeout(r, 1500)); return f(u, o) } }`)
+  await bo.click('.acct-btn'); await bo.click('button', { text: 'Log out' })
+  await bo.see(`!!document.querySelector('.card form')`)
+  await bo.ev(`{ const [u, p] = document.querySelectorAll('.card input'); u.value = 'kim'; p.value = 'longpassword1'; u.form.requestSubmit() }`)
+  await bo.see(`document.querySelector('.acct-name')?.textContent === 'Kim'`)
+  assert.doesNotMatch(await bo.ev(`document.querySelector('.tree').innerText`), /From other Burrows|Norway|Trips/)
+  await bo.ev(`fetch('/api/logout', { method: 'POST' })`); await bo.login()
   await bo.load()
 })
 

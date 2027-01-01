@@ -82,6 +82,9 @@ pub struct Peer {
     /// One-way: who we can share with there by username.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Owner>,
+    /// One-way: accounts here that added a link from it, so it can share with them by username.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -175,6 +178,15 @@ impl Fed {
     pub fn got(&self, peer: &str, n: u64) {
         if let Err(e) = self.update(|d| d.peers.iter_mut().filter(|p| p.id == peer).for_each(|p| p.got = p.got.max(n))) {
             eprintln!("burrow: saving what was collected: {e}");
+        }
+    }
+
+    /// Our account `who` added a link from `peer`.
+    pub fn met(&self, peer: &Peer, who: &str) {
+        if peer.receives && !peer.people.iter().any(|p| p == who)
+            && let Err(e) = self.update(|d| d.peers.iter_mut().filter(|p| p.id == peer.id).for_each(|p| p.people.push(who.into())))
+        {
+            eprintln!("burrow: saving who added a link: {e}");
         }
     }
 
@@ -721,7 +733,7 @@ fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
         return Err("The answer wasn’t from the Burrow that made this invite.".into());
     }
     let (k, pid) = pair_keys(&ik, &na, &nb);
-    let peer = Peer { id: pid, name: clean_name(&r.name), url: them.url(), key: hex(&k), created: now(), moved: None, got: 0, receives: hidden, owner: None };
+    let peer = Peer { id: pid, name: clean_name(&r.name), url: them.url(), key: hex(&k), created: now(), moved: None, got: 0, receives: hidden, owner: None, people: Vec::new() };
     for old in st.fed.peers().iter().filter(|x| x.url == peer.url) {
         st.fed.drop_peer(&old.id);
     }
@@ -762,7 +774,7 @@ pub async fn pair(State(st): State<Arc<AppState>>, ip: ClientIp, body: Bytes) ->
                 let nb = random::<16>();
                 let (k, pid) = pair_keys(&ik, &na, &nb);
                 // (another with this address stays: two Burrows may both say http://localhost:8080)
-                d.peers.push(Peer { id: pid, name: clean_name(&req.name), url, key: hex(&k), created: now(), moved: None, got: 0, receives: false, owner: None });
+                d.peers.push(Peer { id: pid, name: clean_name(&req.name), url, key: hex(&k), created: now(), moved: None, got: 0, receives: false, owner: None, people: Vec::new() });
                 let m = mac(&ik, &[b"pair-resp", req.invite.as_bytes(), &na, &nb, ours.as_bytes()]);
                 Ok(json!(PairResp { name: ours.clone(), nonce: hex(&nb), mac: hex(&m) }))
             })
@@ -920,16 +932,10 @@ pub async fn incoming(State(st): State<Arc<AppState>>, headers: HeaderMap, body:
             let data = st.fed.line.hold(&st, &peer, c.args["got"].as_u64().unwrap_or(0)).await;
             json!({ "ok": true, "data": data })
         }
-        // a notice sent directly, which it may have collected already
+        // a notice sent directly, which we may have collected already
         op => match c.args["n"].as_u64() {
-            Some(n) if n <= peer.got => json!({ "ok": true }),
-            n => {
-                let a = run(&st, &peer, op, c.args).await;
-                if let Some(n) = n {
-                    st.fed.got(&pid, n);
-                }
-                a
-            }
+            Some(n) if NOTICES.contains(&op) => take_notice(&st, &peer, n, op, c.args).await.unwrap_or_else(|| json!({ "ok": true })),
+            _ => run(&st, &peer, op, c.args).await,
         },
     };
     let sealed = seal(&key, &aad(&[b"resp", pid.as_bytes(), c.n.as_bytes()]), &serde_json::to_vec(&answer).unwrap_or_default());
@@ -937,6 +943,19 @@ pub async fn incoming(State(st): State<Arc<AppState>>, headers: HeaderMap, body:
         st.fed.drop_peer(&pid);
     }
     ([(header::CONTENT_TYPE, "application/octet-stream")], sealed).into_response()
+}
+
+/// What a notice may ask for.
+const NOTICES: [&str; 4] = ["offer", "notify", "release", "drop"];
+
+/// Do what `peer`'s notice `n` asks, once. None: we had it.
+pub async fn take_notice(st: &Arc<AppState>, peer: &Peer, n: u64, op: &str, args: Value) -> Option<Value> {
+    let _one = st.fed.line.taking.lock().await;
+    // (as it is now: `peer` may be from before a long wait)
+    let peer = st.fed.peer(&peer.id).filter(|p| n > p.got)?;
+    let a = if NOTICES.contains(&op) { run(st, &peer, op, args).await } else { json!({ "ok": false, "error": "unknown" }) };
+    st.fed.got(&peer.id, n);
+    Some(a)
 }
 
 type Answer = Result<Value, (u16, String)>;
@@ -1002,8 +1021,7 @@ fn readdress(st: &AppState, p: &Peer, url: &str) -> Result<Peer, String> {
         e => format!("{} isn’t answering at {url}: {}", p.name, e.message(&next)),
     })?;
     next.moved = None;
-    let n2 = next.clone();
-    st.fed.update(|d| d.peers.iter_mut().filter(|x| x.id == n2.id).for_each(|x| *x = n2.clone())).map_err(|e| e.to_string())?;
+    st.fed.update(|d| d.peers.iter_mut().filter(|x| x.id == p.id).for_each(|x| (x.url, x.moved) = (url.clone(), None))).map_err(|e| e.to_string())?;
     Ok(next)
 }
 
@@ -1228,7 +1246,7 @@ async fn unlock(st: &AppState, peer: &Peer, token: &str, password: &str, args: &
 }
 
 /// What a peer may call on a share's API: reading, and editing where the link allows it.
-const API: &[(&str, &str)] = &[
+pub const API: &[(&str, &str)] = &[
     ("GET", "/api/share-info"),
     ("GET", "/api/tree"),
     ("GET", "/api/note"),
@@ -1405,7 +1423,9 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                 let url = normal_url(&b.url).map_err(ApiError::bad)?;
                 let all = ask_peers(st, "moved", &json!({ "url": url }));
                 let told: Vec<&String> = all.iter().filter(|(_, r)| r.is_ok()).map(|(p, _)| &p.name).collect();
-                Ok(json!({ "told": told, "of": all.len() }))
+                // one-way: they know our address, and we can't reach them
+                let untold: Vec<String> = st.fed.peers().into_iter().filter(|p| p.url.is_empty()).map(|p| p.name).collect();
+                Ok(json!({ "told": told, "of": all.len(), "untold": untold }))
             }
             "cancel" => {
                 st.fed.update(|d| d.invites.retain(|i| i.id != b.id)).map_err(io)?;
@@ -1608,7 +1628,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        let p = Peer { id: "x".into(), name: "X".into(), url, key: hex(&key), created: 0, moved: None, got, receives: false, owner: None };
+        let p = Peer { id: "x".into(), name: "X".into(), url, key: hex(&key), created: 0, moved: None, got, receives: false, owner: None, people: Vec::new() };
         st.fed.update(|d| d.peers.push(p.clone())).unwrap();
         (p, seen)
     }
@@ -1641,6 +1661,22 @@ mod tests {
         }
         assert_eq!(*seen.lock().unwrap(), ["collect", "notify"]);
         bo.fed.drop_peer("x");
+    }
+
+    #[tokio::test]
+    async fn a_refused_collect_is_tried_again_soon() {
+        // (the one joining may not have saved the connection yet when the other first asks)
+        let ((anna, _), (bo, bo_url)) = (server("Anna").await, server("Bo").await);
+        let p = Peer { id: "x".into(), name: "Bo".into(), url: bo_url, key: hex(&[7u8; 32]), created: 0, moved: None, got: 0, receives: false, owner: None, people: Vec::new() };
+        anna.fed.update(|d| d.peers.push(p.clone())).unwrap();
+        line::start(&anna);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        bo.fed.update(|d| d.peers.push(Peer { url: String::new(), ..p })).unwrap();
+        for _ in 0..400 {
+            if bo.fed.line.is_open("x") { return }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("not asked again");
     }
 
     #[tokio::test]

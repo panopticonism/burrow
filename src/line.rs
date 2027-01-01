@@ -69,6 +69,8 @@ pub struct Line {
     resting: Mutex<HashSet<String>>,
     rested: Condvar,
     flushing: Mutex<HashSet<String>>,
+    /// Notices are taken one at a time: the same one may come both ways at once.
+    pub taking: tokio::sync::Mutex<()>,
 }
 
 struct Held<'a>(&'a Line, &'a str);
@@ -95,6 +97,7 @@ impl Line {
             resting: Mutex::default(),
             rested: Condvar::new(),
             flushing: Mutex::default(),
+            taking: tokio::sync::Mutex::default(),
         }
     }
 
@@ -136,7 +139,9 @@ impl Line {
         q.last = n;
         q.notices.push_back(Notice { n, op: op.into(), args });
         while q.notices.len() > MAX_QUEUE {
-            q.notices.pop_front();
+            // (what is shared matters more than a mention)
+            let i = q.notices.iter().position(|x| x.op == "notify").unwrap_or(0);
+            q.notices.remove(i);
         }
         self.save(&all);
         drop(all);
@@ -205,7 +210,7 @@ impl Line {
 pub fn tell(st: &AppState, peer: Peer, op: &str, mut args: Value) {
     args["at"] = json!(now_ms());
     st.fed.line.add(&peer.id, op, args);
-    if !peer.url.is_empty() && !st.fed.line.collects(&peer.id) {
+    if !peer.url.is_empty() && !st.fed.line.is_open(&peer.id) {
         let (line, loopback) = (st.fed.line.clone(), st.fed.loopback);
         std::thread::spawn(move || flush(&line, loopback, &peer));
     }
@@ -260,7 +265,7 @@ fn collect(st: &Arc<AppState>, rt: &Handle, pid: &str) {
             Ok(v) => {
                 wait = FIRST_REST;
                 let new = take(st, rt, &peer, &v);
-                if !st.fed.line.collects(pid) && st.fed.line.first(pid).is_some() {
+                if !st.fed.line.is_open(pid) && st.fed.line.first(pid).is_some() {
                     flush(&st.fed.line, st.fed.loopback, &peer);
                 }
                 quick = if asked.elapsed() < Duration::from_secs(1) { quick + 1 } else { 0 };
@@ -268,7 +273,8 @@ fn collect(st: &Arc<AppState>, rt: &Handle, pid: &str) {
                     st.fed.line.rest(pid, FIRST_REST);
                 }
             }
-            Err(CallErr::Unreachable(_)) => {
+            // (refused: it disconnected us, or is only just connecting)
+            Err(CallErr::Unreachable(_) | CallErr::Refused) => {
                 st.fed.line.rest(pid, wait);
                 wait = (wait * 2).min(LAST_REST);
             }
@@ -277,8 +283,6 @@ fn collect(st: &Arc<AppState>, rt: &Handle, pid: &str) {
                 flush(&st.fed.line, st.fed.loopback, &peer);
                 std::thread::sleep(LAST_REST);
             }
-            // it disconnected us
-            Err(_) => std::thread::sleep(LAST_REST),
         }
     }
 }
@@ -288,18 +292,11 @@ fn take(st: &Arc<AppState>, rt: &Handle, peer: &Peer, v: &Value) -> bool {
     let notices: Vec<Notice> = serde_json::from_value(v["notices"].clone()).unwrap_or_default();
     let mut new = false;
     for x in notices.iter().take(MAX_QUEUE) {
-        // (one may have been sent directly meanwhile)
-        if st.fed.peer(&peer.id).is_none_or(|p| x.n <= p.got) {
-            continue;
-        }
+        let Some(a) = rt.block_on(fed::take_notice(st, peer, x.n, &x.op, x.args.clone())) else { continue };
         new = true;
-        if ["offer", "notify", "release", "drop"].contains(&x.op.as_str()) {
-            let a = rt.block_on(fed::run(st, peer, &x.op, x.args.clone()));
-            if a["ok"] != json!(true) {
-                eprintln!("burrow: a notice from {} ({}): {}", peer.name, x.op, a["error"]);
-            }
+        if a["ok"] != json!(true) {
+            eprintln!("burrow: a notice from {} ({}): {}", peer.name, x.op, a["error"]);
         }
-        st.fed.got(&peer.id, x.n);
     }
     new
 }
