@@ -973,6 +973,12 @@ async function openDay(dir, day = ymd(new Date())) {
     await openNote(path);
   } catch (e) { toastErr(e); }
 }
+// Today from the keyboard: in the open page's journal, else the last one used, else the first there is
+async function openToday() {
+  const today = ymd(new Date()), dirs = [cur && parentOf(cur.path), lsGet('journal', null), ...[...S.nodes.values()].filter(n => n.dir).map(n => n.path)];
+  for (const d of dirs) if (d && (manageIn(d) || S.nodes.get(join(d, today + '.md'))) && await isJournal(d)) return openDay(d);
+  toast('There’s no journal yet. Make one with New journal in the sidebar’s ⋯ menu.');
+}
 let daySeq = 0;
 async function paintDaybar() {
   const seq = ++daySeq, path = cur && !cur.file ? cur.path : null;
@@ -1537,6 +1543,7 @@ const KEYS = [
 ];
 const NAV_KEYS = [
   [MOD + 'P', 'Jump to a note'], [MOD + (isMac ? '⇧F' : 'Shift+F'), 'Search all notes'], [MOD + '.', 'Hide or show the sidebar'],
+  [isMac ? '⌘⌥N' : 'Alt+N', 'New page'], [isMac ? '⌘⌥T' : 'Alt+T', 'Today’s journal page'], [isMac ? '⌥← / ⌥→' : 'Alt+Shift+← / →', 'Journal: earlier / later day'],
   [isMac ? '⌥F' : 'Alt+F', 'Add to Favorites, or remove'], ['?', 'This list'],
 ];
 function helpPop(anchor) {
@@ -2627,7 +2634,10 @@ const SET_CTX = {
 let swP = null, swM = null, sxP = null, sxM = null;
 const switcherMod = () => (swP ??= Promise.all([import('./switcher.js'), cssOnce(new URL('./switcher.css', import.meta.url).href)]).then(([m]) => (swM = m), e => { swP = null; throw e; }));
 const searchMod = () => (sxP ??= Promise.all([import('./search.js'), cssOnce(new URL('./search.css', import.meta.url).href)]).then(([m]) => (sxM = m), e => { sxP = null; throw e; }));
-function addRecent(path) { lsSet('recent', [path, ...lsGet('recent', []).filter(p => p !== path)].slice(0, 20)); }
+function addRecent(path) {
+  const dir = parentOf(path); if (dir) isJournal(dir).then(v => v && lsSet('journal', dir));
+  lsSet('recent', [path, ...lsGet('recent', []).filter(p => p !== path)].slice(0, 20));
+}
 const curDir = () => (cur ? parentOf(cur.path) : S.home);
 // Open a note, then (for a search hit) scroll to the matching block and flash it.
 async function openAt(path, at) {
@@ -2693,6 +2703,7 @@ window.addEventListener('keydown', e => {
   if (sw) { if (swM && swM.isOpen()) swM.close(); else { if (sxM) sxM.close(false); openSwitcher(); } }
   else { if (swM && swM.isOpen()) swM.close(false); openSearch(); }
 }, true);
+const typingIn = t => !!t.closest?.('input, textarea, select, [contenteditable=true]');
 window.addEventListener('keydown', e => {
   if (!S.started) return;
   if (U.side && isToggleKey(e, isMac)) { e.preventDefault(); return U.side.toggle(); }
@@ -2705,7 +2716,14 @@ window.addEventListener('keydown', e => {
     e.preventDefault();
     const fav = cur && !e.repeat && !S.inSettings && !S.inTrash && !document.querySelector('dialog[open]') && favItem(cur.path);
     if (fav) { fav[1](); toast(isFav(cur.path) ? 'Added to Favorites' : 'Removed from Favorites'); }
-  } else if (e.key === '?' && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.target.closest?.('input, textarea, select, [contenteditable=true]') && !document.querySelector('dialog[open]') && U.helpBtn?.offsetParent) {
+  } else if (e.altKey && !e.ctrlKey && !e.shiftKey && e.metaKey === isMac && (e.keyCode === 78 || e.keyCode === 84)) { // N, T
+    e.preventDefault();
+    if (e.repeat || document.querySelector('dialog[open]')) return;
+    if (e.keyCode === 84) openToday(); else if (manageIn(S.home)) createNote(S.home);
+  } else if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey === !isMac && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.defaultPrevented && !typingIn(e.target) && !document.querySelector('dialog[open]') && U.daybar?.offsetParent) {
+    e.preventDefault();
+    if (!e.repeat) U.daybar.querySelectorAll('.day-step')[e.key === 'ArrowLeft' ? 0 : 1]?.click();
+  } else if (e.key === '?' && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !typingIn(e.target) && !document.querySelector('dialog[open]') && U.helpBtn?.offsetParent) {
     e.preventDefault(); helpPop(U.helpBtn);
   } else if (e.key === 'Escape' && pop) closePop();
 });
