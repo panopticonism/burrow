@@ -52,4 +52,62 @@ test('a single page: the picture on it shows, wherever it’s kept', async () =>
   await bo.shot('connected-page')
 })
 
+test('one sidebar: your notes and theirs, from either side', async () => {
+  const names = `[...document.querySelectorAll('.tree .row .name')].map(n => n.textContent).join()`
+  await bo.load()
+  await bo.see(`${names} === 'Mine,Trips,pics,Boots,dot.png,Norway,Album'`)
+  const home = await bo.ev(names)
+  assert.match(home, /Norway/)
+  assert.match(await bo.ev(`document.querySelector('.tree').innerText`), /From other Burrows\s+Anna’s Burrow/)
+  await bo.click('.row[data-space]', { text: 'Norway' })
+  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
+  await bo.see(`document.querySelector('.row.active .name')?.textContent === 'Norway' && document.querySelector('.acct-name')?.textContent`)
+  await bo.see(`${names} === ${JSON.stringify(home)}`)
+  await bo.click('.side-btn', { text: 'Inbox' })
+  await bo.see(`!!document.querySelector('.ib')`)
+  await bo.key('Escape')
+  await bo.shot('one-sidebar')
+  await bo.click('.row[data-space=""]', { text: 'Mine' })
+  await bo.see(`location.pathname === '/' && document.querySelector('.bw-editor')?.innerText.includes('mine')`)
+  await bo.see(`${names} === ${JSON.stringify(home)}`)
+})
+
+test('what’s yours never goes to the other Burrow while its page is open', async () => {
+  await bo.click('.row[data-space]', { text: 'Norway' })
+  await bo.see(`location.pathname.startsWith('/r/') && !!document.querySelector('.row[data-space=""]') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
+  const all = () => anna.ev(`fetch('/api/tree?all=1').then(r => r.text())`), before = await all()
+  // a file dropped on your own row, or beside the rows
+  await bo.ev(`for (const to of [document.querySelector('.row[data-space=""]'), document.querySelector('.tree')]) {
+    const d = new DataTransfer(); d.items.add(new File(['secret'], 'secret.txt'))
+    for (const k of ['dragover', 'drop']) to.dispatchEvent(new DragEvent(k, { dataTransfer: d, bubbles: true, cancelable: true })) }`)
+  // the sidebar's search, switcher and inbox ask your own Burrow
+  await bo.ev(`performance.clearResourceTimings()`)
+  await bo.click('.search-btn'); await bo.type('mine')
+  await bo.see(`[...document.querySelectorAll('.sx mark')].some(m => /mine/i.test(m.textContent))`)
+  const asked = await bo.ev(`performance.getEntriesByType('resource').map(r => r.name).filter(u => u.includes('q=mine'))`)
+  assert.ok(asked.some(u => u.includes('/api/search?')) && !asked.some(u => /\/api\/remote\/.*search/.test(u)), asked.join())
+  await bo.key('Escape'); await bo.key('Escape')
+  // New page makes it in your notes
+  await bo.click('.side-new')
+  await bo.see(`location.pathname === '/' && document.querySelector('.title')?.dataset.path === 'Untitled.md'`)
+  // and so does its shortcut
+  await bo.click('.row[data-space]', { text: 'Norway' })
+  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
+  await bo.ev(`{ const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', keyCode: 78, altKey: true, metaKey: mac, bubbles: true, cancelable: true })) }`)
+  await bo.see(`location.pathname === '/' && document.querySelector('.title')?.dataset.path?.startsWith('Untitled') && document.querySelector('.title').dataset.path !== 'Untitled.md'`)
+  assert.equal(await all(), before)
+})
+
+test('a folder folds and unfolds the same on both sides, and Remove takes the share out', async () => {
+  const norway = `[...document.querySelectorAll('.tree .name')].some(n => n.textContent === 'Norway')`
+  await bo.see(norway)
+  await bo.click('.row[data-space].dir .twisty')
+  await bo.see(`!${norway}`)
+  await bo.click('.row[data-space]', { text: 'Album' })
+  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.bw-editor')?.innerText.includes('One page')`)
+  assert.equal(await bo.ev(norway), false)
+  await bo.click('.side-sub .more'); await bo.click('.menu-item', { text: 'Remove' }); await bo.click('.dlg-confirm .danger-solid')
+  await bo.see(`location.pathname === '/' && !document.querySelector('.side-sub') && !!document.querySelector('.row')`)
+})
+
 test('nothing threw in either', () => assert.deepEqual([anna.errors, bo.errors], [[], []]))

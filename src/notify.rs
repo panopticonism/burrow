@@ -196,6 +196,38 @@ fn account_of(st: &AppState, w: &Writer) -> Option<String> {
     st.users.lock().unwrap().user_of_writer(&w.by).map(|u| u.id.clone())
 }
 
+/// Someone on a connected Burrow, in `reminders.json` and `inbox.json`: this and the token of the share with them.
+const REMOTE: &str = "share:";
+
+/// Who wrote it, as a reminder's setter: an account here, or someone on a connected Burrow.
+fn setter_of(st: &AppState, w: &Writer) -> Option<String> {
+    account_of(st, w).or_else(|| {
+        w.remote.as_ref()?;
+        let start = w.by.strip_prefix("share:").filter(|p| p.len() >= 8)?;
+        st.shares.lock().unwrap().iter().find(|s| s.to_remote.is_some() && s.token.starts_with(start)).map(|s| format!("{REMOTE}{}", s.token))
+    })
+}
+
+/// The time zone of the person share `token` is with, as their Burrow says.
+pub fn remote_zone(st: &AppState, token: &str, tz: &str) {
+    if jiff::tz::TimeZone::get(tz).is_err() {
+        return;
+    }
+    let _l = lock().lock().unwrap();
+    let p = st.root.join(INBOX);
+    let mut ib: Inbox = read_json(&p);
+    let a = ib.accounts.entry(format!("{REMOTE}{token}")).or_default();
+    if a.tz.as_deref() != Some(tz) {
+        a.tz = Some(tz.into());
+        write_json(&p, &ib);
+    }
+}
+
+/// The time zone `acct`'s browser last reported.
+pub fn own_zone(st: &AppState, acct: &str) -> Option<String> {
+    read_json::<Inbox>(&st.root.join(INBOX)).accounts.get(acct)?.tz.clone()
+}
+
 /// Whether page `real` is in a password-locked folder (locked to everyone who hasn't unlocked it).
 fn under_lock(st: &AppState, real: &str) -> bool {
     st.locks.all(st).iter().any(|l| crate::notes::is_at_or_under(real, &l.path))
@@ -273,12 +305,25 @@ struct Notice {
     who: Option<String>,
 }
 
-/// A notice about something on a connected Burrow, for account `to` here: `kind` "share",
-/// "mention" or "comment"; it opens `url` (a share from that Burrow, `/r/<id>#/…`).
-pub fn deliver_remote(st: &AppState, to: &str, kind: &str, title: &str, text: &str, url: &str, who: &str) {
+/// What a connected Burrow says about something there.
+pub struct FromPeer<'a> {
+    pub title: &'a str,
+    pub text: &'a str,
+    /// Where it opens here: a share from that Burrow (`/r/<id>#/…`).
+    pub url: &'a str,
+    pub who: &'a str,
+    /// When a reminder is due, as written.
+    pub when: Option<String>,
+    /// When it happened (unix ms), if it waited.
+    pub at: Option<u64>,
+}
+
+/// A notice from a connected Burrow for account `to` here: `kind` "share", "mention", "comment" or
+/// "reminder".
+pub fn deliver_remote(st: &AppState, to: &str, kind: &str, n: FromPeer) {
     deliver(st, to, Notice {
-        id: new_id(), kind: kind.into(), path: String::new(), by: None, at: now_ms(), text: snippet(text), when: None, read: false,
-        url: Some(url.into()), title: Some(title.chars().take(200).collect()), who: Some(who.into()),
+        id: new_id(), kind: kind.into(), path: String::new(), by: None, at: n.at.unwrap_or(u64::MAX).min(now_ms()), text: snippet(n.text), when: n.when, read: false,
+        url: Some(n.url.into()), title: Some(n.title.chars().take(200).collect()), who: Some(n.who.into()),
     });
 }
 
@@ -449,6 +494,18 @@ fn notify_remote(st: &AppState, real: &str, old: &str, new: &str, kind: &str, te
     }
 }
 
+/// Reminder `r` on page `real`, for the person share `token` is with: in their inbox, on their Burrow.
+fn remind_remote(st: &AppState, token: &str, real: &str, r: &Reminder) {
+    let Some(s) = st.find_share(token).filter(|s| s.to_remote.is_some() && s.taken.is_none() && s.covers(real)) else { return };
+    if under_lock(st, real) {
+        return;
+    }
+    let Some(peer) = s.claimed.as_deref().and_then(|p| st.fed.peer(p)) else { return };
+    let page = Scope::for_share(&s).to_client(real).unwrap_or_default();
+    let args = json!({ "token": s.token, "username": s.to_remote, "account": s.to_account, "kind": "reminder", "path": page, "title": title_of(real), "text": snippet(&r.line), "when": format!("{} {}", r.date, r.time) });
+    crate::fed::tell(st, peer, "notify", args);
+}
+
 // ---------------------------------------------------------------- saves and comments
 
 /// After a page was saved: notify the people it newly mentions (who can see it), and note who set its new
@@ -478,7 +535,7 @@ pub fn on_write(st: &AppState, real: &str, old: Option<&[u8]>, new: &str, w: &Wr
     // who set the new reminders: they're reminded (not the page's owner)
     let old_keys: HashSet<String> = reminders(&old).iter().map(rem_key).collect();
     let fresh: Vec<String> = reminders(new).iter().map(rem_key).filter(|k| !old_keys.contains(k)).collect();
-    if let (Some(me), false) = (me, fresh.is_empty()) {
+    if let (false, Some(me)) = (fresh.is_empty(), setter_of(st, w)) {
         let _l = lock().lock().unwrap();
         let p = st.root.join(REMINDERS);
         let mut r: RemStore = read_json(&p);
@@ -603,6 +660,7 @@ pub fn tick(st: &AppState) -> usize {
     }
     let fired: HashSet<String> = store.fired.iter().cloned().collect();
     let mut fire = Vec::new();
+    let (shares, users) = (st.shares.lock().unwrap().clone(), st.users.lock().unwrap().clone());
     for (real, rs) in all_reminders(st) {
         for r in rs.iter() {
             let key = rem_key(r);
@@ -610,14 +668,12 @@ pub fn tick(st: &AppState) -> usize {
                 continue;
             }
             let mut to: Vec<String> = vec![store.setters.get(&key).cloned().unwrap_or_else(|| default_owner(st, &real))];
-            {
-                let users = st.users.lock().unwrap();
-                for (n, _) in mentions(&r.line) {
-                    if let Some(a) = resolve(&users, &n)
-                        && !to.contains(&a)
-                    {
-                        to.push(a);
-                    }
+            for (n, _) in mentions(&r.line) {
+                let a = resolve(&users, &n).or_else(|| remote_of(&shares, &users, &real, &n).map(|s| format!("{REMOTE}{}", s.token)));
+                if let Some(a) = a
+                    && !to.contains(&a)
+                {
+                    to.push(a);
                 }
             }
             let Some(due) = due_ms(st, &to[0], r) else { continue };
@@ -648,6 +704,10 @@ pub fn tick(st: &AppState) -> usize {
     }
     for (real, r, to) in fire {
         for acct in to {
+            if let Some(token) = acct.strip_prefix(REMOTE) {
+                remind_remote(st, token, &real, &r);
+                continue;
+            }
             if !can_see(st, &acct, &real) {
                 continue;
             }
@@ -689,7 +749,7 @@ pub async fn list(State(st): St, headers: HeaderMap) -> ApiResult<Json<Value>> {
             .iter()
             .map(|n| {
                 if let Some(u) = &n.url {
-                    return json!({ "id": n.id, "kind": n.kind, "page": null, "url": u, "title": n.title, "at": n.at, "text": n.text, "read": n.read, "who": n.who });
+                    return json!({ "id": n.id, "kind": n.kind, "page": null, "url": u, "title": n.title, "at": n.at, "text": n.text, "when": n.when, "read": n.read, "who": n.who });
                 }
                 let page = (!n.path.is_empty()).then(|| scope.to_client(&n.path)).flatten();
                 json!({

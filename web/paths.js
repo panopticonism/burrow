@@ -64,8 +64,8 @@ export function fmtSize(b) {
 }
 // URL for <img>/<iframe>/<a> (share token in the query: those can't send headers).
 // on a share from another Burrow, the share's API is under /api/remote/<id>/ (the account's own
-// /api/remote list isn't)
-const OURS = /^\/api\/(remote|favorites)([/?-]|$)/;
+// /api/remote list isn't, nor the account and its inbox)
+const OURS = /^\/api\/(remote|favorites|inbox|me)([/?-]|$)/;
 export const apiPath = u => (S.remote && u.startsWith('/api/') && !OURS.test(u) ? '/api/remote/' + S.remote + u.slice(4) : u);
 export const fileUrl = p => apiPath('/api/file?path=' + encodeURIComponent(p) + (S.token && !S.remote ? '&s=' + encodeURIComponent(S.token) : ''));
 export const shareTitle = () => (S.info && S.info.kind === 'person' ? 'Shared with you' : S.info && S.info.kind === 'invite' ? 'An invite' : S.info.name);

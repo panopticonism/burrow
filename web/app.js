@@ -7,11 +7,11 @@ import { attachSidebar, isToggleKey } from './sidebar.js';
 import { position, restore } from './scrollpos.js';
 import { parentOf, say } from './util.js';
 import { dayGroups, DAY_RE, journalText, ymd, dayTemplate, fillTemplate, dayLabel, dayTitle, dayFromTitle } from './journal.js';
-import { S, setPage, cur, editor, U, isMac, MOD, lsGet, lsSet, saveP, lsKey } from './state.js';
+import { S, setPage, cur, editor, U, isMac, MOD, lsGet, lsSet, lsGetIn, lsSetIn, saveP, lsKey } from './state.js';
 import { el, LOGO, I, fill, edges } from './dom.js';
 import { shareTitle, stem, isNotePath, label, isNote, base, isLead, leadOf, nodeIcon, isFile, encPath, inside, join, cleanName, leadExt, remap, lockOf, apiPath, fmtSize, pageName, shown, fileUrl, fileKind, typeLabel, KIND_ICON } from './paths.js';
 import { linkScore, relHref, resolveHref, resolveWikilink, resolveAnyWikilink } from './pagelinks.js';
-import { sharedMap, bySharer, acctOf, grantFor, isAccount, isPerson, shareKind, sharesItems, suggestPeople, usernameClean, displayName, usernameError, usernameFrom, passwordError } from './accounts.js';
+import { sharedMap, bySharer, acctOf, grantFor, itemIn, isAccount, isPerson, shareKind, sharesItems, suggestPeople, usernameClean, displayName, usernameError, usernameFrom, passwordError } from './accounts.js';
 import { canShareAt, manageIn, othersAt, inRel, editAt, fromAt, owner, hasTrash, alterAt, itemEdit, itemOf, moveOk, handOver, histAt } from './access.js';
 import { api, useInApi } from './api.js';
 import { closePop, ensureToasts, modal, field, askConfirm, toastErr, toast, openMenu, pop, tidyItems, placePop, avatar, copyText, dropdown } from './menus.js';
@@ -79,6 +79,7 @@ function pwForm(btnText, submit, { user = false, hint = null } = {}) {
 }
 
 function showLogin(msg) {
+  forgetSide();
   // the login screen tells nobody anything about the accounts here (an empty username still logs in the owner)
   card('Burrow', msg || 'Log in to open your notes.', pwForm('Log in', async (pw, username) => {
     await api('POST', '/api/login', username ? { username, password: pw } : { password: pw });
@@ -120,9 +121,10 @@ async function boot() {
   ensureToasts();
   try {
     if (S.token) {
-      if (S.remote) S.from = await remoteFrom();
+      if (S.remote) { prepaint(); S.from = null; }
       try {
-        S.info = await shareInfo();
+        const [from, info] = await Promise.all([S.remote ? remoteFrom() : null, shareInfo()]);
+        S.from = from; S.info = info;
         // a used link or invite, opened by the account that claimed it: on to its notes
         if (S.info.used) return location.replace('/');
         // signed in, on someone's link: add it to your space (it's yours then), or just look
@@ -139,6 +141,7 @@ async function boot() {
       if (S.info.kind === 'invite') return showInvite();
       start();
     } else {
+      prepaint();
       let me;
       try {
         me = meOf(await api('GET', '/api/me'));
@@ -171,11 +174,99 @@ function remoteGone(e) {
   if (e.status === 410 || e.status === 404) return card('No longer shared', e.status === 404 ? 'This share isn’t in your Burrow anymore.' : 'It may have been removed, or the link expired. ' + e.message, back);
   card('Can’t open this right now', e.message || 'The other Burrow can’t be reached right now.', back);
 }
-// the account's shares from connected Burrows, for the sidebar
-async function loadRemotes() {
-  if (!account()) return;
-  try { S.remotes = await api('GET', '/api/remote') || []; } catch { S.remotes = []; }
-  renderTree();
+// ---------- one sidebar for your notes and what other Burrows share with you ----------
+// Each space is a page of its own (/ or /r/<id>). The open one's rows do everything; the others' ([data-space])
+// fold, and open their page with a page load.
+const guest = () => !!S.token && !S.remote; // on someone's link, without an account
+const mine = (method, url, body) => api(method, url, body, { noShare: true });
+S.own = null; // on a share: your own notes, as ownSpace makes them
+S.pages = new Map(); // share id -> {info, tree}, for the Burrows that answered
+S.asked = false; // whether S.pages is known
+// What a share of S.remotes shows: {info, tree, nodes}, or null
+const spaceOf = id => (id === S.remote ? { info: S.info, tree: S.tree, nodes: S.nodes } : S.pages.get(id) || null);
+const indexed = t => { const nodes = new Map(); sortTree(t, n => nodes.set(n.path, n)); return nodes; };
+function ownSpace(me, raw) {
+  const nodes = indexed(raw), inRoot = me.kind === 'owner' ? me.shared_root || '.shared' : null;
+  const items = me.kind === 'user' ? userItems(me) : (me.items || []).filter(i => i && i.label && !i.own);
+  const into = inRoot && raw.find(n => n.path === inRoot);
+  return { me, raw, nodes, items, inRoot, user: me.kind === 'user', home: me.kind === 'user' ? (items.find(i => i.own) || items[0]).label : '', tree: raw.filter(n => n !== into), inTree: into ? into.children || [] : [] };
+}
+const keepPages = l => { S.asked = true; S.pages = new Map(l.map(p => { const tree = rootsOf(p.tree); return [p.id, { info: p.info || { kind: p.kind }, tree, nodes: indexed(tree) }]; })); };
+let sideAt = 0;
+async function loadSide() {
+  if (guest() || !S.started) return;
+  sideAt = Date.now();
+  const own = S.remote && Promise.all([mine('GET', '/api/me'), mine('GET', '/api/tree?all=1')]).then(([m, t]) => {
+    m = meOf(m); if (!m) return;
+    S.me = m; S.own = ownSpace(m, rootsOf(t)); setAcct(); renderTree(); trashCount();
+  }).catch(() => {});
+  const shares = S.remote && mine('GET', '/api/shares').then(all => { S.shared = sharedMap(all); renderTree(); }).catch(() => {});
+  const others = api('GET', '/api/remote').then(async l => {
+    S.remotes = l || []; renderTree();
+    keepPages(S.remotes.length ? await api('GET', '/api/remote-pages') : []); renderTree();
+  }).catch(() => {});
+  await Promise.all([own, shares, others]);
+}
+const refreshSide = () => { if (S.started && document.visibilityState === 'visible' && Date.now() - sideAt > 30_000) loadSide(); };
+document.addEventListener('visibilitychange', refreshSide);
+window.addEventListener('pageshow', e => { if (e.persisted) loadSide(); });
+// The sidebar as it is, for the next space's page to draw before anything has loaded.
+const SIDE = 'burrow:side';
+function saveSide() {
+  if (guest() || !S.started) return;
+  const own = S.remote ? S.own && { me: S.own.me, tree: S.own.raw } : { me: S.me, tree: S.raw };
+  const pages = [...S.pages].map(([id, p]) => ({ id, info: p.info, tree: p.tree })).filter(p => p.id !== S.remote);
+  if (S.remote) pages.push({ id: S.remote, info: S.info, tree: S.tree });
+  try { sessionStorage.setItem(SIDE, JSON.stringify({ own, pages, remotes: S.remotes, favs: S.favsAll || [], top: U.tree?.parentElement.scrollTop || 0 })); } catch { forgetSide(); }
+}
+function forgetSide() { try { sessionStorage.removeItem(SIDE); } catch {} }
+function prepaint() {
+  let d; try { d = JSON.parse(sessionStorage.getItem(SIDE)); } catch {}
+  forgetSide();
+  const here = d && (S.remote ? d.pages.find(p => p.id === S.remote) : d.own);
+  if (!here || !here.tree || !d.own?.me) return;
+  S.me = d.own.me; S.remotes = d.remotes; S.favsAll = d.favs; keepPages(d.pages);
+  if (S.remote) { S.info = here.info; S.own = ownSpace(d.own.me, d.own.tree); }
+  setPerms(); setTree(here.tree); S.favs = viewFavs(S.favsAll);
+  buildShell(true);
+  U.page.hidden = true; U.empty.hidden = true;
+  S.painted = d.top;
+  renderTree(); U.tree.parentElement.scrollTop = d.top;
+}
+// Go to another space: '' (your notes) or a share's id, at a page; `act` runs there (ACTS).
+async function go(id, path = '', act = null) {
+  if (id && offline) return toast('You’re offline. Pages from other Burrows need the server.');
+  if (document.activeElement === U.title) await commitTitle();
+  await flush();
+  if (!await mayLeave()) return;
+  if (cur) cur.dirty = false; // saved, or given up above
+  saveSide();
+  try { act ? sessionStorage.setItem('burrow:act', JSON.stringify(act)) : sessionStorage.removeItem('burrow:act'); } catch {}
+  location.href = (id ? '/r/' + id : '/') + (path ? '#/' + encPath(path) : '');
+}
+const ACTS = {
+  page: () => createNote(S.home), today: () => openToday(), folder: () => createFolder(S.home), database: () => createDatabase(S.home), journal: () => createJournal(S.home),
+  export: () => exportZip(''), sharing: () => sharedLinks(), reveal: p => revealFolder(p),
+  unlock: p => { expandTo(p); askUnlock(p).then(ok => ok && toggleDir(p, true)); },
+};
+function runAct() {
+  let a; try { a = JSON.parse(sessionStorage.getItem('burrow:act')); sessionStorage.removeItem('burrow:act'); } catch {}
+  if (a && Object.hasOwn(ACTS, a[0])) ACTS[a[0]](a[1]);
+}
+// something of your own notes, from wherever you are
+const atHome = (name, arg) => (S.remote ? go('', '', [name, arg]) : ACTS[name](arg));
+// Open a page (or show a folder) of any space.
+function openIn(id, path) {
+  const n = (id === (S.remote || '') ? S.nodes : id ? spaceOf(id)?.nodes : S.own?.nodes)?.get(path), lead = leadOf(n);
+  if (id === (S.remote || '')) return n && n.dir && !lead ? revealFolder(path) : openPath(lead ? lead.path : path);
+  return n && n.dir && !lead ? go(id, '', ['reveal', path]) : go(id, lead ? lead.path : path);
+}
+// "/r/<id>#/<path>", as a notice has it
+function openUrl(url) {
+  const m = /^\/r\/([0-9a-f]+)(?:#\/(.*))?$/.exec(url);
+  if (!m) { location.href = url; return; }
+  let p = ''; try { p = decodeURIComponent(m[2] || ''); } catch {}
+  if (m[1] === S.remote) { if (p) openPath(p); } else go(m[1], p);
 }
 function addRemote() {
   const inp = el('input', { type: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'https://…/s/…' });
@@ -190,7 +281,7 @@ function addRemote() {
       try { r = await api('POST', '/api/remote', { op: 'add', url: inp.value.trim() }); }
       catch (x) { ok.disabled = false; ok.textContent = 'Add'; err.textContent = x.message; return; }
       d.close();
-      location.href = '/r/' + r.id;
+      if (r.id === S.remote) loadTree().then(refreshInfo); else go(r.id);
     },
   }, el('p.confirm-text', { text: 'Paste a share link someone sent you from their Burrow. It opens here, and from then on it works only in your Burrow. Your Burrow and theirs need to be connected first (their owner and yours do that once, in Settings).' }),
   field('Share link', inp), err,
@@ -202,8 +293,9 @@ async function removeRemote(r) {
   const name = r.name || 'this share';
   if (!await askConfirm({ title: `Remove ${name}?`, body: `It leaves your sidebar. Nothing changes on ${fromName(r.from)}, and the link doesn’t start working anywhere else again.`, ok: 'Remove', danger: true })) return;
   try { await api('POST', '/api/remote', { op: 'remove', id: r.id }); } catch (e) { return toastErr(e); }
+  if (r.id === S.remote) return go('');
   toast(`Removed ${name}`);
-  loadRemotes();
+  loadSide();
 }
 
 // GET /api/me: {kind: owner|user|share|null, name, username, items?}; older servers answer {owner}.
@@ -315,8 +407,8 @@ function iconBtn(icon, title, onclick, extra = '') {
   return el('button.icon-btn' + extra, { type: 'button', title, 'aria-label': title, html: I[icon], onclick });
 }
 
-function buildShell() {
-  const share = !!S.token;
+function buildShell(preview = false) {
+  const share = guest(), solo = S.fileShare && !S.remote;
   // Opens the full search overlay (search.js); the field look says where to type.
   U.search = el('button.search-btn', { type: 'button', 'aria-label': 'Search notes', 'aria-keyshortcuts': isMac ? 'Meta+Shift+F' : 'Control+Shift+F', onclick: () => { closeSide(); openSearch(); } },
     el('span.search-icon', { html: I.search }), el('span.search-ph', { text: 'Search' }), el('kbd.search-kbd', { 'aria-hidden': 'true', text: isMac ? '⌘⇧F' : 'Ctrl+⇧F' }));
@@ -344,44 +436,42 @@ function buildShell() {
   U.pageBtn.hidden = true;
   U.pageBtn.setAttribute('aria-haspopup', 'menu');
   // everything for the whole tree but a new page; beside New page, or by the name for who can't make one
-  const makes = manageIn(S.home);
+  const makes = S.remote ? true : manageIn(S.home);
   U.rootBtn = rootItems().length ? el('button' + (makes ? '.side-more' : '.icon-btn.brand-more'), { type: 'button', title: 'More', 'aria-label': 'More for ' + (share ? shareTitle() : 'all notes'), 'aria-haspopup': 'menu', html: I.more, onclick: e => openMenu(rootItems(), e.currentTarget) }) : null;
 
   const side = el('aside.side', {},
     el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), !makes && U.rootBtn,
       iconBtn('sidebar', `Hide sidebar (${MOD}.)`, () => U.side.toggle(), '.more.side-hide')),
-    S.remote && el('p.brand-from', { text: 'From ' + fromName(S.from) }),
     el('div.search-wrap', {}, U.search,
-      manageIn(S.home) && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => pickUpload(S.home) })),
+      makes && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => (S.remote ? S.own && pickUpload(S.own.home, true) : pickUpload(S.home)) })),
     // a user's New page / folder / Upload go into My notes (S.home); the owner's into the top level ('')
     makes && el('div.side-actions', {},
       el('div.side-split', {},
-        el('button.side-new', { type: 'button', onclick: () => createNote(S.home) }, el('span', { html: I.plus }), 'New page'),
+        el('button.side-new', { type: 'button', onclick: () => atHome('page') }, el('span', { html: I.plus }), 'New page'),
         U.rootBtn)),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
       U.inboxBtn = el('button.side-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: e => IB.toggle(e.currentTarget) }, el('span', { html: I.inbox }), 'Inbox',
         U.inboxCount = el('span.side-count.ib-count', { hidden: true })),
-      el('button.side-btn', { type: 'button', onclick: sharedLinks }, el('span', { html: I.people }), 'Sharing'),
+      el('button.side-btn', { type: 'button', onclick: () => atHome('sharing') }, el('span', { html: I.people }), 'Sharing'),
       trashButton(),
-      U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => openSettings() })),
-    share && hasTrash() && !S.remote && el('div.side-foot', {}, trashButton()),
-    S.remote && el('div.side-foot', {}, hasTrash() && trashButton(), el('a.side-btn', { href: '/' }, el('span.side-back', { html: I.back }), 'Back to my notes')));
+      U.acctBtn = el('button.side-btn.acct-btn', { type: 'button', title: 'Settings', onclick: () => (S.remote ? go('', SETTINGS) : openSettings()) })),
+    share && hasTrash() && el('div.side-foot', {}, trashButton()));
   if (U.acctBtn) setAcct();
-  if (!share) IB.start(IBC);
+  if (!share && !preview) IB.start(IBC);
 
   U.helpBtn = iconBtn('help', 'Keyboard shortcuts', e => helpPop(e.currentTarget), '.help');
   U.helpBtn.textContent = '?';
   const top = el('header.top', {},
-    !S.fileShare && iconBtn('menu', 'Show sidebar', () => U.side.toggle(), '.menu-btn'),
+    !solo && iconBtn('menu', 'Show sidebar', () => U.side.toggle(), '.menu-btn'),
     U.crumbs, el('span.grow'), U.status, U.cmtBtn, U.histBtn, U.shareBtn, U.pageBtn, U.helpBtn);
 
   U.shareBar = el('div.sharebar');
   setShareBar(null);
 
   U.main = el('main.main', {}, top, U.shareBar, U.banner, el('div.scroll', {}, U.page, U.viewer, U.trash, U.settings, U.empty));
-  U.shell = el('div.shell' + (S.fileShare ? '.no-side' : '') + (S.canEdit ? '' : '.readonly'), {},
-    !S.fileShare && side, el('div.scrim', { onclick: closeSide }), U.main);
+  U.shell = el('div.shell' + (solo ? '.no-side' : '') + (S.canEdit ? '' : '.readonly'), {},
+    !solo && side, el('div.scrim', { onclick: closeSide }), U.main);
   U.scroll = U.main.querySelector('.scroll');
   U.scroll.addEventListener('scroll', savePosSoon, { passive: true });
   app.replaceChildren(U.shell);
@@ -389,8 +479,8 @@ function buildShell() {
 
   bindTree();
   bindTitle();
-  U.side = S.fileShare ? null : attachSidebar(U.shell, side, { get: lsGet, set: lsSet });
-  if (!S.fileShare) swipeDrawer(U.shell, side, { open: () => U.shell.classList.add('side-open'), close: closeSide, isOpen: () => U.shell.classList.contains('side-open') });
+  U.side = solo ? null : attachSidebar(U.shell, side, S.remote ? { get: (k, d) => lsGetIn('', k, d), set: (k, v) => lsSetIn('', k, v) } : { get: lsGet, set: lsSet });
+  if (!solo) swipeDrawer(U.shell, side, { open: () => U.shell.classList.add('side-open'), close: closeSide, isOpen: () => U.shell.classList.contains('side-open') });
 }
 
 // "Shared · Can edit": a person share says it for the open page's item. Never the name the owner gave them.
@@ -444,9 +534,11 @@ async function start() {
   // Stay blank while the tree and the page load; showing the empty state
   // now would flash "Start your first page" on every reload.
   U.page.hidden = true; U.empty.hidden = true;
-  S.favs = [];
+  // drawn from the space this came from: keep showing it until the real one is here
+  const painted = S.painted; S.painted = null;
+  if (painted != null) { renderTree(); U.tree.parentElement.scrollTop = painted; } else S.favs = [];
   try { await Promise.all([loadTree(), loadFavs()]); } catch (e) { toastErr(e); }
-  loadRemotes();
+  loadSide();
   if (!offline) setTimeout(() => offFlush().then(() => offPrefetch()), 1500);
   else { setOffline(false); setOffline(true); } // started without the server: say so
   const pend = S.pending; S.pending = null;
@@ -460,7 +552,7 @@ async function start() {
     if (target) { await openPath(target, { replace: true }); restorePos(target); }
     if (!cur) showEmpty();
   }
-  trashCount();
+  trashCount(); runAct();
   if (pend && cur && cur.path === pend.path && editAt(cur.path)) {
     loading = true; try { editor.load(pend.content); } finally { loading = false; }
     cur.version = pend.version; onChange();
@@ -510,13 +602,21 @@ async function loadTree() {
   try { t = await api('GET', '/api/tree?all=1'); offSet('tree', t); }
   catch (e) { if (e.status !== 0 || !(t = offGet('tree', null))) throw e; }
   // a person share's virtual root may come as one node holding the items
-  S.tree = Array.isArray(t) ? (t.length === 1 && t[0] && t[0].path === '' && Array.isArray(t[0].children) ? t[0].children : t) : [];
-  S.nodes = new Map();
+  setTree(rootsOf(t));
+  renderTree();
+  refreshShared(); // shares follow moves and deletes on the server
+}
+const rootsOf = t => (Array.isArray(t) ? (t.length === 1 && t[0] && t[0].path === '' && Array.isArray(t[0].children) ? t[0].children : t) : []);
+function sortTree(tree, each) {
   // folders come first, but a page with pages inside (a folder too, on disk) keeps its place among the pages
   const page = n => (n.dir ? /\.md$/i.test(leadOf(n)?.path || '') : true), key = n => (base(n.path) + (n.dir ? '.md' : '')).toLowerCase();
   const order = ns => { const ps = ns.filter(page); if (ps.some(n => n.dir)) ns.splice(0, ns.length, ...ns.filter(n => !page(n)), ...ps.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))); };
-  const walk = ns => { order(ns); ns.forEach(n => { S.nodes.set(n.path, n); if (n.children) walk(n.children); }); };
-  walk(S.tree);
+  const walk = ns => { order(ns); ns.forEach(n => { each(n); if (n.children) walk(n.children); }); };
+  walk(tree);
+}
+function setTree(t) {
+  S.tree = S.raw = t;
+  S.nodes = indexed(t);
   S.paths = null;
   if (S.user) for (const n of S.tree) if (!S.items.some(i => i.label === n.path)) S.items.push({ label: n.path, is_dir: !!n.dir, perm: 'read' });
   // the owner: what users shared with you comes as one node (S.inRoot), shown as its own section
@@ -529,8 +629,6 @@ async function loadTree() {
       for (const n of S.inTree) { const l = base(n.path); if (!S.inItems.some(x => x.label === l)) S.inItems.push({ label: l, is_dir: !!n.dir, perm: 'read' }); }
     }
   }
-  renderTree();
-  refreshShared(); // shares follow moves and deletes on the server
 }
 
 let posTimer = null;
@@ -554,7 +652,10 @@ function leavePos(to) {
   if (LEFT.size > 100) LEFT.delete(LEFT.keys().next().value);
 }
 
-function openSet() { return new Set(lsGet('open', [])); }
+// a share nothing was folded in yet shows its folders open
+const openIn0 = id => (id ? (spaceOf(id)?.tree || []).filter(n => n.dir).map(n => n.path) : []);
+const openSetIn = id => new Set(lsGetIn(id, 'open', null) || openIn0(id));
+function openSet() { return S.remote ? openSetIn(S.remote) : new Set(lsGet('open', [])); }
 function saveOpen(s) { lsSet('open', [...s]); }
 
 // ---------- favorites: pages and folders pinned at the top of the sidebar, kept per account ----------
@@ -577,9 +678,9 @@ function saveFavs() {
   S.favsAll = pre ? [...all.filter(p => !p.startsWith(pre)), ...S.favs.map(p => pre + p)] : [...S.favs, ...all.filter(p => p.startsWith('r:'))];
   api('PUT', '/api/favorites', { paths: S.favsAll }).catch(e => toastErr(e));
 }
-// at home: favorites from shares that are still in the sidebar
+// favorites from shares that are still in the sidebar
 function remoteFavs() {
-  if (!account()) return [];
+  if (guest()) return [];
   return (S.favsAll || []).map(p => /^r:([0-9a-f]+)\/(.+)$/.exec(p)).filter(Boolean)
     .map(([key, id, path]) => ({ key, id, path, r: (S.remotes || []).find(r => r.id === id) })).filter(f => f.r);
 }
@@ -608,11 +709,30 @@ function renderTree() {
   const open = openSet();
   const out = [];
   // fav: rows in the Favorites section (copies of tree rows, folded and unfolded on their own)
+  const hint = (text, depth, extra = {}) => { const e = el('div.row.hint', { text, ...extra }); e.style.setProperty('--depth', depth); out.push(e); };
   const add = (row, depth) => { row.style.setProperty('--depth', depth); row.setAttribute('aria-level', depth + 1); out.push(row); };
-  const walk = (ns, depth, fav = false) => ns.forEach(n => {
+  // sp: another space's rows ({id, open, ro(n)}); without it, the open one's
+  const walk = (ns, depth, fav = false, dir = '', sp = null) => ns.forEach(n => {
     const lead = leadOf(n), kids = lead ? n.children.filter(c => c !== lead) : n.children, fold = n.dir && (!lead || kids.length > 0);
     // a locked folder always shows folded: its contents aren't there until it's unlocked
-    const isOpen = fold && n.lock !== 'locked' && open.has(openKey(n.path, fav));
+    const isOpen = fold && n.lock !== 'locked' && (sp ? sp.open : open).has(openKey(n.path, fav));
+    if (sp) {
+      const name = n.dir ? base(n.path) : shown(isNotePath(n.path) ? n.title || stem(base(n.path)) : base(n.path)), sh = !sp.id && S.shared.get(n.path);
+      add(el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (lead ? '.lead' : '') + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), {
+        'data-space': sp.id, 'data-far': n.path, 'data-key': openKey(n.path, fav), role: 'treeitem', tabindex: '0', 'aria-expanded': fold ? String(isOpen) : null, 'aria-label': name, title: lead ? lead.path : n.path,
+      }, el('span.twisty', { html: fold ? I.chev : '' }), el('span.ico', { html: nodeIcon(lead || n) }), el('span.name', { text: name }),
+      n.lock && el('span.lock-ico' + (n.lock === 'open' ? '.open' : ''), { title: 'Locked with a password', html: I.lock }),
+      depth === 0 && sp.ro(n) && el('span.ro-ico', { title: 'View only', html: I.noEdit }),
+      sh && el('span.sh-ico', { title: sharedText(sh), html: sh.people.length ? I.people : I.link }),
+      el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more })), depth);
+      if (isOpen) {
+        if (!kids?.length) hint('Empty folder', depth + 1);
+        // a folder of days with a base: a journal, as far as can be told from here
+        else if (lead && /\.base$/i.test(lead.path) && kids.some(k => !k.dir && DAY_RE.test(base(k.path)))) walkDays(kids, depth + 1, fav, n.path, sp);
+        else walk(kids, depth + 1, fav, n.path, sp);
+      }
+      return;
+    }
     const row = el('div.row' + (n.dir ? '.dir' : isNote(n) ? '' : '.file') + (lead ? '.lead' : '') + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), {
       'data-path': n.path, 'data-lead': lead ? lead.path : null, draggable: !fav && alterAt(n.path) ? 'true' : null, role: 'treeitem', tabindex: '0',
       'aria-expanded': fold ? String(isOpen) : null, title: lead ? lead.path : n.path,
@@ -622,7 +742,7 @@ function renderTree() {
     el('span.name', { text: label(n.path, n.dir) }),
     n.lock && el('span.lock-ico' + (n.lock === 'open' ? '.open' : ''), { title: n.lock === 'open' ? 'Locked with a password · open for now' : 'Locked with a password', 'aria-label': n.lock === 'open' ? 'Locked, open for now' : 'Locked', html: I.lock }),
     // mixed access: the read items say so
-    ((S.person && S.canEdit) || inRel(n.path) != null) && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.noEdit }),
+    ((S.person && (S.canEdit || S.remote)) || inRel(n.path) != null) && depth === 0 && !itemEdit(itemOf(n.path)) && el('span.ro-ico', { title: 'View only', 'aria-label': 'View only', html: I.noEdit }),
     account() && S.shared && S.shared.get(n.path) && el('span.sh-ico', { title: sharedText(S.shared.get(n.path)), 'aria-label': sharedText(S.shared.get(n.path)), html: S.shared.get(n.path).people.length ? I.people : I.link }),
     (alterAt(n.path) || (n.dir && manageIn(n.path)) || canShareAt(n.path) || (n.dir && canZip()) || isFile(n)) && el('button.more'
 , { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + label(n.path, n.dir), html: I.more }));
@@ -630,78 +750,76 @@ function renderTree() {
     add(row, depth);
     if (isOpen) {
       if (kids && kids.length) (journalNow(n.path) ? walkDays : walk)(kids, depth + 1, fav, n.path);
-      else { const e = el('div.row.hint', { text: 'Empty folder' }); e.style.setProperty('--depth', depth + 1); out.push(e); }
+      else hint('Empty folder', depth + 1);
     }
   });
   // a journal's pages: its other pages, the newest month's days, then the older months and years folded
   // (rows of their own, opened and closed as folders are; the files stay where they are)
-  const walkDays = (kids, depth, fav, dir) => {
+  const walkDays = (kids, depth, fav, dir, sp = null) => {
     const g = dayGroups(kids, k => (k.dir ? '' : base(k.path)));
-    walk(g.other, depth, fav); walk(g.days, depth, fav);
+    walk(g.other, depth, fav, dir, sp); walk(g.days, depth, fav, dir, sp);
     const group = (key, text, n, d, inner) => {
-      const k = openKey(dir, fav) + '#' + key, isOpen = open.has(k);
-      const row = el('div.row.dir.days' + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), { 'data-group': k, 'data-dir': dir, role: 'treeitem', tabindex: '0', 'aria-expanded': String(isOpen), 'aria-label': text + ', ' + (n === 1 ? '1 page' : n + ' pages') },
+      const k = openKey(dir, fav) + '#' + key, isOpen = (sp ? sp.open : open).has(k);
+      const row = el('div.row.dir.days' + (fav ? '.in-fav' : '') + (isOpen ? '.open' : ''), { ...(sp ? { 'data-space': sp.id, 'data-key': k } : { 'data-group': k, 'data-dir': dir }), role: 'treeitem', tabindex: '0', 'aria-expanded': String(isOpen), 'aria-label': text + ', ' + (n === 1 ? '1 page' : n + ' pages') },
         el('span.twisty', { html: I.chev }), el('span.ico', { html: I.cal }), el('span.name', { text }), el('span.row-n', { text: String(n), 'aria-label': n === 1 ? '1 page' : n + ' pages' }));
       add(row, d);
       if (isOpen) inner();
     };
-    const month = d => m => group(m.key, m.label, m.items.length, d, () => walk(m.items, d + 1, fav));
+    const month = d => m => group(m.key, m.label, m.items.length, d, () => walk(m.items, d + 1, fav, dir, sp));
     g.months.forEach(month(depth));
     g.years.forEach(y => group(y.key, y.label, y.months.reduce((a, m) => a + m.items.length, 0), depth, () => y.months.forEach(month(depth + 1))));
   };
   // "Shared with you", grouped by who shared it: "From Maja", "From Robin"
-  const sharedSection = nodes => {
+  const sharedSection = (nodes, from = n => fromAt(n.path), sp = null) => {
     if (!nodes.length) return;
     out.push(el('h2.side-head.side-head-2', { text: 'Shared with you' }));
-    for (const g of bySharer(nodes, n => fromAt(n.path))) {
+    for (const g of bySharer(nodes, from)) {
       if (g.from) out.push(el('h3.side-sub', { text: 'From ' + g.from }));
-      walk(g.nodes, 0);
+      walk(g.nodes, 0, false, '', sp);
     }
   };
-  const favs = (S.favs || []).map(p => S.nodes.get(p)).filter(Boolean); // gone or not visible: left out, kept in the list
+  // your notes: this space's, or (on a share) the rows of another
+  const own = S.remote ? S.own : S, home = S.remote ? own && { id: '', open: openSetIn(''), ro: n => { const it = itemIn(own.items, own.inRoot && inside(n.path, own.inRoot) ? n.path.slice(own.inRoot.length + 1) : n.path); return !!it && !itemEdit(it); } } : null;
+  const favs = (S.remote ? (S.favsAll || []).filter(p => !p.startsWith('r:')) : S.favs || []).map(p => own?.nodes.get(p)).filter(Boolean); // gone or not visible: left out, kept in the list
   const rfavs = remoteFavs();
   if (favs.length || rfavs.length) {
     out.push(el('h2.side-head', { text: 'Favorites' }));
-    walk(favs, 0, true);
+    walk(favs, 0, true, '', home);
     for (const f of rfavs) {
       const name = isNotePath(f.path) ? stem(base(f.path)) : base(f.path), from = fromName(f.r.from);
       const row = el('div.row.remote.remote-fav', { 'data-remote': f.id, 'data-rpath': f.path, role: 'treeitem', tabindex: '0', 'aria-label': name, title: name + ' · from ' + from },
-        el('span.twisty'), el('span.ico', { html: nodeIcon({ path: f.path, dir: false }) }), el('span.name', {}, name, el('span.row-from', { text: from })),
+        el('span.twisty'), el('span.ico', { html: nodeIcon(spaceOf(f.id)?.nodes.get(f.path) || { path: f.path, dir: false }) }), el('span.name', {}, name, el('span.row-from', { text: from })),
         el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more }));
       add(row, 0);
     }
-    if (!S.user) out.push(el('h2.side-head.side-head-2', { text: S.person ? 'Shared with you' : 'Pages' }));
+    if (!own?.user) out.push(el('h2.side-head.side-head-2', { text: S.person && !S.remote ? 'Shared with you' : 'Pages' }));
   }
-  // shares from connected Burrows, by Burrow: each opens at /r/<id>
+  // what connected Burrows share with you, by Burrow
   const remoteSection = () => {
-    const rs = account() ? S.remotes || [] : [];
-    if (!rs.length) return;
-    out.push(el('h2.side-head.side-head-2', { text: 'From other Burrows' }));
-    const groups = new Map();
-    for (const r of rs) { const k = fromName(r.from); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); }
-    for (const [k, list] of groups) {
-      out.push(el('h3.side-sub', { text: k }));
-      for (const r of list) {
-        const name = r.name ? (r.kind === 'file' && isNotePath(r.name) ? stem(r.name) : r.name) : 'Shared with you';
-        const row = el('div.row.remote' + (r.kind === 'file' ? '' : '.dir'), { 'data-remote': r.id, role: 'treeitem', tabindex: '0', 'aria-label': name, title: name + ' · from ' + k },
-          el('span.twisty'), el('span.ico', { html: r.kind === 'file' ? I.page : r.kind === 'person' ? I.people : I.folder }), el('span.name', { text: name }),
-          r.locked && el('span.lock-ico', { title: 'Needs its password', 'aria-label': 'Needs its password', html: I.lock }),
-          el('button.more', { type: 'button', title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more }));
-        add(row, 0);
-      }
+    const rs = guest() ? [] : S.remotes || [];
+    if (rs.length) out.push(el('h2.side-head.side-head-2', { text: 'From other Burrows' }));
+    for (const r of rs) {
+      const here = r.id === S.remote, x = spaceOf(r.id), name = fromName(r.from) + (r.kind === 'folder' && r.name ? ' · ' + r.name : '');
+      out.push(el('h3.side-sub', {}, el('span.side-sub-name', { text: name }), el('button.more', { type: 'button', 'data-share': r.id, title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more })));
+      const its = x?.info?.items, ro = n => (its ? !itemEdit(itemIn(its, n.path)) : x.info?.perm === 'read');
+      if (x?.tree.length) walk(x.tree, 0, false, '', here ? null : { id: r.id, open: openSetIn(r.id), ro });
+      else if (r.locked && !x) hint('Needs its password', 0, { 'data-remote': r.id, role: 'treeitem', tabindex: '0', class: 'row hint is-link' });
+      else if (x) hint('Nothing is shared with you right now', 0);
+      else if (S.asked) hint('Can’t be reached right now', 0);
     }
   };
-  if (S.user) {
+  if (S.remote && !own) ; // not here yet
+  else if (own.user) {
     // My notes is a section (its pages at the top level), then the shared items as on a person link
-    const home = S.tree.find(n => n.path === S.home), rest = S.tree.filter(n => n !== home);
+    const notes = own.tree.find(n => n.path === own.home), rest = own.tree.filter(n => n !== notes);
     out.push(el('h2.side-head', { text: 'My notes' }));
-    if (home && home.children && home.children.length) walk(home.children, 0);
+    if (notes?.children?.length) walk(notes.children, 0, false, '', home);
     else out.push(el('p.tree-empty', { text: 'No pages yet.' }));
-    sharedSection(rest);
+    home ? sharedSection(rest, n => { const f = itemIn(own.items, n.path)?.from; return f && f !== 'you' ? f : ''; }, home) : sharedSection(rest);
   } else {
-    walk(S.tree, 0);
-    if (!S.tree.length) out.push(el('p.tree-empty', { text: S.person ? 'Nothing is shared with you right now.' : S.canManage ? 'No pages yet.' : 'No pages shared.' }));
-    if (S.inTree && S.inTree.length) sharedSection(S.inTree);
+    walk(own.tree, 0, false, '', home);
+    if (!own.tree.length) out.push(el('p.tree-empty', { text: S.person && !S.remote ? 'Nothing is shared with you right now.' : S.remote || S.canManage ? 'No pages yet.' : 'No pages shared.' }));
+    if (own.inTree && own.inTree.length) home ? sharedSection(own.inTree, n => itemIn(own.items, base(n.path))?.from || '', home) : sharedSection(own.inTree);
   }
   remoteSection();
 
@@ -712,7 +830,8 @@ function renderTree() {
   S.treeHtml = html;
   // the row with the keyboard focus keeps it
   const f = document.activeElement?.closest?.('.row');
-  const fk = f && U.tree.contains(f) ? [f.dataset.path, f.classList.contains('in-fav')] : null;
+  const rowId = r => [r.dataset.space, r.dataset.key, r.dataset.path, r.classList.contains('in-fav')].join('\n');
+  const fk = f && U.tree.contains(f) ? rowId(f) : null;
   // each run of rows is a tree named by the heading above it, as a tree can't hold headings
   const parts = [];
   let rows = null, head = 'Pages';
@@ -723,7 +842,7 @@ function renderTree() {
   }
   U.tree.replaceChildren(...parts);
   markActive();
-  if (fk) [...U.tree.querySelectorAll('.row')].find(r => r.dataset.path === fk[0] && r.classList.contains('in-fav') === fk[1])?.focus({ preventScroll: true });
+  if (fk) [...U.tree.querySelectorAll('.row')].find(r => rowId(r) === fk)?.focus({ preventScroll: true });
 }
 
 function markActive() {
@@ -731,6 +850,7 @@ function markActive() {
   U.tree.querySelectorAll('.row.active, .row[aria-current]').forEach(r => { r.classList.remove('active'); r.removeAttribute('aria-current'); });
   if (cur) { const r = rowFor(cur.path); if (r) { r.classList.add('active'); r.setAttribute('aria-current', 'page'); } }
   U.tree.querySelectorAll('.row.in-fav').forEach(r => r.classList.toggle('active', !!cur && (r.dataset.path === cur.path || r.dataset.lead === cur.path)));
+  U.tree.querySelectorAll('.row.remote-fav').forEach(r => r.classList.toggle('active', !!cur && r.dataset.remote === S.remote && r.dataset.rpath === cur.path));
   paintSel();
 }
 // Scroll the open page's row into view in the sidebar (only if it's out of sight).
@@ -764,25 +884,59 @@ function expandTo(path) {
   if (changed) { saveOpen(s); renderTree(); }
 }
 
+// Rows of the other spaces: a folder folds, a page opens there.
+function toggleFar(id, key, force) {
+  const s = openSetIn(id), want = force ?? !s.has(key);
+  want ? s.add(key) : s.delete(key);
+  lsSetIn(id, 'open', [...s]); renderTree();
+}
+function farClick(row, twisty) {
+  const { space: id, key, far: path } = row.dataset;
+  const n = path == null ? null : (id ? spaceOf(id) : S.own)?.nodes.get(path);
+  if (n && n.lock === 'locked') return go(id, '', ['unlock', path]);
+  if (!n || (n.dir && (!leadOf(n) || (twisty && row.hasAttribute('aria-expanded'))))) return toggleFar(id, key);
+  openIn(id, path);
+}
+function farMenu(row, anchor, at) {
+  const { space: id, far: path } = row.dataset; if (path == null) return;
+  const n = (id ? spaceOf(id) : S.own)?.nodes.get(path), k = (id ? 'r:' + id + '/' : '') + path, on = (S.favsAll || []).includes(k);
+  openMenu(tidyItems([n && (!n.dir || leadOf(n)) && ['Open', () => openIn(id, path)], [on ? 'Remove from Favorites' : 'Add to Favorites', () => {
+    S.favsAll = on ? S.favsAll.filter(p => p !== k) : [...(S.favsAll || []), k]; S.favs = viewFavs(S.favsAll);
+    api('PUT', '/api/favorites', { paths: S.favsAll }).catch(x => toastErr(x)); renderTree();
+  }]].filter(Boolean)), anchor, at);
+}
+// what a whole share can do, by its Burrow's name
+function shareItems(id) {
+  const r = S.remotes.find(x => x.id === id), i = spaceOf(id)?.info; if (!r) return [];
+  const here = id === S.remote, edit = i && (i.items ? i.items.some(x => x.perm === 'edit' && x.is_dir) : i.perm === 'edit' && i.kind !== 'file');
+  return tidyItems([...(here && manageIn('') ? [['New page', () => createNote('')], ['New folder', () => createFolder('')], null] : []),
+    ...(edit ? [['Trash', () => (here ? openTrash() : go(id, TRASH))], null] : []), ['Remove', () => removeRemote(r), 'danger']]);
+}
+
 function bindTree() {
   const t = U.tree;
   t.addEventListener('mousedown', e => { if (e.shiftKey && e.target.closest('.row')) e.preventDefault(); }); // no text selected
   t.addEventListener('click', e => {
     const g = e.target.closest('.row[data-group]');
     if (g) return toggleDir(g.dataset.group);
+    const far = e.target.closest('.row[data-space]');
+    if (far) {
+      const more = e.target.closest('.more');
+      return more ? farMenu(far, more) : farClick(far, !!e.target.closest('.twisty'));
+    }
+    const head = e.target.closest('.side-sub .more');
+    if (head) return openMenu(shareItems(head.dataset.share), head);
     const rm = e.target.closest('.row[data-remote]');
     if (rm) {
       const r = (S.remotes || []).find(x => x.id === rm.dataset.remote); if (!r) return;
-      const rp = rm.dataset.rpath, href = '/r/' + r.id + (rp ? '#/' + encPath(rp) : '');
+      const rp = rm.dataset.rpath, open = () => (rp ? openIn(r.id, rp) : r.id !== S.remote && go(r.id));
       const more = e.target.closest('.more');
-      if (more && rp) return openMenu([['Open', () => { location.href = href; }], ['Remove from Favorites', () => {
+      if (more && rp) return openMenu([['Open', open], ['Remove from Favorites', () => {
         const k = 'r:' + r.id + '/' + rp;
         S.favsAll = (S.favsAll || []).filter(p => p !== k); S.favs = viewFavs(S.favsAll);
         api('PUT', '/api/favorites', { paths: S.favsAll }).catch(x => toastErr(x)); renderTree();
       }]], more);
-      if (more) return openMenu([['Open', () => { location.href = href; }], null, ['Remove', () => removeRemote(r), 'danger']], more);
-      location.href = href;
-      return;
+      return open();
     }
     const row = e.target.closest('.row[data-path]');
     if (!row || e.target.closest('input')) return;
@@ -807,14 +961,15 @@ function bindTree() {
   let hold = null;
   t.addEventListener('pointerdown', e => {
     if (e.pointerType !== 'touch') return;
-    const row = e.target.closest('.row[data-path]');
+    const row = e.target.closest('.row[data-path], .row[data-far]');
     if (!row || e.target.closest('input, .more')) return;
     const x = e.clientX, y = e.clientY;
     clearTimeout(hold?.t);
     hold = { x, y, fired: false, t: setTimeout(() => {
-      const n = S.nodes.get(row.dataset.path); if (!n || !row.isConnected) return;
+      const n = S.nodes.get(row.dataset.path), far = row.dataset.far != null; if ((!n && !far) || !row.isConnected) return;
       hold.fired = true;
       navigator.vibrate?.(10);
+      if (far) return farMenu(row, row.querySelector('.more'));
       itemMenu(n, row.querySelector('.more') || row);
     }, 480) };
   });
@@ -828,8 +983,9 @@ function bindTree() {
   }, true);
   // Right-click (or the context-menu key) on a row opens the same menu as its ⋯ button.
   t.addEventListener('contextmenu', e => {
-    const row = e.target.closest('.row[data-path]');
+    const row = e.target.closest('.row[data-path]'), far = e.target.closest('.row[data-far]');
     if (e.target.closest('input')) return;
+    if (far) { e.preventDefault(); return farMenu(far, far.querySelector('.more'), e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null); }
     // the empty space below the pages: the root's menu
     if (!row) { if (U.rootBtn && !e.target.closest('.row')) { e.preventDefault(); openMenu(rootItems(), U.rootBtn, e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null); } return; }
     const n = S.nodes.get(row.dataset.path); if (!n) return;
@@ -839,27 +995,30 @@ function bindTree() {
   });
   t.addEventListener('keydown', e => {
     if (e.target.matches?.('.row[data-remote]') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return e.target.click(); }
-    const row = e.target.closest('.row[data-path], .row[data-group]');
+    const row = e.target.closest('.row[data-path], .row[data-group], .row[data-space]');
     if (!row || e.target !== row) return;
-    const rows = [...t.querySelectorAll('.row[data-path], .row[data-group]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
+    const far = row.dataset.space != null, fold = v => (far ? toggleFar(row.dataset.space, row.dataset.key, v) : toggleDir(key, v));
+    const rows = [...t.querySelectorAll('.row[data-path], .row[data-group], .row[data-space]')], i = rows.indexOf(row), n = S.nodes.get(row.dataset.path);
     const key = row.dataset.group || (n && openKey(n.path, row.classList.contains('in-fav')));
-    if (selKey(e, row, e.key === 'ArrowDown' ? rows[i + 1] : e.key === 'ArrowUp' ? rows[i - 1] : null)) ;
+    if (!far && selKey(e, row, e.key === 'ArrowDown' ? rows[i + 1] : e.key === 'ArrowUp' ? rows[i - 1] : null)) ;
     else if (e.key === 'ArrowDown' && rows[i + 1]) rows[i + 1].focus();
     else if (e.key === 'ArrowUp' && rows[i - 1]) rows[i - 1].focus();
-    else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) toggleDir(key, true);
-    else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) toggleDir(key, false);
+    else if (e.key === 'ArrowRight' && row.hasAttribute('aria-expanded')) fold(true);
+    else if (e.key === 'ArrowLeft' && row.hasAttribute('aria-expanded')) fold(false);
     else if (e.key === 'Enter' || e.key === ' ') row.click();
     else if (e.key === 'F2' && n && alterAt(n.path)) renameInline(n);
     else return;
     e.preventDefault();
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const r = row.dataset.group ? t.querySelector('.row[data-group="' + CSS.escape(row.dataset.group) + '"]') : rowFor(n.path); if (r) r.focus(); }
+    if (!far && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { const r = row.dataset.group ? t.querySelector('.row[data-group="' + CSS.escape(row.dataset.group) + '"]') : rowFor(n.path); if (r) r.focus(); }
   });
   if (!S.canManage) return;
+  // null: on another space's row, or (on a share) not on one of its own: nothing is dropped across Burrows
   const destFor = e => {
+    if (e.target.closest('.row[data-space], .row[data-remote]')) return null;
     const g = e.target.closest('.row[data-group]');
     if (g) return g.dataset.dir;
     const row = e.target.closest('.row[data-path]');
-    if (!row) return S.home;
+    if (!row) return S.remote ? null : S.home;
     const n = S.nodes.get(row.dataset.path);
     return n && n.dir ? n.path : parentOf(row.dataset.path);
   };
@@ -880,19 +1039,19 @@ function bindTree() {
   });
   const osFiles = e => !S.drag && e.dataTransfer && [...e.dataTransfer.types].includes('Files');
   t.addEventListener('dragover', e => {
-    if (osFiles(e)) { const d = destFor(e); if (!manageIn(d)) return mark(null); e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; return mark(d); }
+    if (osFiles(e)) { const d = destFor(e); if (d == null || !manageIn(d)) return mark(null); e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; return mark(d); }
     if (!S.drag) return;
     const dest = destFor(e);
-    if (!canDrop(S.drag, dest)) return mark(null);
+    if (dest == null || !canDrop(S.drag, dest)) return mark(null);
     e.preventDefault(); e.dataTransfer.dropEffect = 'move'; mark(dest);
   });
   t.addEventListener('dragleave', e => { if (!t.contains(e.relatedTarget)) mark(null); });
   t.addEventListener('drop', e => {
     const from = S.drag, dest = destFor(e);
     e.preventDefault(); mark(null);
-    if (!from && e.dataTransfer.files.length) return manageIn(dest) && uploadFiles([...e.dataTransfer.files], dest);
+    if (!from && e.dataTransfer.files.length) return dest != null && manageIn(dest) && uploadFiles([...e.dataTransfer.files], dest);
     S.drag = null;
-    if (from) moveInto(from, dest);
+    if (from && dest != null) moveInto(from, dest);
   });
   t.addEventListener('dragend', () => { S.drag = null; mark(null); t.querySelectorAll('.dragging').forEach(x => x.classList.remove('dragging')); });
 }
@@ -1407,7 +1566,7 @@ function closeNote() {
 }
 
 // ---------- print and export (export.js, loaded on first use) ----------
-const canZip = () => !S.fileShare; // the owner, or a folder share (read or edit)
+const canZip = () => !S.fileShare && !S.remote; // the owner, or a folder share (read or edit)
 const tokQ = () => (S.token && !S.remote ? '&s=' + encodeURIComponent(S.token) : '');
 let exportP = null;
 const exportMod = () => (exportP ??= import('./export.js').catch(e => { exportP = null; throw e; }));
@@ -1503,9 +1662,10 @@ function pageMenu(anchor) {
 }
 function rootItems() {
   const items = [];
-  if (manageIn(S.home)) items.push(['New folder', () => createFolder(S.home)], ['New database', () => createDatabase(S.home)], ['New journal', () => createJournal(S.home)], null);
-  if (account()) items.push(['Link from another Burrow', addRemote], null);
-  if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
+  if (S.remote || manageIn(S.home)) items.push(['New folder', () => atHome('folder')], ['New database', () => atHome('database')], ['New journal', () => atHome('journal')], null);
+  if (!guest()) items.push(['Link from another Burrow', addRemote], null);
+  if (S.remote) items.push(['Export all notes (.zip)', () => atHome('export')]);
+  else if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
   return tidyItems(items);
 }
 
@@ -2198,10 +2358,12 @@ function fileCard(f, msg) {
 }
 
 // ---------- uploads ----------
-function uploadRaw(file, dir, onProgress) {
+// own: into your own notes, also from a share's page
+function uploadRaw(file, dir, onProgress, own = false) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('POST', apiPath('/api/upload?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name || 'file')));
+    const to = '/api/upload?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name || 'file');
+    x.open('POST', own ? to : apiPath(to));
     x.setRequestHeader('X-Requested-With', 'burrow');
     if (S.token && !S.remote) x.setRequestHeader('X-Burrow-Share', S.token);
     const t = file.type && !/^(multipart\/|application\/x-www-form-urlencoded)/i.test(file.type) ? file.type : 'application/octet-stream';
@@ -2232,23 +2394,23 @@ function progressToast() {
 }
 
 let picker = null;
-function pickUpload(dir) {
-  if (!manageIn(dir)) return;
+function pickUpload(dir, own = false) {
+  if (!own && !manageIn(dir)) return;
   if (picker) picker.remove();
-  picker = el('input', { type: 'file', multiple: true, hidden: true, onchange: () => { const fs = [...picker.files]; picker.remove(); picker = null; if (fs.length) uploadFiles(fs, dir); } });
+  picker = el('input', { type: 'file', multiple: true, hidden: true, onchange: () => { const fs = [...picker.files]; picker.remove(); picker = null; if (fs.length) uploadFiles(fs, dir, own); } });
   document.body.append(picker);
   picker.click();
 }
 
-async function uploadFiles(files, dir) {
-  if (!manageIn(dir) || !files.length) return;
+async function uploadFiles(files, dir, own = false) {
+  if ((!own && !manageIn(dir)) || !files.length) return;
   const p = progressToast(), done = [], total = files.reduce((a, f) => a + (f.size || 0), 0) || 1;
   let sent = 0;
   for (const [i, f] of files.entries()) {
     const label = files.length > 1 ? `Uploading ${i + 1} of ${files.length} · ${f.name}` : `Uploading “${f.name}”`;
     p.set(label, sent / total);
     try {
-      done.push(await uploadRaw(f, dir, frac => p.set(label + ' · ' + Math.round(frac * 100) + '%', (sent + frac * f.size) / total)));
+      done.push(await uploadRaw(f, dir, frac => p.set(label + ' · ' + Math.round(frac * 100) + '%', (sent + frac * f.size) / total), own));
     } catch (e) {
       if (e.status !== 401) toast(e.message, 'err');
       if (e.status === 401 || e.status === 403) break;
@@ -2257,6 +2419,7 @@ async function uploadFiles(files, dir) {
   }
   p.done();
   if (!done.length) return;
+  if (own) { loadSide(); return toast(done.length === 1 ? `Uploaded “${done[0].name}” to your notes` : `Uploaded ${done.length} files to your notes`); }
   if (dir) toggleDir(dir, true);
   try { await loadTree(); } catch (e) { toastErr(e); }
   const where = dir ? ` to “${base(dir)}”` : '';
@@ -2372,8 +2535,10 @@ function commitTitle() {
 // ---------- inbox (inbox.js): mentions and reminders; @mentions in pages ----------
 const IBC = {
   el, I, api, toastErr, placePop, closePop, popEl: () => pop && pop.el,
-  openPage: p => openPath(p),
+  openPage: p => openIn('', p), openUrl,
   badge(n) {
+    if (n > (IBC.last ?? n)) loadSide(); // perhaps something new shared with you
+    IBC.last = n;
     if (!U.inboxCount) return;
     U.inboxCount.hidden = !n; U.inboxCount.textContent = n > 99 ? '99+' : String(n);
     U.inboxBtn.setAttribute('aria-label', n ? `Inbox, ${n} unread` : 'Inbox');
@@ -2383,7 +2548,7 @@ const IBC = {
 // known from page to page (they rarely change), so a mention shows by name at once on the next page.
 const PEOPLE = { list: [], names: new Map(), path: null };
 function me() {
-  if (!S.me) return null;
+  if (!S.me || S.remote) return null;
   const username = S.me.username || (owner() ? 'owner' : null);
   // named as others see them (an owner without a name is "Owner")
   return username ? { username, name: (S.me.name || '').trim() || (owner() ? 'Owner' : username) } : null;
@@ -2479,13 +2644,13 @@ let trashP = null, trashM = null;
 const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce(new URL('./trash.css', import.meta.url).href)]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
 // GET /api/trash is {retention_days, items}; older servers answered with the bare list.
 const trashItems = r => (Array.isArray(r) ? r : (r && Array.isArray(r.items) ? r.items : []));
-const trashButton = () => (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => openTrash() }, el('span', { html: I.trash }), 'Trash',
+const trashButton = () => (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => (S.remote ? go('', TRASH) : openTrash()) }, el('span', { html: I.trash }), 'Trash',
   U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' })));
 async function trashCount(list) {
   if (!U.trashCount) return;
   let n;
-  // a connected Burrow from before 0.20.0 has no trash for others
-  try { n = trashItems(list || await api('GET', '/api/trash')).length; } catch (e) { if (S.remote && e.status === 403) U.trashBtn.hidden = true; return; }
+  // the sidebar's is always your own trash, also while a share's is open
+  try { n = trashItems((!S.remote && list) || await (S.remote ? mine : api)('GET', '/api/trash')).length; } catch { return; }
   if (!U.trashCount) return;
   U.trashCount.textContent = n ? String(n) : '';
   U.trashCount.hidden = !n;
@@ -2513,7 +2678,7 @@ async function openTrash(route) {
   if (!S.token) setShareBar(null);
   trashCrumbs([{ text: 'Trash' }]);
   S.inTrash = true; U.trash.hidden = false;
-  U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page');
+  if (!S.remote) { U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page'); }
   // Opened from the sidebar: one new history entry for the list (no hashchange round trip).
   if (!route) { route = { id: null }; if (!trashRoute()) history.pushState(null, '', '#/' + TRASH); }
   markActive(); closeSide();
@@ -2535,6 +2700,7 @@ function trashCrumbs(cs) {
     i < cs.length - 1 && c.hash
       ? el('a.crumb.back', { href: c.hash, text: c.text, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); trashM && trashM.go(c.hash); } })
       : el('span.crumb' + (i === cs.length - 1 ? '.last' : ''), { text: c.text })]));
+  if (S.remote) U.crumbs.prepend(el('span.crumb', { text: fromName(S.from) }), el('span.sep', { text: '/' }));
   document.title = cs[cs.length - 1].text + (cs.length > 1 ? ' · Trash' : '') + ' · Burrow';
 }
 // Show a restored folder in the sidebar.
@@ -2659,16 +2825,18 @@ async function createNamed(name) {
   } catch (e) { toastErr(e); }
 }
 const NAV = {
-  el, I, api, toastErr, lsGet, lsSet, isMac, nodeIcon,
-  nodes: () => S.nodes, cur: () => cur, dir: curDir, recent: () => lsGet('recent', []),
-  canCreate: () => manageIn(curDir()),
-  go: n => (n.dir ? revealFolder(n.path) : openPath(n.path)),
-  create: createNamed, openAt,
+  // on a share these are still your own notes; the share's pages come with remoteSearch and remotePages
+  el, I, api: (...a) => (S.remote ? mine : api)(...a), toastErr, isMac, nodeIcon,
+  lsGet: (k, d) => (S.remote ? lsGetIn('', k, d) : lsGet(k, d)), lsSet: (k, v) => (S.remote ? lsSetIn('', k, v) : lsSet(k, v)),
+  nodes: () => (S.remote ? S.own?.nodes || new Map() : S.nodes), cur: () => (S.remote ? null : cur), dir: () => (S.remote ? '' : curDir()), recent: () => NAV.lsGet('recent', []),
+  canCreate: () => !S.remote && manageIn(curDir()),
+  go: n => (S.remote ? openIn('', n.path) : n.dir ? revealFolder(n.path) : openPath(n.path)),
+  create: createNamed, openAt: (p, at) => (S.remote ? go('', p) : openAt(p, at)),
   search: q => openSearch(q),
   // at home: the shares from connected Burrows, searched; and their pages, for the switcher
-  remoteSearch: q => (account() && (S.remotes || []).length ? api('GET', '/api/remote-search?q=' + encodeURIComponent(q)).catch(() => []) : Promise.resolve([])),
-  remotePages: () => (account() && (S.remotes || []).length ? remotePages() : Promise.resolve([])),
-  openRemote: (id, path) => { location.href = '/r/' + id + (path ? '#/' + encPath(path) : ''); },
+  remoteSearch: q => (!guest() && (S.remotes || []).length ? api('GET', '/api/remote-search?q=' + encodeURIComponent(q)).catch(() => []) : Promise.resolve([])),
+  remotePages: () => (!guest() && (S.remotes || []).length ? remotePages() : Promise.resolve([])),
+  openRemote: (id, path) => (path ? openIn(id, path) : go(id)),
 };
 let rpCache = null;
 function remotePages() {
@@ -2719,7 +2887,7 @@ window.addEventListener('keydown', e => {
   } else if (e.altKey && !e.ctrlKey && !e.shiftKey && e.metaKey === isMac && (e.keyCode === 78 || e.keyCode === 84)) { // N, T
     e.preventDefault();
     if (e.repeat || document.querySelector('dialog[open]')) return;
-    if (e.keyCode === 84) openToday(); else if (manageIn(S.home)) createNote(S.home);
+    if (e.keyCode === 84) atHome('today'); else if (S.remote || manageIn(S.home)) atHome('page');
   } else if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey === !isMac && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.defaultPrevented && !typingIn(e.target) && !document.querySelector('dialog[open]') && U.daybar?.offsetParent) {
     e.preventDefault();
     if (!e.repeat) U.daybar.querySelectorAll('.day-step')[e.key === 'ArrowLeft' ? 0 : 1]?.click();

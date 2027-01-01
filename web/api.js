@@ -7,12 +7,12 @@ import { setOffline } from './offline.js';
 let authLost, teardown, showInvalid;
 export const useInApi = app => { ({ authLost, teardown, showInvalid } = app); };
 
-// noShare: as the signed-in account, not as the link this page is on (claiming it)
+// noShare: as the signed-in account on its own notes, not as the share this page is on
 export async function api(method, url, body, { noShare = false } = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (S.token && !S.remote && !noShare) headers['X-Burrow-Share'] = S.token;
-  url = apiPath(url);
+  if (!noShare) url = apiPath(url);
   let r;
   try {
     r = await fetch(url, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });

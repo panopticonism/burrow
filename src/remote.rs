@@ -22,6 +22,7 @@ use crate::auth::{SessionKind, now, random_hex};
 use crate::error::{ApiError, ApiResult, J};
 use crate::fed::{self, CallErr, Peer};
 use crate::notes::atomic_write;
+use crate::notify::FromPeer;
 
 /// Most links one account keeps.
 const MAX: usize = 500;
@@ -173,7 +174,7 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
             "add" => {
                 let (base, token) = parse_link(&b.url).map_err(ApiError::bad)?;
                 let peers = st.fed.peers();
-                let Some(peer) = peers.iter().find(|p| p.url == base) else {
+                let Some(peer) = peers.iter().rev().find(|p| p.url == base) else {
                     return Err(ApiError::bad(format!("{base} isn’t connected to this Burrow. Its owner and yours connect them first, in Settings → Connected Burrows.")));
                 };
                 if let Some(r) = st.remote.list.lock().unwrap().iter().find(|r| r.account == me && r.peer == peer.id && r.token == token) {
@@ -261,7 +262,7 @@ pub fn offered(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<
         [one, rest @ ..] => format!("{one} and {} more", rest.len()),
     };
     let who = format!("{from} · {}", fed::burrow_label(&peer.name));
-    crate::notify::deliver_remote(st, &account, "share", &title, "", &format!("/r/{id}"), &who);
+    crate::notify::deliver_remote(st, &account, "share", FromPeer { title: &title, text: "", url: &format!("/r/{id}"), who: &who, when: None, at: args["at"].as_u64() });
     Ok(json!({ "ok": true }))
 }
 
@@ -324,16 +325,21 @@ pub async fn search_all(State(st): State<Arc<AppState>>, headers: HeaderMap, Raw
     .await
 }
 
-/// `GET /api/remote-pages`: the trees of the caller's shares from connected Burrows (for the
-/// quick switcher).
+/// `GET /api/remote-pages`: the caller's shares from connected Burrows, each with its tree and
+/// share-info (for the sidebar and the quick switcher).
 pub async fn pages_all(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let me = account(&st, &headers)?;
     blocking(move || {
         let peers = st.fed.peers();
-        let out: Vec<Value> = ask_all(&st, &me, "/api/tree", "")
+        let (trees, infos) = std::thread::scope(|sc| {
+            let infos = sc.spawn(|| ask_all(&st, &me, "/api/share-info", ""));
+            (ask_all(&st, &me, "/api/tree", "all=1"), infos.join().unwrap_or_default())
+        });
+        let out: Vec<Value> = trees
             .into_iter()
             .map(|(r, b)| {
                 let mut v = about(&r, &peers);
+                v["info"] = infos.iter().find(|(i, _)| i.id == r.id).map_or(Value::Null, |(_, i)| i.clone());
                 v["tree"] = b;
                 v
             })
@@ -350,7 +356,7 @@ pub fn notified(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result
     // only for something they have from that Burrow
     let r = st.remote.list.lock().unwrap().iter().find(|r| r.peer == peer.id && r.token == token && r.account == account).cloned().ok_or((404, "not shared".to_string()))?;
     let kind = match args["kind"].as_str() {
-        Some(k @ ("mention" | "comment")) => k,
+        Some(k @ ("mention" | "comment" | "reminder")) => k,
         _ => return Err((400, "bad kind".into())),
     };
     let path = args["path"].as_str().unwrap_or("");
@@ -364,7 +370,8 @@ pub fn notified(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result
     };
     let title = fed::person_name(args["title"].as_str().unwrap_or(""));
     let text: String = args["text"].as_str().unwrap_or("").chars().take(500).collect();
-    crate::notify::deliver_remote(st, &account, kind, &title, &text, &url, &who);
+    let when = args["when"].as_str().filter(|_| kind == "reminder").map(|w| w.chars().take(16).collect());
+    crate::notify::deliver_remote(st, &account, kind, FromPeer { title: &title, text: &text, url: &url, who: &who, when, at: args["at"].as_u64() });
     Ok(json!({ "ok": true }))
 }
 
@@ -442,8 +449,10 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     let download = query.split('&').any(|kv| kv == "download=1");
     // who it is, for their name next to edits and comments there
     let (username, who) = who(&st, &me);
+    // (reminders set there are due in our account's time zone)
+    let tz = (method != Method::GET).then(|| crate::notify::own_zone(&st, &me)).flatten();
     let args = json!({
-        "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who, "username": username, "account": me,
+        "tz": tz, "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who, "username": username, "account": me,
         "etag": headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).filter(|_| rest == "file"),
         "type": headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json"),
         "body": (!body.is_empty()).then(|| crate::push::b64e(&body)),
@@ -834,6 +843,156 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(bo.remote.list.lock().unwrap().is_empty());
+    }
+
+    /// Anna's and Bo's Burrows, connected: each one's state, address and owner's cookie. `hidden`: Anna's
+    /// can't reach Bo's.
+    async fn pair(files: &[(&str, &str)], hidden: bool) -> [(Arc<AppState>, String, String); 2] {
+        let ((anna, anna_url), (bo, bo_url)) = (server("Anna", files).await, server("Bo", &[]).await);
+        anna.users.lock().unwrap().owner.username = Some("anna".into());
+        bo.users.lock().unwrap().owner.username = Some("bo".into());
+        let (a2, au) = (anna.clone(), anna_url.clone());
+        let invite = tokio::task::spawn_blocking(move || crate::fed::test_invite(&a2, &au)).await.unwrap();
+        let (b2, bu) = (bo.clone(), if hidden { String::new() } else { bo_url.clone() });
+        tokio::task::spawn_blocking(move || crate::fed::test_join(&b2, &invite, &bu)).await.unwrap();
+        [(anna, anna_url), (bo, bo_url)].map(|(st, url)| {
+            let ck = format!("{}={}", crate::auth::SESSION_COOKIE, st.new_session(SessionKind::Owner));
+            (st, url, ck)
+        })
+    }
+
+    async fn ask(url: &str, ck: &str, method: &str, path: &str, body: Value) -> Value {
+        let (s, _, b) = req(url, method, path, &[("Cookie", ck)], &if body.is_null() { String::new() } else { body.to_string() }).await;
+        assert_eq!(s, 200, "{method} {path}: {}", String::from_utf8_lossy(&b));
+        serde_json::from_slice(&b).unwrap()
+    }
+
+    /// The kinds in an inbox, once it holds `n` notices (or after two seconds).
+    async fn kinds(url: &str, ck: &str, n: usize) -> Vec<String> {
+        let mut got = Vec::new();
+        for _ in 0..100 {
+            got = ask(url, ck, "GET", "/api/inbox", Value::Null).await["items"].as_array().unwrap().iter().map(|n| n["kind"].as_str().unwrap().to_string()).collect();
+            if got.len() >= n { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        got
+    }
+
+    #[tokio::test]
+    async fn a_reminder_goes_to_who_set_it_there_in_their_time_zone() {
+        let [(anna, anna_url, ack), (_bo, bo_url, bck)] = pair(&[("Trips/Rome.md", "# Rome\n")], false).await;
+        std::fs::write(anna.root.join(".burrow/reminders.json"), r#"{"since":1}"#).unwrap();
+        let link = ask(&anna_url, &ack, "POST", "/api/shares", json!({ "path": "Trips", "perm": "edit" })).await["token"].as_str().unwrap().to_string();
+        let id = ask(&bo_url, &bck, "POST", "/api/remote", json!({ "op": "add", "url": format!("{anna_url}/s/{link}") })).await["id"].as_str().unwrap().to_string();
+        assert_eq!(kinds(&anna_url, &ack, 1).await, ["claimed"]);
+        // now, where Bo is: still hours away for Anna's server
+        ask(&bo_url, &bck, "POST", "/api/inbox", json!({ "op": "tz", "tz": "Pacific/Kiritimati" })).await;
+        let when = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::get("Pacific/Kiritimati").unwrap()).strftime("%Y-%m-%d %H:%M").to_string();
+        let note = format!("/api/remote/{id}/note");
+        let v = ask(&bo_url, &bck, "GET", &format!("{note}?path=Trips/Rome.md"), Value::Null).await["version"].clone();
+        ask(&bo_url, &bck, "PUT", &note, json!({ "path": "Trips/Rome.md", "content": format!("# Rome\n- [ ] Book it ⏰ {when}\n"), "version": v })).await;
+        let a2 = anna.clone();
+        assert_eq!(tokio::task::spawn_blocking(move || crate::notify::tick(&a2)).await.unwrap(), 1);
+        assert_eq!(kinds(&bo_url, &bck, 1).await, ["reminder"]);
+        let n = ask(&bo_url, &bck, "GET", "/api/inbox", Value::Null).await["items"][0].clone();
+        assert_eq!((n["when"].as_str(), n["title"].as_str(), n["url"].as_str()), (Some(when.as_str()), Some("Rome"), Some(format!("/r/{id}#/Trips/Rome.md").as_str())));
+        assert_eq!(kinds(&anna_url, &ack, 1).await, ["claimed"], "not Anna's");
+    }
+
+    #[tokio::test]
+    async fn a_burrow_that_joined_without_an_address_only_receives() {
+        let [(anna, anna_url, ack), (bo, bo_url, bck)] = pair(&[("Trips/Rome.md", "# Rome\n")], true).await;
+        let peer = anna.fed.peers()[0].clone();
+        assert_eq!(peer.url, "");
+        let lookup = |who: &'static str| ask(&anna_url, &ack, "POST", "/api/users/lookup", json!({ "username": who }));
+        crate::line::start(&bo);
+        for _ in 0..100 {
+            if anna.fed.peers()[0].owner.is_some() && anna.fed.line.is_open(&peer.id) { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // its owner can be shared with by username; nobody else there is given away
+        assert_eq!(lookup("bo").await["remote"][0]["name"], "Bo");
+        let v = lookup("kim").await;
+        assert_eq!((&v["remote"], &v["away"], &v["private"]), (&json!([]), &json!([]), &json!(["Bo’s Burrow"])));
+        let s = ask(&anna_url, &ack, "POST", "/api/shares", json!({ "to_remote": { "peer": peer.id, "username": "bo" }, "name": "Bo", "perm": "edit", "items": [{ "path": "Trips", "perm": "edit" }] })).await;
+        assert_eq!(kinds(&bo_url, &bck, 1).await, ["share"]);
+        // he opens and edits it, and a mention reaches him
+        let id = ask(&bo_url, &bck, "GET", "/api/remote", Value::Null).await[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(ask(&bo_url, &bck, "GET", &format!("/api/remote/{id}/note?path=Trips/Rome.md"), Value::Null).await["content"], "# Rome\n");
+        let v = ask(&anna_url, &ack, "GET", "/api/note?path=Trips/Rome.md", Value::Null).await["version"].clone();
+        ask(&anna_url, &ack, "PUT", "/api/note", json!({ "path": "Trips/Rome.md", "content": "# Rome\n\n@bo which day?\n", "version": v })).await;
+        assert_eq!(kinds(&bo_url, &bck, 2).await, ["mention", "share"]);
+        // Anna's Burrow is refused everything, even with the pair key and Bo's address
+        let mut reach = peer.clone();
+        reach.url = bo_url.clone();
+        for op in ["hello", "lookup", "offer", "notify", "claim", "api", "collect", "bye"] {
+            let (p, args) = (reach.clone(), json!({ "username": "bo", "token": s["token"], "path": "/api/tree" }));
+            let r = tokio::task::spawn_blocking(move || crate::fed::call_direct(true, &p, op, args)).await.unwrap();
+            assert!(matches!(r, Err(CallErr::Refused)), "{op}");
+        }
+        assert_eq!(bo.fed.peers().len(), 1);
+        // and Bo can't share with her by mistake
+        std::fs::write(bo.root.join("Menu.md"), "Pasta").unwrap();
+        assert_eq!(ask(&bo_url, &bck, "POST", "/api/users/lookup", json!({ "username": "anna" })).await["remote"], json!([]));
+        let body = json!({ "to_remote": { "peer": peer.id, "username": "anna" }, "name": "Anna", "perm": "read", "items": [{ "path": "Menu.md", "perm": "read" }] }).to_string();
+        assert_eq!(req(&bo_url, "POST", "/api/shares", &[("Cookie", bck.as_str())], &body).await.0, 400);
+        assert!(bo.shares.lock().unwrap().is_empty());
+        // she ends the share: it leaves his sidebar
+        ask(&anna_url, &ack, "POST", "/api/shares/delete", json!({ "token": s["token"] })).await;
+        for _ in 0..100 {
+            if bo.remote.list.lock().unwrap().is_empty() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(bo.remote.list.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn notices_wait_for_a_burrow_that_is_off() {
+        for hidden in [true, false] {
+            let [(anna, anna_url, ack), (bo, bo_url, bck)] = pair(&[("Trips/Rome.md", "# Rome\n")], hidden).await;
+            let pid = anna.fed.peers()[0].id.clone();
+            let link = ask(&anna_url, &ack, "POST", "/api/shares", json!({ "path": "Trips", "perm": "edit" })).await["token"].as_str().unwrap().to_string();
+            ask(&bo_url, &bck, "POST", "/api/remote", json!({ "op": "add", "url": format!("{anna_url}/s/{link}") })).await;
+            // it collected before, and doesn't now
+            let peer = anna.fed.peer(&pid).unwrap();
+            drop(tokio::time::timeout(std::time::Duration::from_millis(20), anna.fed.line.hold(&anna, &peer, 0)).await);
+            for line in ["@bo Monday?", "", "@bo Tuesday?"] {
+                let n = ask(&anna_url, &ack, "GET", "/api/note?path=Trips/Rome.md", Value::Null).await;
+                ask(&anna_url, &ack, "PUT", "/api/note", json!({ "path": "Trips/Rome.md", "content": format!("# Rome\n{line}\n"), "version": n["version"] })).await;
+            }
+            assert!(kinds(&bo_url, &bck, 0).await.is_empty());
+            // kept on disk, over a restart
+            let kept = crate::line::Line::load(anna.root.join(".burrow/fed-queue.json"));
+            assert!(kept.collects(&pid));
+            assert_eq!(std::fs::read_to_string(anna.root.join(".burrow/fed-queue.json")).unwrap().matches("@bo").count(), 2);
+            crate::line::start(&bo);
+            assert_eq!(kinds(&bo_url, &bck, 2).await, ["mention", "mention"]);
+            let items = ask(&bo_url, &bck, "GET", "/api/inbox", Value::Null).await["items"].clone();
+            assert!(items[0]["text"].as_str().unwrap().contains("Tuesday") && items[1]["text"].as_str().unwrap().contains("Monday"), "{items}");
+            // once it has them they're gone from the queue, and don't come again
+            for _ in 0..100 {
+                if !std::fs::read_to_string(anna.root.join(".burrow/fed-queue.json")).unwrap().contains("@bo") { break }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(!std::fs::read_to_string(anna.root.join(".burrow/fed-queue.json")).unwrap().contains("@bo"));
+            assert_eq!(kinds(&bo_url, &bck, 3).await.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn two_burrows_with_the_same_address_both_stay_connected() {
+        let (anna, anna_url) = server("Anna", &[]).await;
+        let mut joined = Vec::new();
+        for name in ["Bo", "Liv"] {
+            let (st, _) = server(name, &[]).await;
+            let (a2, au, s2) = (anna.clone(), anna_url.clone(), st.clone());
+            let p = tokio::task::spawn_blocking(move || crate::fed::test_join(&s2, &crate::fed::test_invite(&a2, &au), "http://localhost:8080")).await.unwrap();
+            joined.push((st, p));
+        }
+        assert_eq!(anna.fed.peers().len(), 2);
+        for (st, p) in joined {
+            tokio::task::spawn_blocking(move || crate::fed::call(&st, &p, "hello", Value::Null).unwrap()).await.unwrap();
+        }
     }
 
     #[test]

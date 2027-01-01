@@ -355,11 +355,10 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
             crate::fed::CallErr::Remote(404, _) => nobody(),
             e => ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e.message(&peer)),
         };
-        let found = crate::fed::call(&st2, &peer, "lookup", json!({ "username": username })).map_err(failed)?;
-        if found["exists"] != json!(true) {
-            return Err(nobody());
+        if peer.receives {
+            return Err(ApiError::bad(format!("The connection to {} is one-way: they share with you, not the other way.", crate::fed::burrow_label(&peer.name))));
         }
-        let account = crate::fed::account_id(&found);
+        let (account, _) = crate::fed::find_person(&st2, &peer, &username, false).map_err(failed)?.ok_or_else(nobody)?;
         let with_them = |s: &Share| match (&s.to_account, &account) {
             (Some(a), Some(b)) => a == b,
             _ => s.to_remote.as_deref() == Some(username.as_str()),
@@ -395,7 +394,9 @@ async fn create_remote(st: Arc<AppState>, c: Caller, scope: Scope, b: NewShare) 
         let s = out.ok_or_else(ApiError::internal)?;
         // their Burrow puts it in their sidebar, and tells them
         let offer = json!({ "token": s.token, "username": username, "account": s.to_account, "from": from, "items": labels, "perm": s.perm });
-        if let Err(e) = crate::fed::call(&st2, &peer, "offer", offer) {
+        if peer.url.is_empty() {
+            crate::fed::tell(&st2, peer.clone(), "offer", offer);
+        } else if let Err(e) = crate::fed::call(&st2, &peer, "offer", offer) {
             update_shares(&st2, |v| {
                 match before {
                     Some(items) => v.iter_mut().filter(|x| x.token == s.token).for_each(|x| x.items = items.clone()),
@@ -734,27 +735,39 @@ pub async fn lookup(State(st): St, headers: HeaderMap, J(b): J<LookupBody>) -> A
             None => json!({ "exists": false }),
         }
     };
-    // the same username on connected Burrows (each asked once; one that doesn't answer is left out)
+    // the same username on connected Burrows (each asked once; `away`: those that couldn't be reached;
+    // `private`: one-way ones, which aren't asked)
     if st.fed.peers().is_empty() {
         return Ok(Json(v));
     }
     let st2 = st.clone();
     let t2 = typed.clone();
-    v["remote"] = blocking(move || {
-        let mut out = Vec::new();
+    let (found, away, private) = blocking(move || {
+        let (mut out, mut away, mut private) = (Vec::new(), Vec::new(), Vec::new());
         if crate::users::clean_username(&t2).is_ok_and(|u| u == t2) {
-            for (p, r) in crate::fed::ask_peers(&st2, "lookup", &json!({ "username": t2 })) {
-                if let Ok(r) = r
-                    && r["exists"] == json!(true)
-                {
-                    let name = crate::fed::person_name(r["name"].as_str().unwrap_or(""));
-                    out.push(json!({ "peer": p.id, "burrow": crate::fed::burrow_label(&p.name), "username": t2, "name": if name.is_empty() { t2.clone() } else { name } }));
+            let peers: Vec<_> = st2.fed.peers().into_iter().filter(|p| !p.receives).collect();
+            let st = &*st2;
+            let t = t2.as_str();
+            let asked: Vec<_> = std::thread::scope(|sc| {
+                let hs: Vec<_> = peers.into_iter().map(|p| sc.spawn(move || { let r = crate::fed::find_person(st, &p, t, true); (p, r) })).collect();
+                hs.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            for (p, r) in asked {
+                let burrow = crate::fed::burrow_label(&p.name);
+                match r {
+                    Ok(Some((_, name))) => out.push(json!({ "peer": p.id, "burrow": burrow, "username": t2, "name": if name.is_empty() { t2.clone() } else { name } })),
+                    Err(crate::fed::CallErr::Unreachable(_)) if p.url.is_empty() => private.push(burrow),
+                    Err(crate::fed::CallErr::Unreachable(_)) => away.push(burrow),
+                    _ => {}
                 }
             }
         }
-        Ok(json!(out))
+        Ok((out, away, private))
     })
     .await?;
+    v["remote"] = json!(found);
+    v["away"] = json!(away);
+    v["private"] = json!(private);
     Ok(Json(v))
 }
 

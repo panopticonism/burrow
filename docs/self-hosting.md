@@ -120,6 +120,7 @@ notes/
     ├── sessions.json          # logins (tokens as SHA-256 hashes)
     ├── mcp.json               # Claude connections (tokens as SHA-256 hashes)
     ├── peers.json             # connected Burrows and open invites
+    ├── fed-queue.json         # mentions, reminders and shares a connected Burrow hasn't collected yet
     ├── remote-shares.json     # links from connected Burrows added here
     ├── password               # only if generated
     └── migrations/            # originals saved by `migrate --apply`

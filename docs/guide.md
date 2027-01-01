@@ -241,6 +241,8 @@ Two people who each run a Burrow can share with each other. The owners connect t
 1. One owner opens **Settings → Connected Burrows → Invite**, checks the address the other Burrow reaches theirs at, and sends the invite (`burrow-pair:https://…`) in a message. It works once, for a day. The address can start with `http://` or `https://`, and a self-signed certificate is fine: the two Burrows encrypt and check everything themselves.
 2. The other owner pastes it under **Join with an invite**. Both Burrows now list each other, and **⋯ → Disconnect** on either side ends it for both.
 
+Leave out your Burrow's address when joining and the connection is **one-way**: they share with you, and nothing goes the other way. Mentions, comments and reminders work as usual.
+
 If a Burrow gets a new address (or moves from http to https), its owner clicks **Did this Burrow move to a new address?** (under the list) to tell the connected ones; their owners see the new address and click **Use the new address**. An owner can also change it themselves with **⋯ → Change its address**. Either way the other Burrow has to answer at the new address with the key the two agreed on, so the connection can't be moved to some other server.
 
 Then you can share with someone who has an account on the other Burrow: in **Share**, type their username and press Enter. Burrow asks the connected Burrows too, and shows who it found and where ("@bo · Bo's Burrow"); if the username is taken here as well, you pick which one. What you share shows up in their sidebar under **From other Burrows** and in their **Inbox** ("Anna shared Rome with you"). There's no link to send, and none that opens in a browser. Sharing more with them adds to it, and **Remove** in your Sharing list takes it out of their sidebar.
@@ -257,9 +259,9 @@ Pages from other Burrows work like your own in most ways:
 - **Search** and the **quick switcher** find them too, under "From Anna's Burrow".
 - You can add them to your **Favorites**.
 - You can **comment** on them. Edits and comments show there as "Bo · Bo's Burrow".
-- **Mentions** reach across: when Anna types `@bo` on a page she shares with Bo's account, or in a comment on it, Bo gets it in his Inbox (and as a push notification), and it opens the page in his Burrow. The `@` picker lists him as "@bo · Bo's Burrow". Accounts on your own Burrow come first if a username is taken in both.
+- **Mentions** reach across: when Anna types `@bo` on a page she shares with Bo's account, or in a comment on it, Bo gets it in his Inbox (and as a push notification), and it opens the page in his Burrow. If his Burrow is off, it gets there once it's back. A reminder Bo sets on her page comes to him, in his time zone. The `@` picker lists him as "@bo · Bo's Burrow". Accounts on your own Burrow come first if a username is taken in both.
 
-Burrows connect over plain http for now, so connect ones on your home network or tailnet. Offline copies leave pages from other Burrows out for now, and uploads to them are limited to 5 MB.
+Offline copies leave pages from other Burrows out for now, and uploads to them are limited to 5 MB.
 
 ## Connect Claude
 
