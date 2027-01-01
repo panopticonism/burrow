@@ -213,4 +213,51 @@ test('the + under a table is clear of the next line, and showing it moves nothin
   await app.shot('plus')
 })
 
+test('keys for whole blocks: move with what’s nested, duplicate, turn into a heading and back', async () => {
+  const turn = app.mod === 'meta' ? 'meta alt' : 'ctrl shift'
+  app.write('Blocks.md', '- one\n  - inner\n- two\n- three\n\nlast\n')
+  await app.go('Blocks.md', { fresh: true })
+  await app.caretAfter('on')
+  await app.key('ArrowDown', 'alt')
+  await saved('Blocks.md', '- two\n- one\n  - inner\n- three\n\nlast\n')
+  await app.type('X') // the caret moved along
+  await saved('Blocks.md', '- two\n- onXe\n  - inner\n- three\n\nlast\n')
+  await app.caretAfter('inner')
+  await app.key('ArrowUp', 'alt') // out of the item it's in
+  await saved('Blocks.md', '- two\n- inner\n- onXe\n- three\n\nlast\n')
+  await app.key('z', app.mod)
+  await saved('Blocks.md', '- two\n- onXe\n  - inner\n- three\n\nlast\n')
+  await app.caretAfter('two')
+  await app.key('ArrowUp', 'alt') // already first
+  await app.caretAfter('last')
+  await app.key('ArrowDown', 'alt') // already last
+  await app.key('d', app.mod)
+  await saved('Blocks.md', '- two\n- onXe\n  - inner\n- three\n\nlast\n\nlast\n')
+  await app.key('2', turn)
+  await saved('Blocks.md', '- two\n- onXe\n  - inner\n- three\n\nlast\n\n## last\n')
+  await app.key('0', turn)
+  await saved('Blocks.md', '- two\n- onXe\n  - inner\n- three\n\nlast\n\nlast\n')
+})
+
+test('block keys on a selection across blocks, in a table and in a code block', async () => {
+  const turn = app.mod === 'meta' ? 'meta alt' : 'ctrl shift'
+  app.write('Blocks 2.md', 'a1\n\nb1\n\nc1\n\n| A |\n| --- |\n| x |\n| y |\n\n```\ncode\n```\n')
+  await app.go('Blocks 2.md', { fresh: true })
+  await app.caretAfter('a1')
+  await app.key('ArrowDown', 'shift')
+  await app.key('ArrowDown', 'alt')
+  const rest = '| A |\n| --- |\n| x |\n| y |\n\n```\ncode\n```\n'
+  await saved('Blocks 2.md', 'c1\n\na1\n\nb1\n\n' + rest)
+  await app.key('1', turn)
+  await saved('Blocks 2.md', 'c1\n\n# a1\n\n# b1\n\n' + rest)
+  await app.key('z', app.mod) // one step for both
+  await saved('Blocks 2.md', 'c1\n\na1\n\nb1\n\n' + rest)
+  await app.click(cell(2, 0))
+  await app.key('d', app.mod)
+  await saved('Blocks 2.md', 'c1\n\na1\n\nb1\n\n' + rest.replace('| y |', '| x |'))
+  await app.ev(`document.querySelector('.bw-src').focus()`)
+  await app.key('ArrowUp', 'alt')
+  await saved('Blocks 2.md', 'c1\n\na1\n\nb1\n\n```\ncode\n```\n\n| A |\n| --- |\n| x |\n| x |\n')
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))

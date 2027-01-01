@@ -11,6 +11,55 @@ const GRIP = svgIcon('<circle cx="5.75" cy="3.5" r="1.15"/><circle cx="10.25" cy
 const CHEV = svgIcon('<path d="M6 4l4 4-4 4"/>', { size: 12, stroke: 1.6 })
 const NO_TURN = new Set(['table', 'hr'])
 
+// the block (and its nested lines) as a slice of the editor's flat block list
+// (or the selected blocks, when it's one of them)
+function blockSpan(ed, id) {
+  const b = ed.get(id), i = b ? ed.blocks.indexOf(b) : -1
+  if (i < 0) return null
+  const R = ed.selRange?.()
+  if (!R?.cross || R.native || i < R.s.i || i > R.e.i) return { i, end: ed.subtreeEnd(i) }
+  let end = R.e.i + 1
+  for (let k = R.s.i; k <= R.e.i; k++) end = Math.max(end, ed.subtreeEnd(k))
+  return { i: R.s.i, end }
+}
+function moveBlocks(ed, s, to, want = ed.blocks[to]?.indent ?? 0) {
+  const B = ed.blocks, root = ed.root
+  if (to >= s.i && to <= s.end) return
+  // a move isn't an edit of the text: the caret and selection stay where they were (or nowhere)
+  const had = root.contains(document.activeElement) ? ed.selState?.() : null
+  ed.record()
+  const seg = B.splice(s.i, s.end - s.i), at = to > s.i ? to - seg.length : to
+  const prev = B[at - 1]
+  want = Math.max(0, Math.min(want, prev ? prev.indent + 1 : 0))
+  const d = want - seg[0].indent
+  for (const x of seg) x.indent = Math.max(0, x.indent + d)
+  B.splice(at, 0, ...seg)
+  ed.openAncestors?.(at)
+  ed.render()
+  if (had) ed.restoreSel?.(had)
+  else { document.activeElement?.blur?.(); getSelection()?.removeAllRanges() }
+  ed.changed()
+}
+// one place up (-1) or down (1): past the whole block next to it, or out of the one it's nested in
+export function stepBlocks(ed, id, d) {
+  const B = ed.blocks, s = blockSpan(ed, id)
+  if (!s || (d < 0 ? s.i === 0 : s.end >= B.length)) return
+  const ind = B[s.i].indent
+  let to = d < 0 ? s.i - 1 : s.end
+  if (d < 0) while (to > 0 && B[to].indent > ind) to--
+  const want = Math.min(ind, B[to].indent)
+  moveBlocks(ed, s, d < 0 ? to : ed.subtreeEnd(to), want)
+  ed.els.get(id)?.scrollIntoView({ block: 'nearest' })
+}
+export function duplicateBlocks(ed, id) {
+  const s = blockSpan(ed, id); if (!s) return
+  ed.record()
+  const seg = ed.blocks.slice(s.i, s.end).map(x => ({ ...structuredClone(x), id: mk().id }))
+  ed.blocks.splice(s.end, 0, ...seg)
+  ed.render({ id: seg[0].id, at: 'end' })
+  ed.changed()
+}
+
 export function attachHandle(ed) {
   const root = ed.root
   const hd = document.createElement('button')
@@ -78,17 +127,7 @@ export function attachHandle(ed) {
   document.addEventListener('keydown', onKey, true)
   addEventListener('scroll', onScroll, true)
 
-  // ---- the block (and its nested lines) as a slice of the editor's flat block list
-  // (or the selected blocks, when it's one of them)
-  const span = id => {
-    const b = ed.get(id), i = b ? ed.blocks.indexOf(b) : -1
-    if (i < 0) return null
-    const R = ed.selRange?.()
-    if (!R?.cross || R.native || i < R.s.i || i > R.e.i) return { i, end: ed.subtreeEnd(i) }
-    let end = R.e.i + 1
-    for (let k = R.s.i; k <= R.e.i; k++) end = Math.max(end, ed.subtreeEnd(k))
-    return { i: R.s.i, end }
-  }
+  const span = id => blockSpan(ed, id)
 
   // ---- drag: a line shows where it lands; dropping takes the indent of the line it lands above
   let line = null
@@ -111,25 +150,6 @@ export function attachHandle(ed) {
     if (line.hidden) return
     const r = g.el.getBoundingClientRect(), left = r.left + (parseFloat(getComputedStyle(g.el).paddingLeft) || 0), rr = root.getBoundingClientRect()
     Object.assign(line.style, { left: Math.round(left) + 'px', width: Math.max(40, Math.round(rr.right - left)) + 'px', top: Math.round(g.y - 1) + 'px' })
-  }
-  function moveTo(s, to) {
-    const B = ed.blocks
-    if (to >= s.i && to <= s.end) return
-    // a move isn't an edit of the text: the caret and selection stay where they were (or nowhere)
-    const had = root.contains(document.activeElement) ? ed.selState?.() : null
-    ed.record()
-    let want = to < B.length ? B[to].indent : 0
-    const seg = B.splice(s.i, s.end - s.i), at = to > s.i ? to - seg.length : to
-    const prev = B[at - 1]
-    want = Math.max(0, Math.min(want, prev ? prev.indent + 1 : 0))
-    const d = want - seg[0].indent
-    for (const x of seg) x.indent = Math.max(0, x.indent + d)
-    B.splice(at, 0, ...seg)
-    ed.openAncestors?.(at)
-    ed.render()
-    if (had) ed.restoreSel?.(had)
-    else { document.activeElement?.blur?.(); getSelection()?.removeAllRanges() }
-    ed.changed()
   }
   // pressing the handle never starts a text selection or takes the focus (Safari needs mousedown too)
   hd.addEventListener('mousedown', e => e.preventDefault())
@@ -157,7 +177,7 @@ export function attachHandle(ed) {
       document.body.classList.remove('bw-dragging-block')
       line?.remove(); line = null
       busy = false
-      if (drag) { hd.hidden = true; if (ev.type === 'pointerup' && g && s) moveTo(s, g.to) }
+      if (drag) { hd.hidden = true; if (ev.type === 'pointerup' && g && s) moveBlocks(ed, s, g.to) }
       else if (ev.type === 'pointerup') openMenu(id)
     }
     hd.addEventListener('pointermove', move); hd.addEventListener('pointerup', end); hd.addEventListener('pointercancel', end)
@@ -196,7 +216,7 @@ export function attachHandle(ed) {
         const sub = document.createElement('span'); sub.className = 'bw-hm-sub'; sub.innerHTML = CHEV
         el.append(button('Turn into', turnInto, 'has-sub', null, sub))
       }
-      el.append(button('Duplicate', () => { closeMenu(); duplicate(id) }))
+      el.append(button('Duplicate', () => { closeMenu(); duplicateBlocks(ed, id) }))
       // a synced copy of this block (with what's nested under a list item, or a heading's section), to paste on other pages
       if (ed.linkOpts?.syncRef && (ID_TYPES.has(b.type) || ID_AFTER.has(b.type) || (HEADINGS.includes(b.type) && !(b.indent > 0) && inlineToText(b.text).trim()))) {
         el.append(button('Copy as synced block', async e => {
@@ -238,14 +258,6 @@ export function attachHandle(ed) {
     el.style.left = Math.round(Math.max(8, Math.min(r.left, innerWidth - w - 8))) + 'px'
     el.style.top = Math.round(r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + 'px'
     document.addEventListener('pointerdown', outside, true)
-  }
-  function duplicate(id) {
-    const s = span(id); if (!s) return
-    ed.record()
-    const seg = ed.blocks.slice(s.i, s.end).map(x => ({ ...structuredClone(x), id: mk().id }))
-    ed.blocks.splice(s.end, 0, ...seg)
-    ed.render({ id: seg[0].id, at: 'end' })
-    ed.changed()
   }
   function remove(id) {
     const s = span(id); if (!s) return
