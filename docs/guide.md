@@ -177,7 +177,7 @@ The clock button next to **Share** opens a page's history: earlier versions grou
 
 Deleted pages, folders and files go to the **Trash** (empty folders and databases are just deleted), where you can preview them, restore them with their history, or delete them for good.
 
-Everyone has a Trash of their own. In a folder you share, whoever can delete can also restore: they see what was deleted there since you shared it, and who deleted it. Only you can delete those for good. What was deleted from a locked folder shows once you unlock it.
+Everyone has a Trash of their own. In a folder you share, whoever can delete can also restore: they see what was deleted there since you shared it, and who deleted it. Only you can delete those for good. Pages deleted in a folder from another Burrow are under that Burrow's name at the top of the Trash. What was deleted from a locked folder shows once you unlock it.
 
 ## Install as an app
 

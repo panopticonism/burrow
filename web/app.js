@@ -203,7 +203,7 @@ async function loadSide() {
   const shares = S.remote && mine('GET', '/api/shares').then(all => { S.shared = sharedMap(all); renderTree(); }).catch(() => {});
   const others = api('GET', '/api/remote').then(async l => {
     S.remotes = l || []; renderTree();
-    keepPages(S.remotes.length ? await api('GET', '/api/remote-pages') : []); renderTree();
+    keepPages(S.remotes.length ? await api('GET', '/api/remote-pages') : []); renderTree(); trashM?.places();
   }).catch(() => {});
   await Promise.all([own, shares, others]);
 }
@@ -488,13 +488,13 @@ function setShareBar(path) {
   if (!U.shareBar) return;
   // an account's own notes aren't shared with it: the bar shows only on what others shared with you
   // (nor on Settings or with nothing open)
-  if (account()) { U.shareBar.hidden = !path || !othersAt(path) || lsGet('nosharebar', false); if (U.shareBar.hidden) return; }
+  if (!guest()) { U.shareBar.hidden = !path || !(S.remote || othersAt(path)) || lsGetIn('', 'nosharebar', false); if (U.shareBar.hidden) return; }
   const ed = S.person || inRel(path) != null ? (path ? editAt(path) : null) : S.canEdit;
   // between accounts the sharer is named ("Shared by Maja"); a link never names anyone
   const from = account() ? fromAt(path) : '';
   fill(U.shareBar, el('span', { html: ed ? I.link : I.lock }), el('span', { text: from ? 'Shared by ' : 'Shared' }), from && el('strong.sb-from', { text: from }),
     ed != null && el('span', { text: ' · ' }), ed != null && el('strong', { text: ed ? 'Can edit' : 'View only' }),
-    account() && iconBtn('close', 'Hide', () => { lsSet('nosharebar', true); setShareBar(path); toast('Hidden on all pages. You can show it again in Settings.'); }, '.sb-close'));
+    !guest() && iconBtn('close', 'Hide', () => { lsSetIn('', 'nosharebar', true); setShareBar(path); toast('Hidden on all pages. You can show it again in Settings.'); }, '.sb-close'));
 }
 // A person share's items can change while it's open (the owner adds, removes or retunes them).
 async function refreshInfo() {
@@ -905,12 +905,18 @@ function farMenu(row, anchor, at) {
     api('PUT', '/api/favorites', { paths: S.favsAll }).catch(x => toastErr(x)); renderTree();
   }]].filter(Boolean)), anchor, at);
 }
+// The trashes there are: yours, and one for each Burrow that lets you delete something
+function trashPlaces() {
+  const can = i => i && (i.items ? i.items.some(x => x.perm === 'edit' && x.is_dir) : i.perm === 'edit' && i.kind !== 'file');
+  const there = guest() ? [] : (S.remotes || []).filter(r => r.id === S.remote || can(spaceOf(r.id)?.info));
+  return there.length ? [{ text: 'Your notes', on: !S.remote, go: () => go('', TRASH) }, ...there.map(r => ({ text: fromName(r.from), on: r.id === S.remote, go: () => go(r.id, TRASH) }))] : [];
+}
 // what a whole share can do, by its Burrow's name
 function shareItems(id) {
-  const r = S.remotes.find(x => x.id === id), i = spaceOf(id)?.info; if (!r) return [];
-  const here = id === S.remote, edit = i && (i.items ? i.items.some(x => x.perm === 'edit' && x.is_dir) : i.perm === 'edit' && i.kind !== 'file');
+  const r = S.remotes.find(x => x.id === id); if (!r) return [];
+  const here = id === S.remote;
   return tidyItems([...(here && manageIn('') ? [['New page', () => createNote('')], ['New folder', () => createFolder('')], null] : []),
-    ...(edit ? [['Trash', () => (here ? openTrash() : go(id, TRASH))], null] : []), ['Remove', () => removeRemote(r), 'danger']]);
+    ['Remove', () => removeRemote(r), 'danger']]);
 }
 
 function bindTree() {
@@ -1469,7 +1475,7 @@ async function moveInto(list, dest) {
 function trashText(p) {
   if (!S.token && !othersAt(p)) return 'You can restore it from Trash in the sidebar.';
   const from = fromAt(p);
-  return `You can restore it from Trash in the sidebar, until ${from || 'the owner'} deletes it for good.`;
+  return `You can restore it from Trash in the sidebar${S.remote ? `, under ${fromName(S.from)}` : ''}, until ${from || 'the owner'} deletes it for good.`;
 }
 const emptyDb = n => n?.dir && n.children?.length === 1 && /\.base$/i.test(leadOf(n)?.path || '');
 async function del(paths) {
@@ -2678,7 +2684,7 @@ async function openTrash(route) {
   if (!S.token) setShareBar(null);
   trashCrumbs([{ text: 'Trash' }]);
   S.inTrash = true; U.trash.hidden = false;
-  if (!S.remote) { U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page'); }
+  U.trashBtn.classList.add('active'); U.trashBtn.setAttribute('aria-current', 'page');
   // Opened from the sidebar: one new history entry for the list (no hashchange round trip).
   if (!route) { route = { id: null }; if (!trashRoute()) history.pushState(null, '', '#/' + TRASH); }
   markActive(); closeSide();
@@ -2721,7 +2727,7 @@ const TRASH_CTX = {
   get guest() { return !!S.token; },
   // where an item was, as the sidebar shows it
   folder: p => (inRel(parentOf(p)) ?? parentOf(p)),
-  count: list => trashCount(list),
+  count: list => trashCount(list), places: trashPlaces,
   // After a restore: the tree, bases and the count follow.
   async restored() { propsChanged(); try { await loadTree(); } catch {} },
   open: (path, isDir) => (isDir ? revealFolder(path) : setHash(path)),

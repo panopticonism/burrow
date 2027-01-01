@@ -98,6 +98,30 @@ test('what’s yours never goes to the other Burrow while its page is open', asy
   assert.equal(await all(), before)
 })
 
+test('the Shared banner closes, and the Trash has theirs beside yours', async () => {
+  const there = () => { try { return !!anna.read('Trips/Boots.md') } catch { return false } }
+  await bo.click('.row[data-space]', { text: 'Boots' })
+  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.bw-editor')?.innerText.includes('Boots')`)
+  await bo.click('.sharebar .sb-close')
+  await bo.see(`document.querySelector('.sharebar').hidden`)
+  await bo.click('.row.active .more'); await bo.click('.menu-item', { text: 'Move to trash' })
+  await bo.see(`document.querySelector('.dlg-confirm')?.innerText.includes('Trash in the sidebar, under Anna’s Burrow')`)
+  await bo.click('.dlg-confirm .danger-solid')
+  await until(() => !there())
+  await bo.click('.side-btn', { text: 'Trash' })
+  await bo.see(`location.pathname === '/' && document.querySelector('.tr-places [aria-pressed=true]')?.textContent === 'Your notes'`)
+  assert.doesNotMatch(await bo.ev(`document.querySelector('.tr-list').innerText`), /Boots/)
+  await bo.click('.tr-places button', { text: 'Anna’s Burrow' })
+  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.tr-list')?.innerText.includes('Boots')`)
+  await bo.shot('trash')
+  await bo.click('.tr-row'); await bo.click('.tr-prev .btn', { text: 'Restore' })
+  await until(() => there())
+  // still closed on the next page
+  await bo.click('.tree .row', { text: 'Norway' })
+  await bo.see(`document.querySelector('.bw-editor')?.innerText.includes('Four days') && document.querySelector('.sharebar').hidden`)
+  await bo.load()
+})
+
 test('a folder folds and unfolds the same on both sides, and Remove takes the share out', async () => {
   const norway = `[...document.querySelectorAll('.tree .name')].some(n => n.textContent === 'Norway')`
   await bo.see(norway)
