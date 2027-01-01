@@ -195,4 +195,33 @@ test('? lists the keys unless you’re typing, and ⌥F adds the page to Favorit
   await app.see(`!document.querySelector('.tree .row.in-fav')`)
 })
 
+test('keys for a new page, today in the journal used last, and the days around it', async () => {
+  const mods = app.mod === 'meta' ? 'meta alt' : 'alt', step = app.mod === 'meta' ? 'alt' : 'alt shift'
+  await app.key('t', mods)
+  await app.see(`document.querySelector('.toasts').innerText.includes('no journal yet')`)
+  for (const j of ['Diary', 'Work']) {
+    app.write(`${j}/${j}.base`, `journal: true\nfilters: file.inFolder("${j}")\nviews:\n  - type: table\n    name: Days\n`)
+    app.write(`${j}/2020-01-01.md`, 'first\n'); app.write(`${j}/2020-01-03.md`, 'third\n')
+  }
+  await app.go('Work/2020-01-03.md', { fresh: true })
+  await app.see(`!!document.querySelector('.daybar')?.offsetParent`)
+  await app.ev(`document.activeElement.blur()`)
+  await app.key('ArrowLeft', step)
+  await app.see(`document.querySelector('.title').dataset.path === 'Work/2020-01-01.md' && document.querySelector('.day-step').disabled`)
+  await app.key('ArrowLeft', step) // no earlier one
+  await app.ev(`document.querySelector('.tree .row[data-path="Work/2020-01-01.md"]')?.focus()`) // as after a click in the sidebar
+  await app.key('ArrowRight', step)
+  await app.see(`document.querySelector('.title').dataset.path === 'Work/2020-01-03.md'`)
+  await app.go('Alpha.md')
+  await app.caretAfter('fox')
+  const was = await app.text()
+  await app.key('t', mods)
+  await app.see(`/^Work\\/20[2-9]\\d-\\d\\d-\\d\\d\\.md$/.test(document.querySelector('.title').dataset.path)`)
+  await app.go('Alpha.md')
+  assert.equal(await app.text(), was)
+  await app.key('n', mods)
+  await app.see(`document.activeElement.matches('.title') && document.querySelector('.title').dataset.path === 'Untitled.md'`)
+  assert.ok(app.has('Untitled.md'))
+})
+
 test('nothing threw in the page', () => assert.deepEqual(app.errors, []))
