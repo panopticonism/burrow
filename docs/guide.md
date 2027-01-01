@@ -241,7 +241,7 @@ Two people who each run a Burrow can share with each other. The owners connect t
 1. One owner opens **Settings → Connected Burrows → Invite**, checks the address the other Burrow reaches theirs at, and sends the invite (`burrow-pair:https://…`) in a message. It works once, for a day. The address can start with `http://` or `https://`, and a self-signed certificate is fine: the two Burrows encrypt and check everything themselves.
 2. The other owner pastes it under **Join with an invite**. Both Burrows now list each other, and **⋯ → Disconnect** on either side ends it for both.
 
-Leave out your Burrow's address when joining and the connection is **one-way**: they share with you, and nothing goes the other way. Mentions, comments and reminders work as usual.
+Leave out your Burrow's address when joining and the connection is **one-way**: they share with you, and can't see anything of yours. Mentions, comments and reminders work as usual. They can share with you, the owner, by username; anyone else on your Burrow needs a link the first time.
 
 If a Burrow gets a new address (or moves from http to https), its owner clicks **Did this Burrow move to a new address?** (under the list) to tell the connected ones; their owners see the new address and click **Use the new address**. An owner can also change it themselves with **⋯ → Change its address**. Either way the other Burrow has to answer at the new address with the key the two agreed on, so the connection can't be moved to some other server.
 

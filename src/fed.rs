@@ -173,7 +173,7 @@ impl Fed {
 
     /// We have `peer`'s notices up to `n`.
     pub fn got(&self, peer: &str, n: u64) {
-        if let Err(e) = self.update(|d| d.peers.iter_mut().filter(|p| p.id == peer).for_each(|p| p.got = n)) {
+        if let Err(e) = self.update(|d| d.peers.iter_mut().filter(|p| p.id == peer).for_each(|p| p.got = p.got.max(n))) {
             eprintln!("burrow: saving what was collected: {e}");
         }
     }
@@ -851,7 +851,7 @@ fn call_in(st: &AppState, peer: &Peer, op: &str, args: Value, wait: Duration) ->
 /// Ask every peer at once: each one's answer, in the peers' order.
 pub fn ask_peers(st: &AppState, op: &str, args: &Value) -> Vec<(Peer, Result<Value, CallErr>)> {
     std::thread::scope(|sc| {
-        let hs: Vec<_> = st.fed.peers().into_iter().map(|p| sc.spawn(move || { let r = call_soon(st, &p, op, args.clone()); (p, r) })).collect();
+        let hs: Vec<_> = st.fed.peers().into_iter().filter(|p| !p.receives && !p.url.is_empty()).map(|p| sc.spawn(move || { let r = call_soon(st, &p, op, args.clone()); (p, r) })).collect();
         hs.into_iter().filter_map(|h| h.join().ok()).collect()
     })
 }
@@ -920,7 +920,17 @@ pub async fn incoming(State(st): State<Arc<AppState>>, headers: HeaderMap, body:
             let data = st.fed.line.hold(&st, &peer, c.args["got"].as_u64().unwrap_or(0)).await;
             json!({ "ok": true, "data": data })
         }
-        op => run(&st, &peer, op, c.args).await,
+        // a notice sent directly, which it may have collected already
+        op => match c.args["n"].as_u64() {
+            Some(n) if n <= peer.got => json!({ "ok": true }),
+            n => {
+                let a = run(&st, &peer, op, c.args).await;
+                if let Some(n) = n {
+                    st.fed.got(&pid, n);
+                }
+                a
+            }
+        },
     };
     let sealed = seal(&key, &aad(&[b"resp", pid.as_bytes(), c.n.as_bytes()]), &serde_json::to_vec(&answer).unwrap_or_default());
     if c.op == "bye" {
@@ -1581,6 +1591,72 @@ mod tests {
         assert_eq!((p.url.as_str(), p.moved.as_deref()), (new_url.as_str(), None));
         let (b2, p2) = (bo.clone(), p.clone());
         assert_eq!(run(move || call(&b2, &p2, "hello", Value::Null)).await.unwrap()["name"], "Anna");
+    }
+
+    /// A peer "x" of `st` whose server answers each call (op, args, how many came before) with `answer`.
+    async fn stand_in(st: &Arc<AppState>, got: u64, answer: fn(&str, &Value, usize) -> Value) -> (Peer, Arc<Mutex<Vec<String>>>) {
+        let (key, seen) = ([7u8; 32], Arc::new(Mutex::new(Vec::new())));
+        let s2 = seen.clone();
+        let app = axum::Router::new().route("/api/fed/call", axum::routing::post(move |body: Bytes| {
+            let seen = s2.clone();
+            async move {
+                let c: Call = serde_json::from_slice(&open(&key, &aad(&[b"req", b"x"]), &body).unwrap()).unwrap();
+                let i = { let mut s = seen.lock().unwrap(); s.push(c.op.clone()); s.len() - 1 };
+                seal(&key, &aad(&[b"resp", b"x", c.n.as_bytes()]), &serde_json::to_vec(&answer(&c.op, &c.args, i)).unwrap())
+            }
+        }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let p = Peer { id: "x".into(), name: "X".into(), url, key: hex(&key), created: 0, moved: None, got, receives: false, owner: None };
+        st.fed.update(|d| d.peers.push(p.clone())).unwrap();
+        (p, seen)
+    }
+
+    #[tokio::test]
+    async fn a_burrow_that_answers_at_once_every_time_is_asked_less() {
+        for (answer, most) in [
+            ((|_, _, _| json!({ "ok": true, "data": { "notices": [{ "n": 1, "op": "offer", "args": {} }] } })) as fn(&str, &Value, usize) -> Value, 1),
+            (|_, _, i| json!({ "ok": true, "data": { "notices": [{ "n": 100 + i, "op": "offer", "args": {} }] } }), 21),
+        ] {
+            let (bo, _) = server("Bo").await;
+            let (_, seen) = stand_in(&bo, 50, answer).await;
+            line::start(&bo);
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!((1..=most).contains(&seen.lock().unwrap().len()), "{}", seen.lock().unwrap().len());
+            bo.fed.drop_peer("x");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_burrow_gets_what_waited_once_its_back() {
+        let (bo, _) = server("Bo").await;
+        let (p, seen) = stand_in(&bo, 0, |op, _, _| if op == "collect" { json!({ "ok": false, "status": 404, "error": "?" }) } else { json!({ "ok": true }) }).await;
+        // (queued while it was off)
+        tell(&bo, Peer { url: String::new(), ..p }, "notify", json!({}));
+        line::start(&bo);
+        for _ in 0..100 {
+            if seen.lock().unwrap().len() > 1 { break }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*seen.lock().unwrap(), ["collect", "notify"]);
+        bo.fed.drop_peer("x");
+    }
+
+    #[tokio::test]
+    async fn a_notice_sent_directly_and_collected_counts_once() {
+        let ((anna, anna_url), (bo, bo_url)) = (server("Anna").await, server("Bo").await);
+        let (a2, b2) = (anna.clone(), bo.clone());
+        run(move || join(&b2, &make_invite(&a2, &anna_url).unwrap().0, &bo_url)).await.unwrap();
+        let p = anna.fed.peers()[0].clone();
+        bo.fed.got(&p.id, 10);
+        for (n, ok) in [(10, true), (11, false)] {
+            let p = p.clone();
+            // the offer itself is a bad one: only a known number is answered ok
+            let r = run(move || call_direct(true, &p, "offer", json!({ "n": n, "username": "nobody" }))).await;
+            assert_eq!(r.is_ok(), ok, "{n}");
+        }
+        assert_eq!(bo.fed.peers()[0].got, 11);
     }
 
     #[tokio::test]

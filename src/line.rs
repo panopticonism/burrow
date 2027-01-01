@@ -29,10 +29,12 @@ const MAX_QUEUE: usize = 500;
 /// Waits before collecting again when a Burrow can't be reached: the first, doubling up to the last.
 const FIRST_REST: Duration = Duration::from_secs(5);
 const LAST_REST: Duration = Duration::from_secs(300);
+/// Collects answered at once, in a row, before a pause.
+const BURST: u32 = 20;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Notice {
-    /// Rises within a queue, also after a backup is put back.
+    /// Rises within a queue, also when the clock is set back.
     n: u64,
     op: String,
     args: Value,
@@ -45,6 +47,9 @@ struct Queue {
     collects: bool,
     #[serde(default)]
     notices: VecDeque<Notice>,
+    /// The last `n` given out or collected.
+    #[serde(default)]
+    last: u64,
 }
 
 #[derive(Default)]
@@ -127,7 +132,8 @@ impl Line {
     fn add(&self, peer: &str, op: &str, args: Value) {
         let mut all = self.queues.lock().unwrap();
         let q = all.entry(peer.to_string()).or_default();
-        let n = q.notices.back().map_or(0, |x| x.n + 1).max(now_ms());
+        let n = q.last.saturating_add(1).max(now_ms());
+        q.last = n;
         q.notices.push_back(Notice { n, op: op.into(), args });
         while q.notices.len() > MAX_QUEUE {
             q.notices.pop_front();
@@ -141,10 +147,11 @@ impl Line {
     fn has(&self, peer: &str, got: u64) {
         let mut all = self.queues.lock().unwrap();
         let q = all.entry(peer.to_string()).or_default();
-        let before = (q.collects, q.notices.len());
+        let before = (q.collects, q.notices.len(), q.last);
         q.collects = true;
+        q.last = q.last.max(got);
         q.notices.retain(|x| x.n > got);
-        if before != (true, q.notices.len()) {
+        if before != (true, q.notices.len(), q.last) {
             self.save(&all);
         }
     }
@@ -219,7 +226,9 @@ fn flush(line: &Line, loopback: bool, peer: &Peer) {
             next
         };
         let Some(x) = next else { return };
-        match fed::call_direct(loopback, peer, &x.op, x.args) {
+        let mut args = x.args;
+        args["n"] = json!(x.n);
+        match fed::call_direct(loopback, peer, &x.op, args) {
             Ok(_) | Err(CallErr::Remote(..)) => line.sent(&peer.id, x.n),
             Err(_) => break,
         }
@@ -244,17 +253,18 @@ pub fn start(st: &Arc<AppState>) {
 }
 
 fn collect(st: &Arc<AppState>, rt: &Handle, pid: &str) {
-    let mut wait = FIRST_REST;
+    let (mut wait, mut quick) = (FIRST_REST, 0);
     while let Some(peer) = st.fed.peer(pid).filter(|p| !p.url.is_empty()) {
         let asked = Instant::now();
         match fed::call_held(st, &peer, json!({ "got": peer.got, "owner": fed::our_owner(st, &peer) }), HOLD) {
             Ok(v) => {
                 wait = FIRST_REST;
-                let empty = take(st, rt, &peer, &v);
+                let new = take(st, rt, &peer, &v);
                 if !st.fed.line.collects(pid) && st.fed.line.first(pid).is_some() {
                     flush(&st.fed.line, st.fed.loopback, &peer);
                 }
-                if empty && asked.elapsed() < Duration::from_secs(1) {
+                quick = if asked.elapsed() < Duration::from_secs(1) { quick + 1 } else { 0 };
+                if quick > 0 && (!new || quick > BURST) {
                     st.fed.line.rest(pid, FIRST_REST);
                 }
             }
@@ -262,27 +272,34 @@ fn collect(st: &Arc<AppState>, rt: &Handle, pid: &str) {
                 st.fed.line.rest(pid, wait);
                 wait = (wait * 2).min(LAST_REST);
             }
-            // it disconnected us, or is an older Burrow that has no `collect`
+            // an older Burrow, without `collect`
+            Err(CallErr::Remote(..)) => {
+                flush(&st.fed.line, st.fed.loopback, &peer);
+                std::thread::sleep(LAST_REST);
+            }
+            // it disconnected us
             Err(_) => std::thread::sleep(LAST_REST),
         }
     }
 }
 
-/// The notices a `collect` brought, in order. Whether there were none.
+/// The notices a `collect` brought, in order. Whether any was new.
 fn take(st: &Arc<AppState>, rt: &Handle, peer: &Peer, v: &Value) -> bool {
     let notices: Vec<Notice> = serde_json::from_value(v["notices"].clone()).unwrap_or_default();
-    let mut got = peer.got;
-    for x in &notices {
-        if x.n > peer.got && ["offer", "notify", "release"].contains(&x.op.as_str()) {
+    let mut new = false;
+    for x in notices.iter().take(MAX_QUEUE) {
+        // (one may have been sent directly meanwhile)
+        if st.fed.peer(&peer.id).is_none_or(|p| x.n <= p.got) {
+            continue;
+        }
+        new = true;
+        if ["offer", "notify", "release", "drop"].contains(&x.op.as_str()) {
             let a = rt.block_on(fed::run(st, peer, &x.op, x.args.clone()));
             if a["ok"] != json!(true) {
                 eprintln!("burrow: a notice from {} ({}): {}", peer.name, x.op, a["error"]);
             }
         }
-        got = got.max(x.n);
+        st.fed.got(&peer.id, x.n);
     }
-    if got > peer.got {
-        st.fed.got(&peer.id, got);
-    }
-    notices.is_empty()
+    new
 }

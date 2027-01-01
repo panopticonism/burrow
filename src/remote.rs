@@ -234,6 +234,10 @@ fn meant(st: &AppState, args: &Value) -> Result<String, (u16, String)> {
 /// with our account `username`. It goes in their sidebar (once), and their inbox.
 pub fn offered(st: &AppState, peer: &Peer, token: &str, args: &Value) -> Result<Value, (u16, String)> {
     let account = meant(st, args)?;
+    // one-way: for our owner, or someone it already shares with (the same answer as for nobody)
+    if peer.receives && account != crate::shares::TO_OWNER && !st.remote.list.lock().unwrap().iter().any(|r| r.peer == peer.id && r.account == account) {
+        return Err((404, "No account with that username".into()));
+    }
     if token.len() < 16 || token.len() > 128 || !token.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err((400, "bad token".into()));
     }
@@ -977,6 +981,55 @@ mod tests {
             assert!(!std::fs::read_to_string(anna.root.join(".burrow/fed-queue.json")).unwrap().contains("@bo"));
             assert_eq!(kinds(&bo_url, &bck, 3).await.len(), 2);
         }
+    }
+
+    async fn soon(what: &str, f: impl Fn() -> bool) {
+        for _ in 0..150 {
+            if f() { return }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("{what}");
+    }
+
+    #[tokio::test]
+    async fn one_way_gives_nothing_away() {
+        let [(anna, _, _), (bo, bo_url, bck)] = pair(&[], true).await;
+        ask(&bo_url, &bck, "POST", "/api/users", json!({ "username": "kim", "name": "Kim", "password": "longpassword1" })).await;
+        let peer = anna.fed.peers()[0].clone();
+        // guessed usernames: nothing arrives for kim, so nothing of hers goes back
+        for (i, who) in ["kim", "nobody", "bo"].iter().enumerate() {
+            crate::fed::tell(&anna, peer.clone(), "offer", json!({ "token": format!("{i:0>32}"), "username": who, "from": "Anna", "items": ["x"], "perm": "read" }));
+        }
+        crate::line::start(&bo);
+        assert_eq!(kinds(&bo_url, &bck, 1).await, ["share"]);
+        assert_eq!(bo.remote.list.lock().unwrap().iter().map(|r| r.account.clone()).collect::<Vec<_>>(), [crate::shares::TO_OWNER]);
+        // nor does a new address
+        let v = ask(&bo_url, &bck, "POST", "/api/fed", json!({ "op": "moved", "url": "http://192.168.1.20:8080" })).await;
+        assert_eq!(v, json!({ "told": [], "of": 0 }));
+    }
+
+    #[tokio::test]
+    async fn a_link_removed_before_its_password_is_free_again() {
+        let [(anna, anna_url, ack), (bo, bo_url, bck)] = pair(&[("Trips/Rome.md", "# Rome\n")], false).await;
+        crate::line::start(&anna);
+        let pid = anna.fed.peers()[0].id.clone();
+        soon("Anna collects", || bo.fed.line.collects(&pid)).await;
+        let token = ask(&anna_url, &ack, "POST", "/api/shares", json!({ "path": "Trips", "perm": "edit", "password": "hunter22" })).await["token"].as_str().unwrap().to_string();
+        let id = ask(&bo_url, &bck, "POST", "/api/remote", json!({ "op": "add", "url": format!("{anna_url}/s/{token}") })).await["id"].clone();
+        assert!(anna.find_share(&token).unwrap().claimed.is_some());
+        ask(&bo_url, &bck, "POST", "/api/remote", json!({ "op": "remove", "id": id })).await;
+        soon("the link is free", || anna.find_share(&token).unwrap().claimed.is_none()).await;
+    }
+
+    #[tokio::test]
+    async fn notices_arrive_after_the_clock_is_set_back() {
+        let [(anna, _, _), _] = pair(&[], true).await;
+        let peer = anna.fed.peers()[0].clone();
+        let ahead = crate::util::now_ms() + 60_000;
+        drop(tokio::time::timeout(std::time::Duration::from_millis(20), anna.fed.line.hold(&anna, &peer, ahead)).await);
+        crate::fed::tell(&anna, peer.clone(), "notify", json!({}));
+        let v = tokio::time::timeout(std::time::Duration::from_secs(1), anna.fed.line.hold(&anna, &peer, ahead)).await.unwrap();
+        assert_eq!(v["notices"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

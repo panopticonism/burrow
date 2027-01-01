@@ -72,34 +72,59 @@ test('one sidebar: your notes and theirs, from either side', async () => {
   await bo.see(`${names} === ${JSON.stringify(home)}`)
 })
 
-test('what’s yours never goes to the other Burrow while its page is open', async () => {
+test('on a shared page, New page and search start there, and your notes stay yours', async () => {
   await bo.click('.row[data-space]', { text: 'Norway' })
   await bo.see(`location.pathname.startsWith('/r/') && !!document.querySelector('.row[data-space=""]') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
   const all = () => anna.ev(`fetch('/api/tree?all=1').then(r => r.text())`), before = await all()
-  // a file dropped on your own row, or beside the rows
+  // a file dropped on your own row, or beside the rows, doesn't go to hers
   await bo.ev(`for (const to of [document.querySelector('.row[data-space=""]'), document.querySelector('.tree')]) {
     const d = new DataTransfer(); d.items.add(new File(['secret'], 'secret.txt'))
     for (const k of ['dragover', 'drop']) to.dispatchEvent(new DragEvent(k, { dataTransfer: d, bubbles: true, cancelable: true })) }`)
-  // the sidebar's search, switcher and inbox ask your own Burrow
-  await bo.ev(`performance.clearResourceTimings()`)
+  await new Promise(r => setTimeout(r, 300))
+  assert.equal(await all(), before)
+  // search: this share first, then your notes
   await bo.click('.search-btn'); await bo.type('mine')
-  await bo.see(`[...document.querySelectorAll('.sx mark')].some(m => /mine/i.test(m.textContent))`)
-  const asked = await bo.ev(`performance.getEntriesByType('resource').map(r => r.name).filter(u => u.includes('q=mine'))`)
-  assert.ok(asked.some(u => u.includes('/api/search?')) && !asked.some(u => /\/api\/remote\/.*search/.test(u)), asked.join())
+  await bo.see(`document.querySelector('.sx')?.innerText.includes('From your notes')`)
+  await bo.ev(`document.querySelector('.sx input').select()`); await bo.type('boots')
+  await bo.see(`[...document.querySelectorAll('.sx .sx-title')].some(n => n.textContent.includes('Boots')) && !document.querySelector('.sx-remote')`)
   await bo.key('Escape'); await bo.key('Escape')
-  // New page makes it in your notes
+  // New page and its shortcut: beside the open page
+  await bo.click('.side-new')
+  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.title')?.dataset.path === 'Trips/Untitled.md'`)
+  await bo.ev(`{ const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', keyCode: 78, altKey: true, metaKey: mac, bubbles: true, cancelable: true })) }`)
+  await bo.see(`document.querySelector('.title')?.dataset.path === 'Trips/Untitled 2.md'`)
+  // on a page that's only for reading: in your own notes
+  await bo.click('.tree .row', { text: 'Album' })
+  await bo.see(`document.querySelector('.bw-editor')?.innerText.includes('One page')`)
   await bo.click('.side-new')
   await bo.see(`location.pathname === '/' && document.querySelector('.title')?.dataset.path === 'Untitled.md'`)
-  // and so does its shortcut
+})
+
+test('a row’s menu is the same wherever you are, and works', async () => {
+  const menu = async sel => {
+    await bo.ev(`{ const r = ${sel}; r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 200 })) }`)
+    await bo.see(`!!document.querySelector('.menu-item')`)
+    return bo.ev(`[...document.querySelectorAll('.menu-item')].map(n => n.textContent).join()`)
+  }
+  const row = name => `[...document.querySelectorAll('.tree .row')].find(n => n.querySelector('.name')?.textContent === '${name}')`
+  const from = {}
+  for (const n of ['Mine', 'Trips', 'Norway', 'Album']) { from[n] = await menu(row(n)); await bo.key('Escape') }
   await bo.click('.row[data-space]', { text: 'Norway' })
-  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
-  await bo.ev(`{ const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', keyCode: 78, altKey: true, metaKey: mac, bubbles: true, cancelable: true })) }`)
-  await bo.see(`location.pathname === '/' && document.querySelector('.title')?.dataset.path?.startsWith('Untitled') && document.querySelector('.title').dataset.path !== 'Untitled.md'`)
-  assert.equal(await all(), before)
+  await bo.see(`location.pathname.startsWith('/r/') && !!document.querySelector('.row[data-space=""]') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
+  for (const n in from) { assert.equal(await menu(row(n)), from[n], n); await bo.key('Escape') }
+  assert.match(from.Mine, /Rename.*Share.*Move to trash/)
+  // delete one of your own from here: it stays where you are
+  await menu(row('Untitled')); await bo.click('.menu-item', { text: 'Move to trash' }); await bo.click('.dlg-confirm .danger-solid')
+  await until(() => bo.read('Untitled.md') == null)
+  assert.match(await bo.ev('location.pathname'), /^\/r\//)
+  // rename one: your notes open with the name ready to type
+  await menu(row('Mine')); await bo.click('.menu-item', { text: 'Rename' })
+  await bo.see(`location.pathname === '/' && document.activeElement?.matches('.rename')`)
+  await bo.key('Escape')
 })
 
 test('the Shared banner closes, and the Trash has theirs beside yours', async () => {
-  const there = () => { try { return !!anna.read('Trips/Boots.md') } catch { return false } }
+  const there = () => anna.read('Trips/Boots.md') != null
   await bo.click('.row[data-space]', { text: 'Boots' })
   await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.bw-editor')?.innerText.includes('Boots')`)
   await bo.click('.sharebar .sb-close')
@@ -109,7 +134,9 @@ test('the Shared banner closes, and the Trash has theirs beside yours', async ()
   await bo.click('.dlg-confirm .danger-solid')
   await until(() => !there())
   await bo.click('.side-btn', { text: 'Trash' })
-  await bo.see(`location.pathname === '/' && document.querySelector('.tr-places [aria-pressed=true]')?.textContent === 'Your notes'`)
+  await bo.see(`document.querySelector('.tr-places [aria-pressed=true]')?.textContent === 'Anna’s Burrow'`)
+  await bo.click('.tr-places button', { text: 'Your notes' })
+  await bo.see(`location.pathname === '/' && !!document.querySelector('.tr-list')`)
   assert.doesNotMatch(await bo.ev(`document.querySelector('.tr-list').innerText`), /Boots/)
   await bo.click('.tr-places button', { text: 'Anna’s Burrow' })
   await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.tr-list')?.innerText.includes('Boots')`)
@@ -119,6 +146,30 @@ test('the Shared banner closes, and the Trash has theirs beside yours', async ()
   // still closed on the next page
   await bo.click('.tree .row', { text: 'Norway' })
   await bo.see(`document.querySelector('.bw-editor')?.innerText.includes('Four days') && document.querySelector('.sharebar').hidden`)
+  await bo.load()
+})
+
+test('the password of your own folder is never asked for on a shared page', async () => {
+  await bo.click('.row[data-space]', { text: 'Norway' })
+  await bo.see(`location.pathname.startsWith('/r/') && document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
+  // (left over when your notes didn't load and you went back)
+  await bo.ev(`sessionStorage.setItem('burrow:act', '["","unlock","Diary"]')`)
+  await bo.ev('location.reload()')
+  await bo.see(`document.querySelector('.bw-editor')?.innerText.includes('Four days') && sessionStorage.getItem('burrow:act') === null`)
+  await new Promise(r => setTimeout(r, 300))
+  assert.equal(await bo.ev(`!!document.querySelector('dialog[open]')`), false)
+  await bo.load()
+})
+
+test('a broken answer from another Burrow leaves your own sidebar working', async () => {
+  for (const [info, tree] of [[{ kind: 'person', items: { a: 1 } }, [{ path: 'Trips', dir: true }]], [{ kind: 'person', items: [null, {}] }, [null, { dir: true }, { path: 7 }, { path: 'Odd', dir: true, children: 'x' }]]]) {
+    await bo.ev(`{ const f = window.realFetch ??= window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (!String(u).startsWith('/api/remote-pages')) return r
+      const l = await r.json(); Object.assign(l[0], ${JSON.stringify({ info, tree })}); return new Response(JSON.stringify(l), { headers: { 'content-type': 'application/json' } }) }
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })) }`)
+    await bo.see(`[...document.querySelectorAll('.row[data-space] .name')].map(n => n.textContent).join() === '${tree.at(-1).path}'`)
+  }
+  await bo.click('.side-new')
+  await bo.see(`[...document.querySelectorAll('.tree .row.active .name')].some(n => n.textContent.startsWith('Untitled'))`)
   await bo.load()
 })
 

@@ -79,7 +79,7 @@ function pwForm(btnText, submit, { user = false, hint = null } = {}) {
 }
 
 function showLogin(msg) {
-  forgetSide();
+  forgetSide(); forgetAct();
   // the login screen tells nobody anything about the accounts here (an empty username still logs in the owner)
   card('Burrow', msg || 'Log in to open your notes.', pwForm('Log in', async (pw, username) => {
     await api('POST', '/api/login', username ? { username, password: pw } : { password: pw });
@@ -113,6 +113,7 @@ function authLost() {
 // ---------- boot ----------
 async function shareInfo() {
   const i = await api('GET', '/api/share-info');
+  if (S.remote) Object.assign(i, okInfo(i));
   i.file = i.name;
   if (i.kind === 'file') i.name = stem(i.name);
   return i;
@@ -191,7 +192,10 @@ function ownSpace(me, raw) {
   const into = inRoot && raw.find(n => n.path === inRoot);
   return { me, raw, nodes, items, inRoot, user: me.kind === 'user', home: me.kind === 'user' ? (items.find(i => i.own) || items[0]).label : '', tree: raw.filter(n => n !== into), inTree: into ? into.children || [] : [] };
 }
-const keepPages = l => { S.asked = true; S.pages = new Map(l.map(p => { const tree = rootsOf(p.tree); return [p.id, { info: p.info || { kind: p.kind }, tree, nodes: indexed(tree) }]; })); };
+const keepPages = l => { S.asked = true; S.pages = new Map(l.map(p => { const tree = rootsOf(p.tree); return [p.id, { info: okInfo(p.info || { kind: p.kind }), tree, nodes: indexed(tree) }]; })); };
+// what another Burrow answers may have any shape
+const okInfo = i => ({ ...i, ...(i.items != null && { items: Array.isArray(i.items) ? i.items.filter(x => x && typeof x.label === 'string') : [] }) });
+const okNodes = ns => (Array.isArray(ns) ? ns.filter(n => n && typeof n.path === 'string').map(n => (n.children == null ? n : { ...n, children: okNodes(n.children) })) : []);
 let sideAt = 0;
 async function loadSide() {
   if (guest() || !S.started) return;
@@ -220,6 +224,7 @@ function saveSide() {
   try { sessionStorage.setItem(SIDE, JSON.stringify({ own, pages, remotes: S.remotes, favs: S.favsAll || [], top: U.tree?.parentElement.scrollTop || 0 })); } catch { forgetSide(); }
 }
 function forgetSide() { try { sessionStorage.removeItem(SIDE); } catch {} }
+function forgetAct() { try { sessionStorage.removeItem('burrow:act'); } catch {} }
 function prepaint() {
   let d; try { d = JSON.parse(sessionStorage.getItem(SIDE)); } catch {}
   forgetSide();
@@ -241,17 +246,44 @@ async function go(id, path = '', act = null) {
   if (!await mayLeave()) return;
   if (cur) cur.dirty = false; // saved, or given up above
   saveSide();
-  try { act ? sessionStorage.setItem('burrow:act', JSON.stringify(act)) : sessionStorage.removeItem('burrow:act'); } catch {}
+  try { act ? sessionStorage.setItem('burrow:act', JSON.stringify([id, ...act])) : sessionStorage.removeItem('burrow:act'); } catch {}
   location.href = (id ? '/r/' + id : '/') + (path ? '#/' + encPath(path) : '');
 }
 const ACTS = {
-  page: () => createNote(S.home), today: () => openToday(), folder: () => createFolder(S.home), database: () => createDatabase(S.home), journal: () => createJournal(S.home),
+  page: (d = S.home) => createNote(d), folder: (d = S.home) => createFolder(d), database: (d = S.home) => createDatabase(d), journal: (d = S.home) => createJournal(d), today: () => openToday(),
+  // an item of a row's menu, chosen from another space
+  item: (p, text) => {
+    const n = S.nodes.get(p); if (!n) return;
+    if (text === 'Rename' && matchMedia('(max-width: 759px)').matches) U.shell.classList.add('side-open');
+    itemItems(n).find(i => i && i[0] === text)?.[1]();
+  },
   export: () => exportZip(''), sharing: () => sharedLinks(), reveal: p => revealFolder(p),
   unlock: p => { expandTo(p); askUnlock(p).then(ok => ok && toggleDir(p, true)); },
 };
 function runAct() {
   let a; try { a = JSON.parse(sessionStorage.getItem('burrow:act')); sessionStorage.removeItem('burrow:act'); } catch {}
-  if (a && Object.hasOwn(ACTS, a[0])) ACTS[a[0]](a[1]);
+  // only in the space it was meant for (Back can end up in another)
+  if (a && !guest() && a[0] === (S.remote || '') && Object.hasOwn(ACTS, a[1])) ACTS[a[1]](...a.slice(2));
+}
+// where New and Upload put things: on a share, beside the open page, or null when that can't be added to
+function newDir() {
+  if (!S.remote) return S.home;
+  const d = cur ? parentOf(cur.path) : '';
+  return manageIn(d) ? d : null;
+}
+const makeHere = what => { const d = newDir(); d == null ? go('', '', [what]) : ACTS[what](d); };
+// calls to any space's server
+const urlAt = (id, url) => (id ? '/api/remote/' + id + url.slice(4) : url);
+const apiAt = id => (method, url, body) => mine(method, urlAt(id, url), body);
+// What `fn` (nothing async) works out, as if space `id` were open
+const SPACE = ['token', 'remote', 'from', 'info', 'tree', 'nodes', 'user', 'home', 'person', 'items', 'canEdit', 'canManage', 'canShare', 'fileShare', 'rootFile', 'inRoot', 'inItems', 'favs'];
+function withSpace(id, fn) {
+  const sp = id ? spaceOf(id) : S.own, was = Object.fromEntries(SPACE.map(k => [k, S[k]]));
+  try {
+    Object.assign(S, { token: id ? 'r-' + id : null, remote: id || null, from: S.remotes.find(r => r.id === id)?.from, info: sp.info, tree: sp.tree, nodes: sp.nodes, user: false, home: '', favs: viewFavs(S.favsAll || [], id) });
+    setPerms();
+    return fn();
+  } finally { Object.assign(S, was); }
 }
 // something of your own notes, from wherever you are
 const atHome = (name, arg) => (S.remote ? go('', '', [name, arg]) : ACTS[name](arg));
@@ -443,11 +475,11 @@ function buildShell(preview = false) {
     el('div.brand', {}, el('span.logo.sm', { html: LOGO }), el('span.brand-name', { text: share && !S.person ? S.info.name : 'Burrow' }), !makes && U.rootBtn,
       iconBtn('sidebar', `Hide sidebar (${MOD}.)`, () => U.side.toggle(), '.more.side-hide')),
     el('div.search-wrap', {}, U.search,
-      makes && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => (S.remote ? S.own && pickUpload(S.own.home, true) : pickUpload(S.home)) })),
+      makes && el('button.search-side', { type: 'button', title: 'Upload files (or drop them on a folder)', 'aria-label': 'Upload files', html: I.upload, onclick: () => { const d = newDir(); d != null ? pickUpload(d) : S.own && pickUpload(S.own.home, ''); } })),
     // a user's New page / folder / Upload go into My notes (S.home); the owner's into the top level ('')
     makes && el('div.side-actions', {},
       el('div.side-split', {},
-        el('button.side-new', { type: 'button', onclick: () => atHome('page') }, el('span', { html: I.plus }), 'New page'),
+        el('button.side-new', { type: 'button', onclick: () => makeHere('page') }, el('span', { html: I.plus }), 'New page'),
         U.rootBtn)),
     el('div.side-scroll', {}, share && S.person && el('h2.side-head', { text: 'Shared with you' }), U.tree),
     !share && el('div.side-foot', {},
@@ -606,7 +638,7 @@ async function loadTree() {
   renderTree();
   refreshShared(); // shares follow moves and deletes on the server
 }
-const rootsOf = t => (Array.isArray(t) ? (t.length === 1 && t[0] && t[0].path === '' && Array.isArray(t[0].children) ? t[0].children : t) : []);
+const rootsOf = t => { t = okNodes(t); return t.length === 1 && t[0].path === '' && t[0].children ? t[0].children : t; };
 function sortTree(tree, each) {
   // folders come first, but a page with pages inside (a folder too, on disk) keeps its place among the pages
   const page = n => (n.dir ? /\.md$/i.test(leadOf(n)?.path || '') : true), key = n => (base(n.path) + (n.dir ? '.md' : '')).toLowerCase();
@@ -661,9 +693,9 @@ function saveOpen(s) { lsSet('open', [...s]); }
 // ---------- favorites: pages and folders pinned at the top of the sidebar, kept per account ----------
 // The account's favorites (S.favsAll) hold pages from connected Burrows as "r:<share id>/<path>".
 // S.favs is what this view shows: our own, or (on a share from another Burrow) that share's.
-const favPre = () => (S.remote ? 'r:' + S.remote + '/' : null);
-function viewFavs(all) {
-  const pre = favPre();
+const favPre = (id = S.remote) => (id ? 'r:' + id + '/' : null);
+function viewFavs(all, id = S.remote) {
+  const pre = favPre(id);
   return pre ? all.filter(p => p.startsWith(pre)).map(p => p.slice(pre.length)) : all.filter(p => !p.startsWith('r:'));
 }
 async function loadFavs() {
@@ -799,7 +831,7 @@ function renderTree() {
     const rs = guest() ? [] : S.remotes || [];
     if (rs.length) out.push(el('h2.side-head.side-head-2', { text: 'From other Burrows' }));
     for (const r of rs) {
-      const here = r.id === S.remote, x = spaceOf(r.id), name = fromName(r.from) + (r.kind === 'folder' && r.name ? ' · ' + r.name : '');
+      const here = r.id === S.remote, x = spaceOf(r.id), name = fromName(r.from) + (r.kind === 'dir' && r.name ? ' · ' + r.name : '');
       out.push(el('h3.side-sub', {}, el('span.side-sub-name', { text: name }), el('button.more', { type: 'button', 'data-share': r.id, title: 'More actions', 'aria-label': 'More actions for ' + name, html: I.more })));
       const its = x?.info?.items, ro = n => (its ? !itemEdit(itemIn(its, n.path)) : x.info?.perm === 'read');
       if (x?.tree.length) walk(x.tree, 0, false, '', here ? null : { id: r.id, open: openSetIn(r.id), ro });
@@ -897,13 +929,29 @@ function farClick(row, twisty) {
   if (!n || (n.dir && (!leadOf(n) || (twisty && row.hasAttribute('aria-expanded'))))) return toggleFar(id, key);
   openIn(id, path);
 }
+// The same menu as on the open space's rows; what needs its page goes there and does it.
 function farMenu(row, anchor, at) {
-  const { space: id, far: path } = row.dataset; if (path == null) return;
-  const n = (id ? spaceOf(id) : S.own)?.nodes.get(path), k = (id ? 'r:' + id + '/' : '') + path, on = (S.favsAll || []).includes(k);
-  openMenu(tidyItems([n && (!n.dir || leadOf(n)) && ['Open', () => openIn(id, path)], [on ? 'Remove from Favorites' : 'Add to Favorites', () => {
-    S.favsAll = on ? S.favsAll.filter(p => p !== k) : [...(S.favsAll || []), k]; S.favs = viewFavs(S.favsAll);
-    api('PUT', '/api/favorites', { paths: S.favsAll }).catch(x => toastErr(x)); renderTree();
-  }]].filter(Boolean)), anchor, at);
+  const { space: id, far: path } = row.dataset, sp = path == null ? null : id ? spaceOf(id) : S.own, n = sp?.nodes.get(path);
+  if (!n || (id && !sp.info)) return;
+  const run = {
+    'Upload files': () => pickUpload(path, id),
+    'Download': () => saveUrl(urlAt(id, '/api/file?path=' + encodeURIComponent(path) + '&download=1'), base(path)),
+    'Export folder (.zip)': () => exportZip(path, apiAt(id)),
+    'Move to trash': () => farDel(id, path),
+  };
+  openMenu(withSpace(id, () => itemItems(n)).map(i => i && [i[0], / Favorites$/.test(i[0]) ? () => farFav(id, path) : run[i[0]] || (() => go(id, '', ['item', path, i[0]])), ...i.slice(2)]), anchor, at);
+}
+function farFav(id, path) {
+  const k = (favPre(id) || '') + path, all = S.favsAll || [];
+  S.favsAll = all.includes(k) ? all.filter(p => p !== k) : [...all, k]; S.favs = viewFavs(S.favsAll);
+  api('PUT', '/api/favorites', { paths: S.favsAll }).catch(x => toastErr(x)); renderTree();
+}
+async function farDel(id, path) {
+  const { what, bare, ask } = withSpace(id, () => delAsk([path]));
+  if (!await askConfirm(ask)) return;
+  try { await apiAt(id)('POST', '/api/delete', { path }); } catch (e) { return toastErr(e); }
+  toast(bare ? `Deleted ${what}` : `Moved ${what} to the trash`);
+  loadSide();
 }
 // The trashes there are: yours, and one for each Burrow that lets you delete something
 function trashPlaces() {
@@ -1142,6 +1190,7 @@ async function openDay(dir, day = ymd(new Date())) {
 async function openToday() {
   const today = ymd(new Date()), dirs = [cur && parentOf(cur.path), lsGet('journal', null), ...[...S.nodes.values()].filter(n => n.dir).map(n => n.path)];
   for (const d of dirs) if (d && (manageIn(d) || S.nodes.get(join(d, today + '.md'))) && await isJournal(d)) return openDay(d);
+  if (S.remote) return go('', '', ['today']); // none here: your own
   toast('There’s no journal yet. Make one with New journal in the sidebar’s ⋯ menu.');
 }
 let daySeq = 0;
@@ -1478,11 +1527,15 @@ function trashText(p) {
   return `You can restore it from Trash in the sidebar${S.remote ? `, under ${fromName(S.from)}` : ''}, until ${from || 'the owner'} deletes it for good.`;
 }
 const emptyDb = n => n?.dir && n.children?.length === 1 && /\.base$/i.test(leadOf(n)?.path || '');
-async function del(paths) {
+function delAsk(paths) {
   const what = things(paths), n = S.nodes.get(paths[0]), inIt = paths.length > 1 ? (paths.some(p => S.nodes.get(p)?.dir) ? 'Everything inside them goes too. ' : '')
     : leadOf(n) ? 'The page and everything inside it go to the trash. ' : n.dir ? 'The folder and everything inside it go to the trash. ' : '';
   const where = [...new Set(paths.map(trashText))], bare = paths.every(p => emptyDb(S.nodes.get(p))); // these don't go to the trash
-  if (!await askConfirm(bare ? { title: `Delete ${what}?`, body: paths.length === 1 ? 'There are no pages in it.' : 'There are no pages in them.', ok: 'Delete', danger: true } : { title: `Move ${what} to the trash?`, body: inIt + (where.length === 1 ? where[0] : 'You can restore them from Trash in the sidebar.'), ok: 'Move to trash', danger: true })) return;
+  return { what, bare, ask: bare ? { title: `Delete ${what}?`, body: paths.length === 1 ? 'There are no pages in it.' : 'There are no pages in them.', ok: 'Delete', danger: true } : { title: `Move ${what} to the trash?`, body: inIt + (where.length === 1 ? where[0] : 'You can restore them from Trash in the sidebar.'), ok: 'Move to trash', danger: true } };
+}
+async function del(paths) {
+  const { what, bare, ask } = delAsk(paths);
+  if (!await askConfirm(ask)) return;
   let gone = 0;
   for (const p of paths) {
     const affected = cur && inside(cur.path, p);
@@ -1635,10 +1688,10 @@ async function exportMarkdown() {
   try { await api('GET', '/api/note/version?path=' + encodeURIComponent(c.path)); } catch (e) { return toastErr(e); }
   saveUrl(apiPath('/api/file?path=' + encodeURIComponent(c.path) + '&download=1' + tokQ()), safeFileName(stem(base(c.path)), 'md'));
 }
-async function exportZip(path) {
+async function exportZip(path, call = api) {
   const q = 'path=' + encodeURIComponent(path) + tokQ();
   let info;
-  try { info = await api('GET', '/api/export/zip?check=1&' + q); } catch (e) { return toastErr(e); }
+  try { info = await call('GET', '/api/export/zip?check=1&' + q); } catch (e) { return toastErr(e); }
   saveUrl('/api/export/zip?' + q, safeFileName(info.name, 'zip'));
   toast(`Downloading “${info.name}.zip” · ${info.files} file${info.files === 1 ? '' : 's'} · ${fmtSize(info.bytes)}`);
 }
@@ -1668,7 +1721,7 @@ function pageMenu(anchor) {
 }
 function rootItems() {
   const items = [];
-  if (S.remote || manageIn(S.home)) items.push(['New folder', () => atHome('folder')], ['New database', () => atHome('database')], ['New journal', () => atHome('journal')], null);
+  if (S.remote || manageIn(S.home)) items.push(['New folder', () => makeHere('folder')], ['New database', () => makeHere('database')], ['New journal', () => makeHere('journal')], null);
   if (!guest()) items.push(['Link from another Burrow', addRemote], null);
   if (S.remote) items.push(['Export all notes (.zip)', () => atHome('export')]);
   else if (canZip() && !(S.person && !S.items.length)) items.push([S.person ? 'Export everything (.zip)' : S.token ? 'Export folder (.zip)' : 'Export all notes (.zip)', () => exportZip('')]);
@@ -1678,6 +1731,9 @@ function rootItems() {
 function itemMenu(n, anchor, at) {
   const many = together(n.path);
   if (many.length > 1) return openMenu([['Move to', () => moveDialog(many)], ['Move to trash', () => del(many), 'danger'], null, ['Clear selection', clearSel]], anchor, at);
+  openMenu(itemItems(n), anchor, at);
+}
+function itemItems(n) {
   const items = [];
   if (n.dir && manageIn(n.path)) items.push(['New page inside', () => createNote(n.path)], ['New folder inside', () => createFolder(n.path)], ['New database inside', () => createDatabase(n.path)], ['New journal inside', () => createJournal(n.path)], ['Upload files', () => pickUpload(n.path)], null);
   else if (!n.dir && isNote(n) && alterAt(n.path) && manageIn(parentOf(n.path))) items.push(['New page inside', () => pageInside(n.path)], null);
@@ -1690,7 +1746,7 @@ function itemMenu(n, anchor, at) {
   if (n.dir) items.push(...lockItems(n));
   if (canShareAt(n.path)) items.push(['Share', () => shareDialog(n.path, n.dir)]);
   if (alterAt(n.path)) items.push(null, ['Move to trash', () => del([n.path]), 'danger']);
-  openMenu(items, anchor, at);
+  return items;
 }
 
 const MD_SHORTCUTS = [
@@ -2364,12 +2420,12 @@ function fileCard(f, msg) {
 }
 
 // ---------- uploads ----------
-// own: into your own notes, also from a share's page
-function uploadRaw(file, dir, onProgress, own = false) {
+// at: the space it goes to, when that isn't the open one
+function uploadRaw(file, dir, onProgress, at = null) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     const to = '/api/upload?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name || 'file');
-    x.open('POST', own ? to : apiPath(to));
+    x.open('POST', at != null ? urlAt(at, to) : apiPath(to));
     x.setRequestHeader('X-Requested-With', 'burrow');
     if (S.token && !S.remote) x.setRequestHeader('X-Burrow-Share', S.token);
     const t = file.type && !/^(multipart\/|application\/x-www-form-urlencoded)/i.test(file.type) ? file.type : 'application/octet-stream';
@@ -2400,23 +2456,23 @@ function progressToast() {
 }
 
 let picker = null;
-function pickUpload(dir, own = false) {
-  if (!own && !manageIn(dir)) return;
+function pickUpload(dir, at = null) {
+  if (at == null && !manageIn(dir)) return;
   if (picker) picker.remove();
-  picker = el('input', { type: 'file', multiple: true, hidden: true, onchange: () => { const fs = [...picker.files]; picker.remove(); picker = null; if (fs.length) uploadFiles(fs, dir, own); } });
+  picker = el('input', { type: 'file', multiple: true, hidden: true, onchange: () => { const fs = [...picker.files]; picker.remove(); picker = null; if (fs.length) uploadFiles(fs, dir, at); } });
   document.body.append(picker);
   picker.click();
 }
 
-async function uploadFiles(files, dir, own = false) {
-  if ((!own && !manageIn(dir)) || !files.length) return;
+async function uploadFiles(files, dir, at = null) {
+  if ((at == null && !manageIn(dir)) || !files.length) return;
   const p = progressToast(), done = [], total = files.reduce((a, f) => a + (f.size || 0), 0) || 1;
   let sent = 0;
   for (const [i, f] of files.entries()) {
     const label = files.length > 1 ? `Uploading ${i + 1} of ${files.length} · ${f.name}` : `Uploading “${f.name}”`;
     p.set(label, sent / total);
     try {
-      done.push(await uploadRaw(f, dir, frac => p.set(label + ' · ' + Math.round(frac * 100) + '%', (sent + frac * f.size) / total), own));
+      done.push(await uploadRaw(f, dir, frac => p.set(label + ' · ' + Math.round(frac * 100) + '%', (sent + frac * f.size) / total), at));
     } catch (e) {
       if (e.status !== 401) toast(e.message, 'err');
       if (e.status === 401 || e.status === 403) break;
@@ -2425,7 +2481,7 @@ async function uploadFiles(files, dir, own = false) {
   }
   p.done();
   if (!done.length) return;
-  if (own) { loadSide(); return toast(done.length === 1 ? `Uploaded “${done[0].name}” to your notes` : `Uploaded ${done.length} files to your notes`); }
+  if (at != null) { loadSide(); return toast(`Uploaded ${done.length === 1 ? `“${done[0].name}”` : done.length + ' files'} to ${dir && dir !== S.own?.home ? `“${base(dir)}”` : 'your notes'}`); }
   if (dir) toggleDir(dir, true);
   try { await loadTree(); } catch (e) { toastErr(e); }
   const where = dir ? ` to “${base(dir)}”` : '';
@@ -2650,13 +2706,13 @@ let trashP = null, trashM = null;
 const trashMod = () => (trashP ??= Promise.all([import('./trash.js'), cssOnce(new URL('./trash.css', import.meta.url).href)]).then(([m]) => (trashM = m), e => { trashP = null; throw e; }));
 // GET /api/trash is {retention_days, items}; older servers answered with the bare list.
 const trashItems = r => (Array.isArray(r) ? r : (r && Array.isArray(r.items) ? r.items : []));
-const trashButton = () => (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => (S.remote ? go('', TRASH) : openTrash()) }, el('span', { html: I.trash }), 'Trash',
+const trashButton = () => (U.trashBtn = el('button.side-btn', { type: 'button', onclick: () => (hasTrash() ? openTrash() : go('', TRASH)) }, el('span', { html: I.trash }), 'Trash',
   U.trashCount = el('span.side-count', { hidden: true, 'aria-hidden': 'true' })));
 async function trashCount(list) {
   if (!U.trashCount) return;
   let n;
-  // the sidebar's is always your own trash, also while a share's is open
-  try { n = trashItems((!S.remote && list) || await (S.remote ? mine : api)('GET', '/api/trash')).length; } catch { return; }
+  // the open space's (your own, on a share that has none for you)
+  try { n = trashItems(list || await (hasTrash() ? api : mine)('GET', '/api/trash')).length; } catch { return; }
   if (!U.trashCount) return;
   U.trashCount.textContent = n ? String(n) : '';
   U.trashCount.hidden = !n;
@@ -2831,17 +2887,24 @@ async function createNamed(name) {
   } catch (e) { toastErr(e); }
 }
 const NAV = {
-  // on a share these are still your own notes; the share's pages come with remoteSearch and remotePages
-  el, I, api: (...a) => (S.remote ? mine : api)(...a), toastErr, isMac, nodeIcon,
-  lsGet: (k, d) => (S.remote ? lsGetIn('', k, d) : lsGet(k, d)), lsSet: (k, v) => (S.remote ? lsSetIn('', k, v) : lsSet(k, v)),
-  nodes: () => (S.remote ? S.own?.nodes || new Map() : S.nodes), cur: () => (S.remote ? null : cur), dir: () => (S.remote ? '' : curDir()), recent: () => NAV.lsGet('recent', []),
-  canCreate: () => !S.remote && manageIn(curDir()),
-  go: n => (S.remote ? openIn('', n.path) : n.dir ? revealFolder(n.path) : openPath(n.path)),
-  create: createNamed, openAt: (p, at) => (S.remote ? go('', p) : openAt(p, at)),
+  el, I, api, toastErr, lsGet, lsSet, isMac, nodeIcon,
+  nodes: () => S.nodes, cur: () => cur, dir: curDir, recent: () => lsGet('recent', []),
+  canCreate: () => manageIn(curDir()),
+  go: n => (n.dir ? revealFolder(n.path) : openPath(n.path)),
+  create: createNamed, openAt,
   search: q => openSearch(q),
-  // at home: the shares from connected Burrows, searched; and their pages, for the switcher
-  remoteSearch: q => (!guest() && (S.remotes || []).length ? api('GET', '/api/remote-search?q=' + encodeURIComponent(q)).catch(() => []) : Promise.resolve([])),
-  remotePages: () => (!guest() && (S.remotes || []).length ? remotePages() : Promise.resolve([])),
+  // the other spaces, after the open one: your own notes (on a share), then what other Burrows share
+  remoteSearch: async q => {
+    if (guest() || !(S.remotes || []).length) return [];
+    const e = encodeURIComponent(q);
+    const [own, rest] = await Promise.all([S.remote ? mine('GET', '/api/search?limit=8&q=' + e).catch(() => null) : null, api('GET', '/api/remote-search?q=' + e).catch(() => [])]);
+    return [...(own?.results?.length ? [{ id: '', from: 'your notes', ...own }] : []), ...rest.filter(g => g.id !== S.remote)];
+  },
+  remotePages: async () => {
+    if (guest() || !(S.remotes || []).length) return [];
+    const own = S.remote && S.own ? [...S.own.nodes.values()].map(n => ({ id: '', path: n.path, dir: !!n.dir, parent: parentOf(n.path), from: 'Your notes' })) : [];
+    return [...own, ...(await remotePages()).filter(p => p.id !== S.remote)];
+  },
   openRemote: (id, path) => (path ? openIn(id, path) : go(id)),
 };
 let rpCache = null;
@@ -2893,7 +2956,7 @@ window.addEventListener('keydown', e => {
   } else if (e.altKey && !e.ctrlKey && !e.shiftKey && e.metaKey === isMac && (e.keyCode === 78 || e.keyCode === 84)) { // N, T
     e.preventDefault();
     if (e.repeat || document.querySelector('dialog[open]')) return;
-    if (e.keyCode === 84) atHome('today'); else if (S.remote || manageIn(S.home)) atHome('page');
+    if (e.keyCode === 84) openToday(); else if (S.remote || manageIn(S.home)) makeHere('page');
   } else if (e.altKey && !e.metaKey && !e.ctrlKey && e.shiftKey === !isMac && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.defaultPrevented && !typingIn(e.target) && !document.querySelector('dialog[open]') && U.daybar?.offsetParent) {
     e.preventDefault();
     if (!e.repeat) U.daybar.querySelectorAll('.day-step')[e.key === 'ArrowLeft' ? 0 : 1]?.click();
