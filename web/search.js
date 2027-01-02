@@ -80,7 +80,7 @@ function focusKeeper() {
 function marked(el, s, ranges) {
   const out = []
   let at = 0
-  for (const [a, b] of ranges || []) {
+  for (const [a, b] of Array.isArray(ranges) ? ranges.filter(r => Array.isArray(r) && Number.isInteger(r[0]) && Number.isInteger(r[1])) : []) {
     if (a < at || b <= a || a >= s.length) continue
     if (a > at) out.push(s.slice(at, a))
     out.push(el('mark', { text: s.slice(a, Math.min(b, s.length)) }))
@@ -242,7 +242,7 @@ export function open(ctx, query) {
   function drawRemote(gs) {
     list.querySelector('.sx-none')?.remove()
     for (const g of gs) {
-      const res = Array.isArray(g.results) ? g.results : []
+      const res = (Array.isArray(g.results) ? g.results : []).filter(h => typeof h?.path === 'string' && (h.title == null || typeof h.title === 'string'))
       list.append(el('div.sx-count.sx-remote', { role: 'presentation' }, el('span', { text: 'From ' + (g.from || 'another Burrow') }), g.name && el('span.sx-faint', { text: ' · ' + g.name })))
       for (const h of res) {
         const parent = h.path.includes('/') ? h.path.slice(0, h.path.lastIndexOf('/')) : ''
@@ -250,7 +250,7 @@ export function open(ctx, query) {
         const go = () => { remember(input.value); close(false); ctx.openRemote(g.id, h.path) }
         const grp = el('div.sx-res', { role: 'group', 'aria-label': title })
         grp.append(item(el('div.sx-item.sx-title', {}, el('span.sx-ico', { html: I.page }), el('span.sx-name', {}, marked(el, title, h.titleRanges)), parent && el('span.sx-path', { text: parent })), go))
-        for (const m of (h.matches || []).slice(0, 2)) grp.append(item(el('div.sx-item.sx-line', {}, el('span.sx-snip', {}, marked(el, m.text || '', m.ranges))), go))
+        for (const m of (Array.isArray(h.matches) ? h.matches : []).filter(m => typeof m?.text === 'string').slice(0, 2)) grp.append(item(el('div.sx-item.sx-line', {}, el('span.sx-snip', {}, marked(el, m.text || '', m.ranges))), go))
         list.append(grp)
       }
     }

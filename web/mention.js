@@ -2,7 +2,7 @@
 // (📅 2026-12-10), a reminder (⏰ 2026-12-10 09:00) or a page ([[Page]]). What's typed after the "@" filters
 // it and is read as a date too ("tomorrow 3pm", "fri", "dec 10"). A click on a date or reminder changes it.
 // Talks to the editor only through its public API; who can be mentioned comes from editor.linkOpts.people().
-import { parseWhen, dateLabel, timeLabel, isoDate, reminderAt } from './md.js'
+import { parseWhen, dateLabel, timeLabel, isoDate, reminderAt, AWAY } from './md.js'
 import { inList, initials } from './util.js'
 import { svgIcon } from './icons.js'
 
@@ -206,7 +206,7 @@ export function attachMentions(editor) {
     row.append(di, ti)
     const note = document.createElement('p'); note.className = 'mn-note'
     const at = reminderAt(date, time)
-    note.textContent = remind ? (at < new Date() ? 'This reminder’s time has passed.' : 'You’ll be notified then.') : ''
+    note.textContent = remind ? (AWAY ? 'You’ll be notified at this time where the page’s owner is.' : at < new Date() ? 'This reminder’s time has passed.' : 'You’ll be notified then.') : ''
     note.hidden = !remind
     const btn = (text, cls, run) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'mn-btn' + (cls ? ' ' + cls : ''); b.textContent = text; b.addEventListener('click', run); return b }
     const raw = (r, d, t) => (r ? '⏰ ' : '📅 ') + d + (r ? ' ' + (t || '09:00') : '')

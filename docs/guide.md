@@ -154,7 +154,7 @@ Type **@** in a page to mention a person (`@sam`; `@owner` is always the owner),
 
 - **People** you mention get it in their **Inbox**, in the sidebar, if they can see the page. If they can't, Burrow offers to share it with them. Mentions in comments count too.
 - **Dates and reminders** are written as the Obsidian Tasks plugin writes them, `📅 2026-12-10` and `⏰ 2026-12-10 15:00`, so the file stays plain Markdown. Click one to change it.
-- **A reminder** goes to whoever set it, and anyone mentioned on its line, at its time in their time zone. Reminders written in Obsidian go to the owner of the folder they're in.
+- **A reminder** goes to whoever set it, and anyone mentioned on its line, at its time in their time zone (on a page from another Burrow: the time where its owner is). Reminders written in Obsidian go to the owner of the folder they're in.
 
 **Notifications on this device** in the inbox sends them to your phone or computer as well, even while Burrow is closed. This uses Web Push, so Burrow has to be on HTTPS, and on an iPhone it has to be added to the Home Screen.
 
@@ -241,7 +241,7 @@ Two people who each run a Burrow can share with each other. The owners connect t
 1. One owner opens **Settings → Connected Burrows → Invite**, checks the address the other Burrow reaches theirs at, and sends the invite (`burrow-pair:https://…`) in a message. It works once, for a day. The address can start with `http://` or `https://`, and a self-signed certificate is fine: the two Burrows encrypt and check everything themselves.
 2. The other owner pastes it under **Join with an invite**. Both Burrows now list each other, and **⋯ → Disconnect** on either side ends it for both (if they end a one-way connection, disconnect on yours too).
 
-Leave out your Burrow's address when joining and the connection is **one-way**: they share with you, and can't see any of your notes. They do see the name, username and time zone of whoever opens or edits what they share. Mentions, comments and reminders work as usual. They can share with you, the owner, by username; anyone else on your Burrow needs a link the first time.
+Leave out your Burrow's address when joining and the connection is **one-way**: they share with you, and can't see any of your notes. They do see your name and username, and those of anyone else on your Burrow they share with. Mentions, comments and reminders work as usual. They can share with you, the owner, by username; anyone else on your Burrow adds a link they send.
 
 If a Burrow gets a new address (or moves from http to https), its owner clicks **Did this Burrow move to a new address?** (under the list) to tell the connected ones (not the one-way ones: ask their owners to change it); their owners see the new address and click **Use the new address**. An owner can also change it themselves with **⋯ → Change its address**. Either way the other Burrow has to answer at the new address with the key the two agreed on, so the connection can't be moved to some other server.
 
@@ -259,7 +259,7 @@ Pages from other Burrows work like your own in most ways:
 - **Search** and the **quick switcher** find them too, under "From Anna's Burrow".
 - You can add them to your **Favorites**.
 - You can **comment** on them. Edits and comments show there as "Bo · Bo's Burrow".
-- **Mentions** reach across: when Anna types `@bo` on a page she shares with Bo's account, or in a comment on it, Bo gets it in his Inbox (and as a push notification), and it opens the page in his Burrow. If his Burrow is off, it gets there once it's back. A reminder Bo sets on her page comes to him, in his time zone. The `@` picker lists him as "@bo · Bo's Burrow". Accounts on your own Burrow come first if a username is taken in both.
+- **Mentions** reach across: when Anna types `@bo` on a page she shares with Bo's account, or in a comment on it, Bo gets it in his Inbox (and as a push notification), and it opens the page in his Burrow. If his Burrow is off, it gets there once it's back. A reminder Bo sets on her page comes to him, at that time where Anna is. The `@` picker lists him as "@bo · Bo's Burrow". Accounts on your own Burrow come first if a username is taken in both.
 
 Offline copies leave pages from other Burrows out for now, and uploads to them are limited to 5 MB.
 

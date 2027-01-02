@@ -625,9 +625,9 @@ function burrows(ctx, panel) {
         catch (x) { ok.disabled = false; err.textContent = x.message; return }
         done()
         const n = r.told.length, by = (r.untold || []).map(burrowName).join(', ')
-        if (by) ctx.toast(`${n ? `Told ${n} of ${r.of}. ` : ''}One-way connections can’t be told. Ask their owners to change the address themselves: ${by}.`)
-        else if (n === r.of) ctx.toast(`Told ${n === 1 ? burrowName(r.told[0]) : n + ' Burrows'}. Their owners switch to the new address in Settings.`)
-        else ctx.toast(`Told ${n} of ${r.of}. The others couldn’t be reached: their owners can change the address themselves.`, 'err')
+        const told = n === r.of ? n && `Told ${n === 1 ? burrowName(r.told[0]) : n + ' Burrows'}. Their owners switch to the new address in Settings.`
+          : `Told ${n} of ${r.of}. The others couldn’t be reached: their owners can change the address themselves.`
+        ctx.toast([told, by && `One-way connections can’t be told. Ask their owners to change the address: ${by}.`].filter(Boolean).join(' ') || 'No other Burrow needs to know.', n === r.of ? '' : 'err')
       },
     },
     el('div.np-title', {}, el('strong', { text: 'This Burrow has a new address' }), el('span.muted', { text: 'The connected Burrows are told, and each owner confirms it on their side.' })),

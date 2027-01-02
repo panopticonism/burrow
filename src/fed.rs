@@ -1299,9 +1299,6 @@ async fn api(st: &Arc<AppState>, peer: &Peer, token: &str, args: &Value) -> Answ
             .map_err(|_| no(500, "Couldn’t save that on the other Burrow."))?;
         }
     }
-    if s.to_remote.is_some() && let Some(tz) = args["tz"].as_str() {
-        crate::notify::remote_zone(st, &s.token, tz);
-    }
     let method = args["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
     let path = args["path"].as_str().unwrap_or("");
     if !API.iter().any(|(m, p)| *m == method && *p == path) {
@@ -1450,7 +1447,7 @@ pub fn test_join(st: &AppState, invite: &str, url: &str) -> Peer {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -1614,7 +1611,7 @@ mod tests {
     }
 
     /// A peer "x" of `st` whose server answers each call (op, args, how many came before) with `answer`.
-    async fn stand_in(st: &Arc<AppState>, got: u64, answer: fn(&str, &Value, usize) -> Value) -> (Peer, Arc<Mutex<Vec<String>>>) {
+    pub async fn stand_in(st: &Arc<AppState>, got: u64, answer: fn(&str, &Value, usize) -> Value) -> (Peer, Arc<Mutex<Vec<String>>>) {
         let (key, seen) = ([7u8; 32], Arc::new(Mutex::new(Vec::new())));
         let s2 = seen.clone();
         let app = axum::Router::new().route("/api/fed/call", axum::routing::post(move |body: Bytes| {
@@ -1661,6 +1658,19 @@ mod tests {
         }
         assert_eq!(*seen.lock().unwrap(), ["collect", "notify"]);
         bo.fed.drop_peer("x");
+    }
+
+    #[tokio::test]
+    async fn notices_are_taken_one_at_a_time() {
+        let (bo, _) = server("Bo").await;
+        let (p, _) = stand_in(&bo, 0, |_, _, _| json!({ "ok": true })).await;
+        let one = bo.fed.line.taking.lock().await;
+        let more = take_notice(&bo, &p, 1, "release", json!({}));
+        tokio::pin!(more);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut more).await.is_err());
+        drop(one);
+        assert!(more.await.is_some());
+        assert!(take_notice(&bo, &p, 1, "release", json!({})).await.is_none());
     }
 
     #[tokio::test]

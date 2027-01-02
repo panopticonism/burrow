@@ -13,7 +13,7 @@ import { shareTitle, stem, isNotePath, label, isNote, base, isLead, leadOf, node
 import { linkScore, relHref, resolveHref, resolveWikilink, resolveAnyWikilink } from './pagelinks.js';
 import { sharedMap, bySharer, acctOf, grantFor, itemIn, isAccount, isPerson, shareKind, sharesItems, suggestPeople, usernameClean, displayName, usernameError, usernameFrom, passwordError } from './accounts.js';
 import { canShareAt, manageIn, othersAt, inRel, editAt, fromAt, owner, hasTrash, alterAt, itemEdit, itemOf, moveOk, handOver, histAt } from './access.js';
-import { api, useInApi } from './api.js';
+import { api, useInApi, denied } from './api.js';
 import { closePop, ensureToasts, modal, field, askConfirm, toastErr, toast, openMenu, pop, tidyItems, placePop, avatar, copyText, dropdown } from './menus.js';
 import { offQueue, OFF_ME, offline, offFlush, offPrefetch, setOffline, offSet, offGet, offForget, offDone, offWaiting, offFlushing, offNote, offOn, useInOffline } from './offline.js';
 import { syncRef, headingsAfterSave, flushSynced, sendHeadRen, mountSynced, SYNCED, useInSynced } from './synced.js';
@@ -81,7 +81,7 @@ function pwForm(btnText, submit, { user = false, hint = null } = {}) {
 function showLogin(msg) {
   forgetSide(); forgetAct();
   // the next to log in may be someone else
-  Object.assign(S, { remotes: [], pages: new Map(), own: null, asked: false, shared: new Map(), favsAll: [], favs: [], treeHtml: null }); rpCache = null;
+  Object.assign(S, { login: {}, remotes: [], pages: new Map(), own: null, asked: false, shared: new Map(), favsAll: [], favs: [], treeHtml: null }); rpCache = null;
   // the login screen tells nobody anything about the accounts here (an empty username still logs in the owner)
   card('Burrow', msg || 'Log in to open your notes.', pwForm('Log in', async (pw, username) => {
     await mine('POST', '/api/login', username ? { username, password: pw } : { password: pw }); // never to another Burrow
@@ -91,7 +91,8 @@ function showLogin(msg) {
 
 function showUnlock(msg) {
   card(shareTitle(), msg || 'This shared link is protected. Enter its password to continue.', pwForm('Unlock', async pw => {
-    await api('POST', '/api/share-unlock', { password: pw });
+    try { await api('POST', '/api/share-unlock', { password: pw }); }
+    catch (e) { if (S.remote && e.status === 401) return showLogin('Your session ended. Log in again to keep working.'); throw e; }
     S.info = await shareInfo();
     if (S.info.kind === 'invite') return showInvite();
     start();
@@ -102,14 +103,15 @@ function showInvalid() {
   card('Link unavailable', 'This shared link is invalid or has expired. Ask the person who shared it for a new one.');
 }
 
-function authLost() {
+// `unlock`: a share from another Burrow wants its password again, and your own login is fine
+function authLost(unlock) {
   if (!S.started) return;
   if (cur && cur.dirty && editor) {
     S.pending = { path: cur.path, content: editor.markdown(), version: cur.version };
     if (!cur.conflict) offQueue(cur.path, S.pending.content, cur.version); // also if this tab is closed now
   }
-  if (S.remote) { teardown(); shareInfo().then(i => { S.info = i; i.locked ? showUnlock('Your access expired. Enter the password again to keep working.') : start(); }, remoteGone); }
-  else if (S.token) { teardown(); shareInfo().then(i => { S.info = i; showUnlock('Your access expired. Enter the password again to keep working.'); }, showInvalid); }
+  if (unlock) { teardown(); showUnlock('Your access expired. Enter the password again to keep working.'); }
+  else if (S.token && !S.remote) { teardown(); shareInfo().then(i => { S.info = i; showUnlock('Your access expired. Enter the password again to keep working.'); }, showInvalid); }
   else showLogin('Your session ended. Log in again to keep working.' + (S.pending ? ' Unsaved changes will be restored.' : ''));
 }
 
@@ -174,7 +176,8 @@ async function remoteFrom() {
 const fromName = f => (f && f.name && f.name !== 'Burrow' ? f.name + '’s Burrow' : 'another Burrow');
 function remoteGone(e) {
   const back = el('a.btn.wide', { href: '/', text: 'Back to my notes' });
-  if (e.status === 401 && /log in/i.test(e.message)) return showLogin();
+  if (e.status === 401 && e.unlock) { S.info ||= { name: 'Shared page' }; return showUnlock(); }
+  if (e.status === 401) return showLogin();
   if (e.status === 410 || e.status === 404) return card('No longer shared', e.status === 404 ? 'This share isn’t in your Burrow anymore.' : 'It may have been removed, or the link expired. ' + e.message, back);
   card('Can’t open this right now', e.message || 'The other Burrow can’t be reached right now.', back);
 }
@@ -204,15 +207,18 @@ let sideAt = 0;
 async function loadSide() {
   if (guest() || !S.started) return;
   sideAt = Date.now();
-  const own = S.remote && Promise.all([mine('GET', '/api/me'), mine('GET', '/api/tree?all=1')]).then(([m, t]) => {
+  // (an answer that comes after logging out is for someone else)
+  const at = S.login, here = fn => v => { if (at === S.login) return fn(v); };
+  const own = S.remote && Promise.all([mine('GET', '/api/me'), mine('GET', '/api/tree?all=1')]).then(here(([m, t]) => {
     m = meOf(m); if (!m) return;
     S.me = m; S.own = ownSpace(m, rootsOf(t)); setAcct(); renderTree(); trashCount();
-  }).catch(() => {});
-  const shares = S.remote && mine('GET', '/api/shares').then(all => { S.shared = sharedMap(all); renderTree(); }).catch(() => {});
-  const others = api('GET', '/api/remote').then(async l => {
+  })).catch(() => {});
+  const shares = S.remote && mine('GET', '/api/shares').then(here(all => { S.shared = sharedMap(all); renderTree(); })).catch(() => {});
+  const others = api('GET', '/api/remote').then(here(async l => {
     S.remotes = l || []; renderTree();
-    keepPages(S.remotes.length ? await api('GET', '/api/remote-pages') : []); renderTree(); trashM?.places();
-  }).catch(() => {});
+    const pages = S.remotes.length ? await api('GET', '/api/remote-pages') : [];
+    here(() => { keepPages(pages); renderTree(); trashM?.places(); })();
+  })).catch(() => {});
   await Promise.all([own, shares, others]);
 }
 const refreshSide = () => { if (S.started && document.visibilityState === 'visible' && Date.now() - sideAt > 30_000) loadSide(); };
@@ -2429,7 +2435,8 @@ function uploadRaw(file, dir, onProgress, at = null) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     const to = '/api/upload?dir=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(file.name || 'file');
-    x.open('POST', at != null ? urlAt(at, to) : apiPath(to));
+    const url = at != null ? urlAt(at, to) : apiPath(to);
+    x.open('POST', url);
     x.setRequestHeader('X-Requested-With', 'burrow');
     if (S.token && !S.remote) x.setRequestHeader('X-Burrow-Share', S.token);
     const t = file.type && !/^(multipart\/|application\/x-www-form-urlencoded)/i.test(file.type) ? file.type : 'application/octet-stream';
@@ -2439,7 +2446,7 @@ function uploadRaw(file, dir, onProgress, at = null) {
     x.onload = () => {
       let d = null; try { d = JSON.parse(x.responseText); } catch {}
       if (x.status >= 200 && x.status < 300 && d && d.path) return resolve(d);
-      if (x.status === 401 && S.started) authLost();
+      if (x.status === 401) denied(url, d?.unlock);
       if (x.status === 413) return fail(413, `“${file.name}” is larger than the upload limit.`);
       if (x.status === 403) return fail(403, 'You don’t have permission to add files here.');
       fail(x.status, (d && d.error) ? `Couldn’t upload “${file.name}”: ${d.error}` : `Couldn’t upload “${file.name}”.`);
@@ -2911,7 +2918,7 @@ function remotePages() {
     const out = [];
     for (const s of l || []) {
       const walk = (ns, parent) => { for (const n of ns || []) { out.push({ id: s.id, path: n.path, dir: !!n.dir, parent, from: s.from || 'another Burrow' }); if (n.children) walk(n.children, n.path); } };
-      walk(Array.isArray(s.tree) ? s.tree : s.tree && s.tree.children, '');
+      walk(rootsOf(s.tree), '');
     }
     return out;
   }, () => []);

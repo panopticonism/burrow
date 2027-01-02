@@ -208,26 +208,6 @@ fn setter_of(st: &AppState, w: &Writer) -> Option<String> {
     })
 }
 
-/// The time zone of the person share `token` is with, as their Burrow says.
-pub fn remote_zone(st: &AppState, token: &str, tz: &str) {
-    if jiff::tz::TimeZone::get(tz).is_err() {
-        return;
-    }
-    let _l = lock().lock().unwrap();
-    let p = st.root.join(INBOX);
-    let mut ib: Inbox = read_json(&p);
-    let a = ib.accounts.entry(format!("{REMOTE}{token}")).or_default();
-    if a.tz.as_deref() != Some(tz) {
-        a.tz = Some(tz.into());
-        write_json(&p, &ib);
-    }
-}
-
-/// The time zone `acct`'s browser last reported.
-pub fn own_zone(st: &AppState, acct: &str) -> Option<String> {
-    read_json::<Inbox>(&st.root.join(INBOX)).accounts.get(acct)?.tz.clone()
-}
-
 /// Whether page `real` is in a password-locked folder (locked to everyone who hasn't unlocked it).
 fn under_lock(st: &AppState, real: &str) -> bool {
     st.locks.all(st).iter().any(|l| crate::notes::is_at_or_under(real, &l.path))
@@ -681,7 +661,9 @@ pub fn tick(st: &AppState) -> usize {
                     to.push(a);
                 }
             }
-            let Some(due) = due_ms(st, &to[0], r) else { continue };
+            // (someone on another Burrow: by the page owner's clock, theirs isn't known here)
+            let clock = if to[0].starts_with(REMOTE) { default_owner(st, &real) } else { to[0].clone() };
+            let Some(due) = due_ms(st, &clock, r) else { continue };
             if due > now {
                 continue;
             }

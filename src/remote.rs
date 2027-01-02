@@ -156,11 +156,15 @@ fn json_of(r: &RemoteShare, peers: &[Peer]) -> Value {
     })
 }
 
+/// A status another Burrow answered with. Never 401: to the app that means our own login.
+fn their_status(s: u64) -> StatusCode {
+    u16::try_from(s).ok().filter(|s| (200..=599).contains(s) && *s != 401).and_then(|s| StatusCode::from_u16(s).ok()).unwrap_or(StatusCode::BAD_GATEWAY)
+}
+
 fn call_err(e: CallErr, p: &Peer) -> ApiError {
     match e {
         CallErr::Remote(404 | 410, m) => ApiError::new(StatusCode::GONE, m),
-        CallErr::Remote(401, m) => ApiError::unauthorized(m),
-        CallErr::Remote(s, m) => ApiError::new(StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_GATEWAY), m),
+        CallErr::Remote(s, m) => ApiError::new(their_status(s as u64), m),
         e => ApiError::new(StatusCode::BAD_GATEWAY, e.message(p)),
     }
 }
@@ -442,12 +446,15 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     let st2 = st.clone();
     if rest == "share-unlock" && method == Method::POST {
         if !r.password {
-            return Err(ApiError::conflict("This share has no password."));
+            return Ok(Json(json!({ "ok": true })).into_response()); // unlocked in another tab
         }
         let pw = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["password"].as_str().map(str::to_string)).unwrap_or_default();
         let (p2, tok) = (peer.clone(), r.token.clone());
         let (username, name) = who(&st, &me);
-        let v = blocking(move || fed::call(&st2, &p2, "unlock", json!({ "token": tok, "password": pw, "username": username, "name": name, "account": me })).map_err(|e| call_err(e, &p2))).await?;
+        let v = blocking(move || fed::call(&st2, &p2, "unlock", json!({ "token": tok, "password": pw, "username": username, "name": name, "account": me })).map_err(|e| match e {
+            CallErr::Remote(401, _) => ApiError::forbidden("That password isn’t right. Try again."),
+            e => call_err(e, &p2),
+        })).await?;
         let session = v["session"].as_str().filter(|s| s.len() <= 200).map(str::to_string);
         // unlocked, it became a share with us there: no password from now on, and one entry for it
         let person = v["token"].as_str().filter(|t| valid_token(t)).map(str::to_string);
@@ -478,25 +485,32 @@ async fn forward(st: Arc<AppState>, id: String, rest: String, method: Method, qu
     let download = query.split('&').any(|kv| kv == "download=1");
     // who it is, for their name next to edits and comments there
     let (username, who) = who(&st, &me);
-    // (reminders set there are due in our account's time zone)
-    let tz = (method != Method::GET).then(|| crate::notify::own_zone(&st, &me)).flatten();
     let args = json!({
-        "tz": tz, "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who, "username": username, "account": me,
+        "token": r.token, "session": r.session, "method": method.as_str(), "path": path, "query": query, "who": who, "username": username, "account": me,
         "etag": headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).filter(|_| rest == "file"),
         "type": headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json"),
         "body": (!body.is_empty()).then(|| crate::push::b64e(&body)),
     });
     let p2 = peer.clone();
     let v = blocking(move || fed::call(&st2, &p2, "api", args).map_err(|e| call_err(e, &p2))).await?;
-    let status = StatusCode::from_u16(v["status"].as_u64().unwrap_or(502) as u16).unwrap_or(StatusCode::BAD_GATEWAY);
+    let asks = || ApiError::new(StatusCode::BAD_GATEWAY, "This asks for a password now. Remove it from your Burrow, then add its link again.");
+    if v["status"] == json!(401) {
+        if !r.password {
+            return Err(asks());
+        }
+        // our unlock ran out (`unlock`: only we say so)
+        st.remote.update(|l| l.iter_mut().filter(|x| x.id == r.id && x.session == r.session).for_each(|x| x.session = None))?;
+        return Ok((StatusCode::UNAUTHORIZED, Json(json!({ "error": "This share is locked.", "unlock": true }))).into_response());
+    }
+    let status = their_status(v["status"].as_u64().unwrap_or(502));
     let mut bytes = v["body"].as_str().and_then(crate::push::b64d).unwrap_or_default();
     let senseless = || ApiError::new(StatusCode::BAD_GATEWAY, "The other Burrow gave an answer that didn’t make sense.");
-    // (401 asks for a password)
-    if status == StatusCode::UNAUTHORIZED && !r.password {
-        return Err(senseless());
-    }
     if rest == "share-info" && status.is_success() {
-        let v = serde_json::from_slice(&bytes).ok().and_then(|v| info_of(&r, v)).ok_or_else(senseless)?;
+        let v: Value = serde_json::from_slice(&bytes).map_err(|_| senseless())?;
+        if v["locked"] == json!(true) && !r.password {
+            return Err(asks());
+        }
+        let v = info_of(&r, v).ok_or_else(senseless)?;
         bytes = v.to_string().into_bytes();
     }
     if let (Some(name), true) = (file_name, status.is_success() || status == StatusCode::NOT_MODIFIED) {
@@ -645,7 +659,7 @@ mod tests {
         let (s, _, _) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &ck, "").await;
         assert_eq!(s, 401);
         let (s, _, _) = req(&bo_url, "POST", &format!("/api/remote/{id}/share-unlock"), &ck, r#"{"password":"nope"}"#).await;
-        assert_eq!(s, 401);
+        assert_eq!(s, 403);
         let (s, _, _) = req(&bo_url, "POST", &format!("/api/remote/{id}/share-unlock"), &ck, r#"{"password":"hunter22"}"#).await;
         assert_eq!(s, 200);
         let (s, _, b) = req(&bo_url, "GET", &format!("/api/remote/{id}/tree"), &ck, "").await;
@@ -917,7 +931,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reminder_goes_to_who_set_it_there_in_their_time_zone() {
+    async fn a_reminder_goes_to_who_set_it_there_at_the_page_owners_time() {
         let [(anna, anna_url, ack), (bo, bo_url, bck)] = pair(&[("Trips/Rome.md", "# Rome\n")], false).await;
         std::fs::write(anna.root.join(".burrow/reminders.json"), r#"{"since":1}"#).unwrap();
         let pid = anna.fed.peers()[0].id.clone();
@@ -926,8 +940,9 @@ mod tests {
         let link = ask(&anna_url, &ack, "POST", "/api/shares", json!({ "path": "Trips", "perm": "edit" })).await["token"].as_str().unwrap().to_string();
         let id = ask(&bo_url, &bck, "POST", "/api/remote", json!({ "op": "add", "url": format!("{anna_url}/s/{link}") })).await["id"].as_str().unwrap().to_string();
         assert_eq!(kinds(&anna_url, &ack, 1).await, ["claimed"]);
-        // now, where Bo is: still hours away for Anna's server
-        ask(&bo_url, &bck, "POST", "/api/inbox", json!({ "op": "tz", "tz": "Pacific/Kiritimati" })).await;
+        // now, where Anna is: still a day away for Bo
+        ask(&anna_url, &ack, "POST", "/api/inbox", json!({ "op": "tz", "tz": "Pacific/Kiritimati" })).await;
+        ask(&bo_url, &bck, "POST", "/api/inbox", json!({ "op": "tz", "tz": "Pacific/Pago_Pago" })).await;
         let when = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::get("Pacific/Kiritimati").unwrap()).strftime("%Y-%m-%d %H:%M").to_string();
         let note = format!("/api/remote/{id}/note");
         let v = ask(&bo_url, &bck, "GET", &format!("{note}?path=Trips/Rome.md"), Value::Null).await["version"].clone();
@@ -938,6 +953,7 @@ mod tests {
         let n = ask(&bo_url, &bck, "GET", "/api/inbox", Value::Null).await["items"][0].clone();
         assert_eq!((n["when"].as_str(), n["title"].as_str(), n["url"].as_str()), (Some(when.as_str()), Some("Rome"), Some(format!("/r/{id}#/Trips/Rome.md").as_str())));
         assert_eq!(kinds(&anna_url, &ack, 1).await, ["claimed"], "not Anna's");
+        assert!(!std::fs::read_to_string(anna.root.join(".burrow/inbox.json")).unwrap().contains("Pago_Pago"), "where he is stays his");
     }
 
     #[tokio::test]
@@ -1131,13 +1147,64 @@ mod tests {
         assert_eq!(info_of(&share(true), json!([])), None);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_burrow_cant_bring_up_our_login() {
+        fn says(op: &str, args: &Value, _: usize) -> Value {
+            let inner = |status: u16, body: Value| json!({ "ok": true, "data": { "status": status, "body": crate::push::b64e(body.to_string().as_bytes()) } });
+            match (op, args["path"].as_str().unwrap_or("")) {
+                ("unlock", _) => json!({ "ok": true, "data": { "session": "x".repeat(300) } }),
+                (_, "/api/tree") => inner(401, json!({ "error": "log in", "unlock": true })),
+                (_, "/api/note") => inner(101, json!({})),
+                (_, "/api/history") => {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    inner(401, json!({}))
+                }
+                ("api", "/api/share-info") => inner(200, json!({ "kind": "person", "name": "X", "locked": true })),
+                _ => json!({ "ok": false, "status": 401, "error": "log in" }),
+            }
+        }
+        let (bo, url) = server("Bo", &[]).await;
+        let (peer, seen) = crate::fed::tests::stand_in(&bo, 0, says).await;
+        let ck = format!("{}={}", crate::auth::SESSION_COOKIE, bo.new_session(SessionKind::Owner));
+        let ck = [("Cookie", ck.as_str())];
+        offered(&bo, &peer, &"a".repeat(32), &json!({ "account": "owner", "from": "X", "perm": "read" })).unwrap();
+        let id = bo.remote.list.lock().unwrap()[0].id.clone();
+        let get = |call: &'static str| { let (url, id) = (url.clone(), id.clone()); async move { req(&url, "GET", &format!("/api/remote/{id}/{call}"), &ck, "").await } };
+        for call in ["tree", "people", "note", "share-info"] {
+            assert_eq!(get(call).await.0, 502, "{call}");
+        }
+        let (s, _, _) = req(&url, "POST", "/api/remote", &ck, &json!({ "op": "add", "url": format!("{}/s/{}", peer.url, "b".repeat(32)) }).to_string()).await;
+        assert_eq!(s, 502, "claim");
+        // our own login never leaves
+        req(&url, "POST", &format!("/api/remote/{id}/login"), &ck, r#"{"password":"mine"}"#).await;
+        assert_eq!(seen.lock().unwrap().iter().filter(|op| *op == "api").count(), 4);
+        // a link with a password: when its unlock runs out it's locked again, which we say ourselves
+        bo.remote.update(|l| (l[0].password, l[0].session) = (true, Some("s".into()))).unwrap();
+        let (s, _, b) = get("tree").await;
+        assert_eq!((s, serde_json::from_slice::<Value>(&b).unwrap()), (401, json!({ "error": "This share is locked.", "unlock": true })));
+        assert!(bo.remote.list.lock().unwrap()[0].session.is_none());
+        bo.remote.update(|l| l[0].session = Some("old".into())).unwrap();
+        let (late, _) = tokio::join!(get("history"), async {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            bo.remote.update(|l| l[0].session = Some("new".into())).unwrap();
+        });
+        assert_eq!((late.0, bo.remote.list.lock().unwrap()[0].session.as_deref()), (401, Some("new")), "unlocked again meanwhile");
+        bo.remote.update(|l| l[0].session = None).unwrap();
+        req(&url, "POST", &format!("/api/remote/{id}/share-unlock"), &ck, r#"{"password":"p"}"#).await;
+        assert!(bo.remote.list.lock().unwrap()[0].session.is_none(), "too long");
+        // a notice with an endless path opens the share
+        notified(&bo, &peer, &"a".repeat(32), &json!({ "account": "owner", "kind": "mention", "path": "x".repeat(5000) })).unwrap();
+        let (_, _, b) = req(&url, "GET", "/api/inbox", &ck, "").await;
+        assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["items"][0]["url"], format!("/r/{id}"));
+    }
+
     #[tokio::test]
     async fn no_password_goes_to_another_burrow_unasked() {
         let [(_anna, anna_url, ack), (_bo, bo_url, bck)] = pair(&[("Trips/Rome.md", "# Rome\n")], false).await;
         let link = ask(&anna_url, &ack, "POST", "/api/shares", json!({ "path": "Trips", "perm": "edit" })).await["token"].as_str().unwrap().to_string();
         let id = ask(&bo_url, &bck, "POST", "/api/remote", json!({ "op": "add", "url": format!("{anna_url}/s/{link}") })).await["id"].as_str().unwrap().to_string();
         let ck = [("Cookie", bck.as_str())];
-        for (call, status) in [("share-unlock", 409), ("login", 403), ("links/claim", 403)] {
+        for (call, status) in [("share-unlock", 200), ("login", 403), ("links/claim", 403)] {
             let (s, _, _) = req(&bo_url, "POST", &format!("/api/remote/{id}/{call}"), &ck, r#"{"password":"mine"}"#).await;
             assert_eq!(s, status, "{call}");
         }

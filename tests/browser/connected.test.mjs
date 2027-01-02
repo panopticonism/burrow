@@ -14,6 +14,8 @@ async function shared(path, page, perm) {
   const { id } = await send(bo, '/api/remote', { op: 'add', url: `${anna.base}s/${token}` })
   await bo.nav(`${bo.base}r/${id}#/${encodeURI(page)}`)
 }
+/** A module as the page loaded it (its address has a version in it) */
+const loaded = name => `performance.getEntriesByType('resource').map(r => r.name).find(u => /\\/${name}\\.js/.test(u))`
 const pictures = `[...document.querySelectorAll('.bw-editor img')].map(i => i.naturalWidth)`
 
 before(async () => {
@@ -171,16 +173,51 @@ test('a broken answer from another Burrow leaves your own sidebar working', asyn
   await bo.load()
 })
 
+test('odd results from one Burrow don’t hide another’s, in search and the switcher', async () => {
+  const good = { id: 'b', from: 'Liv’s Burrow', results: [{ path: 'Fine.md', matches: [] }], tree: [{ path: 'Fine.md' }] }
+  const bad = [[null], [{ path: 5 }], [{ path: 'a.md', titleRanges: 5 }], [{ path: 'a.md', titleRanges: [null] }], [{ path: 'a.md', titleRanges: [[{ toString: 1 }, 5]] }], [{ path: 'a.md', matches: [{ text: 'a', ranges: {} }] }]]
+  const answer = JSON.stringify([...bad.map(results => ({ id: 'a', from: 'Odd', results, tree: results })), good])
+  await bo.load()
+  await bo.see(`!!document.querySelector('.row[data-space]')`)
+  await bo.ev(`{ const f = window.realFetch ??= window.fetch; window.fetch = async (u, o) => /^\\/api\\/remote-(search|pages)/.test(u) ? new Response(${JSON.stringify(answer)}) : f(u, o) }`)
+  await bo.click('.search-btn'); await bo.type('fine')
+  await bo.see(`[...document.querySelectorAll('.sx .sx-title')].some(n => n.textContent.includes('Fine'))`)
+  await bo.key('Escape'); await bo.key('Escape')
+  await bo.key('p', bo.mod); await bo.type('fine')
+  await bo.see(`document.querySelector('.sw')?.innerText.includes('Liv’s Burrow')`)
+  await bo.load()
+})
+
+test('a share that wants its password again asks for that, and only while it’s open', async () => {
+  await bo.load()
+  await bo.see(`!!document.querySelector('.row[data-space]')`)
+  const id = await bo.ev(`[...document.querySelectorAll('.row[data-space]')].find(r => r.textContent.includes('Norway')).dataset.space`)
+  const locked = `{ const f = window.realFetch ??= window.fetch; window.fetch = async (u, o) => String(u).startsWith('/api/remote/${id}/') ? new Response('{"error":"This share is locked.","unlock":true}', { status: 401 }) : f(u, o) }`
+  const ask = `import(${loaded('api')}).then(m => m.api('GET', '/api/remote/${id}/people', undefined, { noShare: true })).catch(() => 'no')`
+  await bo.ev(locked); assert.equal(await bo.ev(ask), 'no')
+  assert.equal(await bo.ev(`import(${loaded('state')}).then(m => m.S.started)`), true)
+  await bo.click('.row[data-space]', { text: 'Norway' })
+  await bo.see(`document.querySelector('.bw-editor')?.innerText.includes('Four days')`)
+  await bo.ev(locked); await bo.ev(ask)
+  await bo.see(`document.querySelector('.card .btn')?.textContent === 'Unlock'`)
+  await bo.load()
+})
+
 test('logging out leaves nothing of it for the next account', async () => {
   await send(bo, '/api/users', { username: 'kim', name: 'Kim', password: 'longpassword1' })
   await bo.load()
   await bo.see(`!!document.querySelector('.row[data-space]')`)
-  await bo.ev(`{ const f = window.realFetch ??= window.fetch; window.fetch = async (u, o) => { if (String(u) === '/api/remote') await new Promise(r => setTimeout(r, 1500)); return f(u, o) } }`)
+  await bo.ev(`{ const f = window.realFetch ??= window.fetch; window.fetch = async (u, o) => { const r = await f(u, o), ms = { '/api/remote': 1500, '/api/remote-pages': 4000 }[u]; if (ms) await new Promise(r => setTimeout(r, ms)); return r } }`)
+  // (one is still on its way when he logs out)
+  await bo.ev(`dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))`)
+  await new Promise(r => setTimeout(r, 2000))
   await bo.click('.acct-btn'); await bo.click('button', { text: 'Log out' })
   await bo.see(`!!document.querySelector('.card form')`)
   await bo.ev(`{ const [u, p] = document.querySelectorAll('.card input'); u.value = 'kim'; p.value = 'longpassword1'; u.form.requestSubmit() }`)
   await bo.see(`document.querySelector('.acct-name')?.textContent === 'Kim'`)
   assert.doesNotMatch(await bo.ev(`document.querySelector('.tree').innerText`), /From other Burrows|Norway|Trips/)
+  await new Promise(r => setTimeout(r, 4500))
+  assert.equal(await bo.ev(`import(${loaded('state')}).then(m => m.S.pages.size + m.S.remotes.length)`), 0)
   await bo.ev(`fetch('/api/logout', { method: 'POST' })`); await bo.login()
   await bo.load()
 })

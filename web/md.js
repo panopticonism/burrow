@@ -32,6 +32,8 @@ export const calloutKind = raw => {
 // first line of a quote that makes it a callout: [!kind], optional fold marker, optional title
 export const CALLOUT = /^[ \t]*\[!([A-Za-z][\w-]*)\]([+-]?)(?:[ \t]+(.*?))?[ \t]*$/
 export const WIDE = '<!-- burrow:wide -->' // table stretched to the text column
+// a page from another Burrow: its reminders go by its owner's clock
+export const AWAY = !!globalThis.location?.pathname?.startsWith('/r/')
 export const XWIDE = '<!-- burrow:extra-wide -->' // table using the main area's width, past the column
 
 // Column number formats: <!-- burrow:format B=kr:0 C=%:1 D=num:2 --> on its own line right above a
@@ -938,7 +940,7 @@ function chips(t) {
       if (!remind && m[3]) raw = raw.slice(0, -(m[3].length + 1)) // a date has no time
       const time = remind ? m[3] || '' : ''
       const label = dateLabel(m[2]) + (time ? ' ' + timeLabel(time) : '')
-      const past = remind && reminderAt(m[2], time) < new Date()
+      const past = remind && !AWAY && reminderAt(m[2], time) < new Date()
       html = `<span class="md-chip ${remind ? 'md-remind' : 'md-date'}${past ? ' md-past' : ''}" contenteditable="false" data-md-raw="${escapeHtml(raw)}" data-t="${escapeHtml(label)}" data-date="${m[2]}"${time ? ` data-time="${time}"` : ''} title="${remind ? 'Reminder: ' : ''}${escapeHtml(raw.replace(/^\S+\s?/, ''))}">${escapeHtml(label)}</span>`
     }
     out += escapeHtml(t.slice(last, m.index)) + html
