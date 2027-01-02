@@ -26,5 +26,9 @@ export function setPage(p) {
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const MOD = isMac ? '⌘' : 'Ctrl+';
 export const lsKey = k => 'burrow:' + (S.token ? S.token.slice(0, 12) + ':' : S.user && S.me ? 'u:' + S.me.username + ':' : '') + k;
+// the same for another space: '' is the account's own notes, else a share from a connected Burrow
+const spaceKey = (id, k) => 'burrow:' + (id ? 'r-' + id.slice(0, 10) + ':' : S.me?.kind === 'user' ? 'u:' + S.me.username + ':' : '') + k;
+export function lsGetIn(id, k, d) { try { const v = localStorage.getItem(spaceKey(id, k)); return v == null ? d : JSON.parse(v); } catch { return d; } }
+export function lsSetIn(id, k, v) { try { localStorage.setItem(spaceKey(id, k), JSON.stringify(v)); } catch {} }
 export function lsGet(k, d) { try { const v = localStorage.getItem(lsKey(k)); return v == null ? d : JSON.parse(v); } catch { return d; } }
 export function lsSet(k, v) { try { localStorage.setItem(lsKey(k), JSON.stringify(v)); } catch {} }

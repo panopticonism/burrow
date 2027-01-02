@@ -14,6 +14,7 @@ mod favorites;
 mod fed;
 mod files;
 mod history;
+mod line;
 mod links;
 mod locks;
 mod dbprops;
@@ -444,10 +445,16 @@ fn main() {
         }
         notify::start(state.clone());
         backup::start(state.clone());
+        line::start(&state);
         let addr = addr_from_env();
         let listener = tokio::net::TcpListener::bind(&addr).await.unwrap_or_else(|e| fail(format!("binding {addr}: {e}")));
         println!("burrow: serving {} on http://{addr}", state.root.display());
-        if let Err(e) = axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown_signal()).await {
+        let st = state.clone();
+        let stop = async move {
+            shutdown_signal().await;
+            st.fed.line.close();
+        };
+        if let Err(e) = axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(stop).await {
             fail(format!("server: {e}"));
         }
     });

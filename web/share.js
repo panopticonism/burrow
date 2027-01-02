@@ -69,6 +69,10 @@ const addedRow = s => s.added_to && el('div.link-added' + (s.added_to.connected 
 
 // An account on a connected Burrow (share.to.peer): "@bo · Bo’s Burrow"; keyed apart from ours.
 const atOf = s => { const t = (s && s.to) || {}; return '@' + (t.username || '') + (t.peer ? ' · ' + (t.burrow || 'a Burrow that’s no longer connected') : ''); };
+// No one has this username; `away`: the connected Burrows that couldn't be asked, `hidden`: those that never can
+export const notFound = (u, away, hidden) => (away.length ? `No @${u} here, and ${away.join(' and ')} can’t be reached right now. Try again later if they’re there.`
+  : hidden.length ? `No @${u} here. If they’re on ${hidden.join(' or ')}, send them a link.`
+  : 'No account with that username. Check the spelling with them.');
 const keyOf = p => (p.remote ? p.username + '@' + p.remote.peer : p.username);
 const pAt = p => '@' + p.username + (p.remote ? ' · ' + p.remote.burrow : '');
 
@@ -215,7 +219,7 @@ function addPeople({ path, isDir, has, onDone }) {
       if (r && r.exists && (r.username || u) !== self) found.push({ username: r.username || u, name: r.name || r.username || u });
       for (const x of (r && r.remote) || []) found.push({ username: x.username, name: x.name || x.username, remote: { peer: x.peer, burrow: x.burrow } });
       if (!found.length) {
-        err.textContent = r && r.exists ? 'That’s you. Type someone else’s username.' : 'No account with that username. Check the spelling with them.';
+        err.textContent = r && r.exists ? 'That’s you. Type someone else’s username.' : notFound(u, (r && r.away) || [], (r && r.private) || []);
         inp.focus(); inp.select(); return;
       }
       if (found.length === 1) return confirm(found[0]);

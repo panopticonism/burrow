@@ -1,7 +1,7 @@
 // burrow inbox: mentions of you (in pages and comments) and your reminders, from the server, in a popover at
 // the sidebar's Inbox button (a sheet on a phone). Polls for new ones; tells the server this browser's time
 // zone (reminders fire in it); turns Web Push on or off for this device. Talks to the shell through `ctx`:
-// {el, I, api, toastErr, placePop, closePop, popEl(), openPage(path), badge(n)}.
+// {el, I, api, toastErr, placePop, closePop, popEl(), openPage(path), openUrl(url), badge(n)}.
 import { dateLabel, timeLabel } from './md.js'
 import { rel, initials } from './util.js'
 
@@ -42,6 +42,7 @@ function setUnread(n) {
 let panel = null
 const isOpen = () => !!panel && ctx?.popEl() === panel
 export async function toggle(anchor) {
+  if (!ctx) return
   if (isOpen()) return ctx.closePop()
   const { el } = ctx
   panel = el('div.menu.ib', { role: 'dialog', 'aria-label': 'Inbox' })
@@ -101,7 +102,7 @@ function draw(items) {
       !n.read && el('span.ib-dot', { 'aria-label': 'Unread' }))
     row.addEventListener('click', async () => {
       if (!n.read) { n.read = true; ctx.api('POST', '/api/inbox', { op: 'read', id: n.id }).then(r => setUnread(r.unread || 0), () => {}) }
-      if (n.url && (n.kind === 'backup' || /^\/r\/[0-9a-f]+(#|$)/.test(n.url))) { ctx.closePop(); location.href = n.url; return }
+      if (n.url && (n.kind === 'backup' || /^\/r\/[0-9a-f]+(#|$)/.test(n.url))) { ctx.closePop(); ctx.openUrl(n.url); return }
       if (!n.page) return draw(items)
       ctx.closePop()
       ctx.openPage(n.page)

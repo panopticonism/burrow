@@ -13,6 +13,8 @@
 //! with XChaCha20-Poly1305 under the pair key, holding a timestamp and a one-time id (replays and
 //! old requests are refused). The answer is sealed too, bound to that request; anything else is
 //! dropped unread. An https address adds TLS around that; any certificate will do (`AnyCert`).
+//! Joining without an address makes the connection one-way: only the other Burrow shares
+//! (`Peer::receives`).
 //! Our server only connects to addresses an owner approved, re-checks the address
 //! on every request, follows no redirects and caps what it reads.
 
@@ -42,6 +44,7 @@ use crate::AppState;
 use crate::api::blocking;
 use crate::auth::{hex, now};
 use crate::error::{ApiError, ApiResult, J};
+use crate::line::{self, Line};
 use crate::notes::atomic_write;
 use crate::users::{ClientIp, Limiter};
 
@@ -62,7 +65,7 @@ pub struct Peer {
     pub id: String,
     /// What the other Burrow calls itself (its owner's name).
     pub name: String,
-    /// Its address as the owners approved it: `http[s]://host[:port][/prefix]`.
+    /// Its address as the owners approved it: `http[s]://host[:port][/prefix]`. Empty: one-way.
     pub url: String,
     /// The pair key, hex.
     key: String,
@@ -70,6 +73,24 @@ pub struct Peer {
     /// A new address it told us it moved to: used once our owner says so (`address`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<String>,
+    /// The last of its notices we have (line.rs).
+    #[serde(default)]
+    pub got: u64,
+    /// One-way: it shares with us, and its requests are refused.
+    #[serde(default)]
+    pub receives: bool,
+    /// One-way: who we can share with there by username.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Owner>,
+    /// One-way: accounts here that added a link from it, so it can share with them by username.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Owner {
+    pub username: String,
+    pub name: String,
 }
 
 // no key in logs or test output
@@ -106,7 +127,9 @@ pub struct Fed {
     /// Peers (by address) that couldn't be reached -> when.
     down: Mutex<HashMap<String, u64>>,
     /// `BURROW_FED_LOOPBACK=1`: allow peers on this machine (two test servers side by side).
-    loopback: bool,
+    pub loopback: bool,
+    /// Notices for peers.
+    pub line: Arc<Line>,
     /// Marks a peer's request as it runs through our router (`INTERNAL` header): made anew at
     /// every start and never sent anywhere, so no outside request can carry it.
     internal: String,
@@ -118,7 +141,8 @@ const INTERNAL: &str = "x-burrow-fed-internal";
 impl Fed {
     pub fn load(file: PathBuf, loopback: bool) -> Self {
         let data = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Fed { file, data: Mutex::new(data), seen: Mutex::new(HashMap::new()), down: Mutex::new(HashMap::new()), limiter: Limiter::new(10, 60), loopback, internal: hex(&random::<32>()) }
+        let line = Arc::new(Line::load(file.with_file_name("fed-queue.json")));
+        Fed { line, file, data: Mutex::new(data), seen: Mutex::new(HashMap::new()), down: Mutex::new(HashMap::new()), limiter: Limiter::new(10, 60), loopback, internal: hex(&random::<32>()) }
     }
 
     fn save(&self, d: &Data) -> io::Result<()> {
@@ -140,6 +164,30 @@ impl Fed {
 
     pub fn peer(&self, id: &str) -> Option<Peer> {
         self.data.lock().unwrap().peers.iter().find(|p| p.id == id).cloned()
+    }
+
+    /// Forget peer `id`, and what was waiting for it.
+    pub fn drop_peer(&self, id: &str) {
+        if let Err(e) = self.update(|d| d.peers.retain(|p| p.id != id)) {
+            eprintln!("burrow: forgetting a connected Burrow: {e}");
+        }
+        self.line.forget(id);
+    }
+
+    /// We have `peer`'s notices up to `n`.
+    pub fn got(&self, peer: &str, n: u64) {
+        if let Err(e) = self.update(|d| d.peers.iter_mut().filter(|p| p.id == peer).for_each(|p| p.got = p.got.max(n))) {
+            eprintln!("burrow: saving what was collected: {e}");
+        }
+    }
+
+    /// Our account `who` added a link from `peer`.
+    pub fn met(&self, peer: &Peer, who: &str) {
+        if peer.receives && !peer.people.iter().any(|p| p == who)
+            && let Err(e) = self.update(|d| d.peers.iter_mut().filter(|p| p.id == peer.id).for_each(|p| p.people.push(who.into())))
+        {
+            eprintln!("burrow: saving who added a link: {e}");
+        }
     }
 
     /// Whether a request is peer `peer`'s, run through our router by `api` below.
@@ -366,11 +414,11 @@ fn resolve(a: &Addr, loopback: bool) -> Result<Vec<SocketAddr>, String> {
 }
 
 /// The first of the host's addresses that answers (it may have an IPv6 one we can't reach).
-fn connect(a: &Addr, loopback: bool, wait: Duration) -> Result<TcpStream, String> {
+fn connect(a: &Addr, loopback: bool, wait: Duration, answer: Duration) -> Result<TcpStream, String> {
     let all = resolve(a, loopback)?;
     let tcp = all.iter().take(4).find_map(|s| TcpStream::connect_timeout(s, wait).ok()).ok_or_else(|| unreachable(a))?;
     tcp.set_nodelay(true).ok();
-    tcp.set_read_timeout(Some(Duration::from_secs(20))).ok();
+    tcp.set_read_timeout(Some(answer)).ok();
     tcp.set_write_timeout(Some(Duration::from_secs(20))).ok();
     Ok(tcp)
 }
@@ -474,6 +522,12 @@ fn tls_error(a: &Addr, e: &io::Error) -> String {
 
 /// One POST; the status and the body (no redirects followed, at most MAX_ANSWER bytes).
 fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], loopback: bool, wait: Duration) -> Result<(u16, Vec<u8>), String> {
+    post_held(a, path, ctype, extra, body, loopback, wait, Duration::ZERO)
+}
+
+/// `post`, to something that may take `hold` to answer (on a connection of its own).
+#[allow(clippy::too_many_arguments)]
+fn post_held(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], loopback: bool, wait: Duration, hold: Duration) -> Result<(u16, Vec<u8>), String> {
     let mut head = format!(
         "POST {}{path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nUser-Agent: burrow/{}\r\n",
         a.prefix,
@@ -488,12 +542,12 @@ fn post(a: &Addr, path: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8], 
     let msg = [head.as_bytes(), body].concat();
     // the other side may have closed a kept connection meanwhile: then on a new one (a request it did
     // get after all is refused the second time, by its one-time id)
-    let to = (a.url(), loopback);
+    let to = (if hold.is_zero() { a.url() } else { format!("{}#held", a.url()) }, loopback);
     let got = match take_kept(&to).map(|w| exchange(a, w, &msg, &to)) {
         Some(Ok(got)) => got,
         // (one that only stays silent isn't waited for twice)
         Some(Err(NoAnswer { closed: false, why })) => return Err(why),
-        _ => exchange(a, wire(a, connect(a, loopback, wait)?)?, &msg, &to).map_err(|e| e.why)?,
+        _ => exchange(a, wire(a, connect(a, loopback, wait, ANSWER + hold)?)?, &msg, &to).map_err(|e| e.why)?,
     };
     match parse_response(&got) {
         // most likely a proxy sending http to https; never followed, the owner has to approve the address
@@ -645,14 +699,20 @@ struct PairResp {
     mac: String,
 }
 
-/// Join another Burrow with its invite; `our_url` is where it can reach us.
+/// Join another Burrow with its invite; `our_url` is where it can reach us, if it can.
 fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
     let (them, secret) = parse_invite(invite)?;
-    let us = parse_url(our_url)?;
+    let us = if our_url.trim().is_empty() { String::new() } else { normal_url(our_url)? };
+    if let Some(p) = st.fed.peers().into_iter().find(|p| p.url == them.url())
+        && call_direct(st.fed.loopback, &p, "hello", Value::Null).is_ok()
+    {
+        return Err(format!("You’re already connected to {}.", burrow_label(&p.name)));
+    }
     let (id, ik) = invite_keys(&secret);
     let na = random::<16>();
-    let (name, url) = (our_name(st), us.url());
+    let (name, url) = (our_name(st), us);
     let m = mac(&ik, &[b"pair-req", id.as_bytes(), url.as_bytes(), name.as_bytes(), &na]);
+    let hidden = url.is_empty();
     let req = PairReq { invite: id.clone(), url, name, nonce: hex(&na), mac: hex(&m) };
     let body = serde_json::to_vec(&req).unwrap_or_default();
     let (status, ans) = post(&them, "/api/fed/pair", "application/json", &[], &body, st.fed.loopback, PATIENT)?;
@@ -663,7 +723,8 @@ fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
         return Err(format!("{} didn’t answer like a Burrow.", them.url()));
     }
     if status != 200 {
-        return Err("The invite didn’t work: it may have been used already, or be more than a day old. Ask for a new one.".into());
+        let old = if hidden { " If this one is new, their Burrow may need an update first." } else { "" };
+        return Err(format!("The invite didn’t work: it may have been used already, or be more than a day old. Ask for a new one.{old}"));
     }
     let r: PairResp = serde_json::from_slice(&ans).map_err(|_| "The other Burrow gave an answer that didn’t make sense.".to_string())?;
     let nb = unhex(&r.nonce).filter(|n| n.len() == 16).ok_or("The other Burrow gave an answer that didn’t make sense.")?;
@@ -672,11 +733,13 @@ fn join(st: &AppState, invite: &str, our_url: &str) -> Result<Peer, String> {
         return Err("The answer wasn’t from the Burrow that made this invite.".into());
     }
     let (k, pid) = pair_keys(&ik, &na, &nb);
-    let peer = Peer { id: pid, name: clean_name(&r.name), url: them.url(), key: hex(&k), created: now(), moved: None };
+    let peer = Peer { id: pid, name: clean_name(&r.name), url: them.url(), key: hex(&k), created: now(), moved: None, got: 0, receives: hidden, owner: None, people: Vec::new() };
+    for old in st.fed.peers().iter().filter(|x| x.url == peer.url) {
+        st.fed.drop_peer(&old.id);
+    }
     let p = peer.clone();
     st.fed
         .update(move |d| {
-            d.peers.retain(|x| x.url != p.url && x.id != p.id);
             d.peers.push(p);
         })
         .map_err(|e| e.to_string())?;
@@ -690,10 +753,11 @@ pub async fn pair(State(st): State<Arc<AppState>>, ip: ClientIp, body: Bytes) ->
     }
     let refused = || ApiError::forbidden("invite not valid");
     let req: PairReq = serde_json::from_slice(&body).map_err(|_| refused())?;
-    let addr = parse_url(&req.url).map_err(|_| refused())?;
+    // none: it can't be reached from here, and collects what we have for it
+    let url = if req.url.is_empty() { String::new() } else { normal_url(&req.url).map_err(|_| refused())? };
     let na = unhex(&req.nonce).filter(|n| n.len() == 16).ok_or_else(refused)?;
     let st2 = st.clone();
-    blocking(move || {
+    let out = blocking(move || {
         let ours = our_name(&st2);
         st2.fed
             .update(|d| {
@@ -709,16 +773,16 @@ pub async fn pair(State(st): State<Arc<AppState>>, ip: ClientIp, body: Bytes) ->
                 d.invites.remove(i); // used: burnt
                 let nb = random::<16>();
                 let (k, pid) = pair_keys(&ik, &na, &nb);
-                let url = addr.url();
-                d.peers.retain(|x| x.url != url && x.id != pid);
-                d.peers.push(Peer { id: pid, name: clean_name(&req.name), url, key: hex(&k), created: now(), moved: None });
+                // (another with this address stays: two Burrows may both say http://localhost:8080)
+                d.peers.push(Peer { id: pid, name: clean_name(&req.name), url, key: hex(&k), created: now(), moved: None, got: 0, receives: false, owner: None, people: Vec::new() });
                 let m = mac(&ik, &[b"pair-resp", req.invite.as_bytes(), &na, &nb, ours.as_bytes()]);
                 Ok(json!(PairResp { name: ours.clone(), nonce: hex(&nb), mac: hex(&m) }))
             })
             .map_err(|_| ApiError::internal())?
     })
-    .await
-    .map(Json)
+    .await?;
+    line::start(&st);
+    Ok(Json(out))
 }
 
 // ---------------------------------------------------------------- sealed calls
@@ -766,6 +830,12 @@ const PATIENT: Duration = Duration::from_secs(5);
 const SOON: Duration = Duration::from_secs(3);
 /// How long `call_soon` leaves a peer alone that couldn't be reached (seconds).
 const LEAVE: u64 = 30;
+/// Longest wait for an answer, once connected.
+const ANSWER: Duration = Duration::from_secs(20);
+
+pub fn away(peer: &Peer) -> CallErr {
+    CallErr::Unreachable(format!("{} can’t be reached right now.", if peer.name == "Burrow" { "The other Burrow".into() } else { burrow_label(&peer.name) }))
+}
 
 /// `call`, for what does without a peer that isn't there (search, the switcher, a name in Share).
 pub fn call_soon(st: &AppState, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
@@ -776,37 +846,47 @@ pub fn call_soon(st: &AppState, peer: &Peer, op: &str, args: Value) -> Result<Va
 }
 
 fn call_in(st: &AppState, peer: &Peer, op: &str, args: Value, wait: Duration) -> Result<Value, CallErr> {
-    let r = call_as(st.fed.loopback, peer, op, args, wait);
-    let mut down = st.fed.down.lock().unwrap();
-    if matches!(r, Err(CallErr::Unreachable(_))) { down.insert(peer.url.clone(), now()) } else { down.remove(&peer.url) };
+    let f = &st.fed;
+    if peer.url.is_empty() {
+        return Err(away(peer));
+    }
+    let r = call_as(f.loopback, peer, op, args, wait, Duration::ZERO);
+    if !matches!(r, Err(CallErr::Unreachable(_))) {
+        f.down.lock().unwrap().remove(&peer.url);
+        f.line.reached(&peer.id);
+        return r;
+    }
+    f.down.lock().unwrap().insert(peer.url.clone(), now());
     r
 }
 
 /// Ask every peer at once: each one's answer, in the peers' order.
 pub fn ask_peers(st: &AppState, op: &str, args: &Value) -> Vec<(Peer, Result<Value, CallErr>)> {
     std::thread::scope(|sc| {
-        let hs: Vec<_> = st.fed.peers().into_iter().map(|p| sc.spawn(move || { let r = call_soon(st, &p, op, args.clone()); (p, r) })).collect();
+        let hs: Vec<_> = st.fed.peers().into_iter().filter(|p| !p.receives && !p.url.is_empty()).map(|p| sc.spawn(move || { let r = call_soon(st, &p, op, args.clone()); (p, r) })).collect();
         hs.into_iter().filter_map(|h| h.join().ok()).collect()
     })
 }
 
-/// A sealed request whose answer nobody waits for (telling a peer something), in its own thread.
-pub fn tell(st: &AppState, peer: Peer, op: &'static str, args: Value) {
-    let loopback = st.fed.loopback;
-    std::thread::spawn(move || {
-        if let Err(e) = call_as(loopback, &peer, op, args, PATIENT) {
-            eprintln!("burrow: telling {} ({op}): {}", peer.name, e.message(&peer));
-        }
-    });
+pub use line::tell;
+
+/// A call that doesn't count towards `down`.
+pub fn call_direct(loopback: bool, peer: &Peer, op: &str, args: Value) -> Result<Value, CallErr> {
+    call_as(loopback, peer, op, args, PATIENT, Duration::ZERO)
 }
 
-fn call_as(loopback: bool, peer: &Peer, op: &str, args: Value, wait: Duration) -> Result<Value, CallErr> {
+/// Collect what `peer` has for us; it may take `hold` to answer.
+pub fn call_held(st: &AppState, peer: &Peer, args: Value, hold: Duration) -> Result<Value, CallErr> {
+    call_as(st.fed.loopback, peer, "collect", args, PATIENT, hold)
+}
+
+fn call_as(loopback: bool, peer: &Peer, op: &str, args: Value, wait: Duration, hold: Duration) -> Result<Value, CallErr> {
     let key = key32(&peer.key).ok_or(CallErr::Refused)?;
     let addr = parse_url(&peer.url).map_err(CallErr::Unreachable)?;
     let n = hex(&random::<16>());
     let plain = serde_json::to_vec(&Call { ts: now(), n: n.clone(), op: op.into(), args }).unwrap_or_default();
     let body = seal(&key, &aad(&[b"req", peer.id.as_bytes()]), &plain);
-    let (status, ans) = post(&addr, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &peer.id)], &body, loopback, wait).map_err(CallErr::Unreachable)?;
+    let (status, ans) = post_held(&addr, "/api/fed/call", "application/octet-stream", &[("X-Burrow-Peer", &peer.id)], &body, loopback, wait, hold).map_err(CallErr::Unreachable)?;
     if status == 401 || status == 403 {
         return Err(CallErr::Refused);
     }
@@ -829,6 +909,9 @@ pub async fn incoming(State(st): State<Arc<AppState>>, headers: HeaderMap, body:
     let refused = || (StatusCode::UNAUTHORIZED, "refused").into_response();
     let Some(pid) = headers.get("x-burrow-peer").and_then(|v| v.to_str().ok()).map(str::to_string) else { return refused() };
     let Some(peer) = st.fed.peer(&pid) else { return refused() };
+    if peer.receives {
+        return refused();
+    }
     let Some(key) = key32(&peer.key) else { return refused() };
     let Some(plain) = open(&key, &aad(&[b"req", pid.as_bytes()]), &body) else { return refused() };
     let Ok(c) = serde_json::from_slice::<Call>(&plain) else { return refused() };
@@ -843,18 +926,47 @@ pub async fn incoming(State(st): State<Arc<AppState>>, headers: HeaderMap, body:
             return refused(); // a replay
         }
     }
-    let answer = match dispatch(&st, &peer, &c.op, c.args).await {
-        Ok(data) => json!({ "ok": true, "data": data }),
-        Err((status, error)) => json!({ "ok": false, "status": status, "error": error }),
+    let answer = match c.op.as_str() {
+        "collect" => {
+            note_owner(&st, &peer, &c.args["owner"]);
+            let data = st.fed.line.hold(&st, &peer, c.args["got"].as_u64().unwrap_or(0)).await;
+            json!({ "ok": true, "data": data })
+        }
+        // a notice sent directly, which we may have collected already
+        op => match c.args["n"].as_u64() {
+            Some(n) if NOTICES.contains(&op) => take_notice(&st, &peer, n, op, c.args).await.unwrap_or_else(|| json!({ "ok": true })),
+            _ => run(&st, &peer, op, c.args).await,
+        },
     };
     let sealed = seal(&key, &aad(&[b"resp", pid.as_bytes(), c.n.as_bytes()]), &serde_json::to_vec(&answer).unwrap_or_default());
     if c.op == "bye" {
-        let _ = st.fed.update(|d| d.peers.retain(|p| p.id != pid));
+        st.fed.drop_peer(&pid);
     }
     ([(header::CONTENT_TYPE, "application/octet-stream")], sealed).into_response()
 }
 
+/// What a notice may ask for.
+const NOTICES: [&str; 4] = ["offer", "notify", "release", "drop"];
+
+/// Do what `peer`'s notice `n` asks, once. None: we had it.
+pub async fn take_notice(st: &Arc<AppState>, peer: &Peer, n: u64, op: &str, args: Value) -> Option<Value> {
+    let _one = st.fed.line.taking.lock().await;
+    // (as it is now: `peer` may be from before a long wait)
+    let peer = st.fed.peer(&peer.id).filter(|p| n > p.got)?;
+    let a = if NOTICES.contains(&op) { run(st, &peer, op, args).await } else { json!({ "ok": false, "error": "unknown" }) };
+    st.fed.got(&peer.id, n);
+    Some(a)
+}
+
 type Answer = Result<Value, (u16, String)>;
+
+/// Do what `peer` asks: `{ok, data}` or `{ok, status, error}`.
+pub async fn run(st: &Arc<AppState>, peer: &Peer, op: &str, args: Value) -> Value {
+    match dispatch(st, peer, op, args).await {
+        Ok(data) => json!({ "ok": true, "data": data }),
+        Err((status, error)) => json!({ "ok": false, "status": status, "error": error }),
+    }
+}
 
 fn no(status: u16, msg: &str) -> (u16, String) {
     (status, msg.to_string())
@@ -889,7 +1001,7 @@ fn moved(st: &AppState, peer: &Peer, url: &str) -> Answer {
     let url = normal_url(url).map_err(|e| no(400, &e))?;
     let pid = peer.id.clone();
     st.fed
-        .update(|d| d.peers.iter_mut().filter(|p| p.id == pid).for_each(|p| p.moved = (p.url != url).then(|| url.clone())))
+        .update(|d| d.peers.iter_mut().filter(|p| p.id == pid).for_each(|p| p.moved = (p.url != url && !p.url.is_empty()).then(|| url.clone())))
         .map_err(|_| no(500, "Couldn’t save that on the other Burrow."))?;
     Ok(Value::Null)
 }
@@ -903,14 +1015,13 @@ fn readdress(st: &AppState, p: &Peer, url: &str) -> Result<Peer, String> {
     }
     let mut next = p.clone();
     next.url = url.clone();
-    // only the Burrow holding our pair key can answer this
-    call(st, &next, "hello", Value::Null).map_err(|e| match e {
+    // only the Burrow holding our pair key can answer this, and it has to be at that address
+    call_direct(st.fed.loopback, &next, "hello", Value::Null).map_err(|e| match e {
         CallErr::Refused => format!("Something answers at {url}, but it isn’t {}’s Burrow.", p.name),
         e => format!("{} isn’t answering at {url}: {}", p.name, e.message(&next)),
     })?;
     next.moved = None;
-    let n2 = next.clone();
-    st.fed.update(|d| d.peers.iter_mut().filter(|x| x.id == n2.id).for_each(|x| *x = n2.clone())).map_err(|e| e.to_string())?;
+    st.fed.update(|d| d.peers.iter_mut().filter(|x| x.id == p.id).for_each(|x| (x.url, x.moved) = (url.clone(), None))).map_err(|e| e.to_string())?;
     Ok(next)
 }
 
@@ -1060,6 +1171,44 @@ fn drop_link(st: &AppState, peer: &Peer, token: &str) -> Answer {
     Ok(Value::Null)
 }
 
+/// Our owner, as a one-way peer may know them.
+pub fn our_owner(st: &AppState, peer: &Peer) -> Option<Owner> {
+    peer.receives.then(|| {
+        let u = st.users.lock().unwrap();
+        Owner { username: u.owner.username.clone().unwrap_or_else(|| crate::shares::TO_OWNER.into()), name: u.display_name(None) }
+    })
+}
+
+fn note_owner(st: &AppState, peer: &Peer, v: &Value) {
+    let Some(w) = who_of(v).filter(|_| peer.url.is_empty()) else { return };
+    let owner = Some(Owner { username: w.username, name: w.name });
+    if owner != peer.owner
+        && let Err(e) = st.fed.update(|d| d.peers.iter_mut().filter(|p| p.id == peer.id).for_each(|p| p.owner = owner.clone()))
+    {
+        eprintln!("burrow: saving a connected Burrow: {e}");
+    }
+}
+
+/// The account called `username` on `peer`: its id there and name. On a one-way peer only its owner
+/// and those already shared with are known.
+pub fn find_person(st: &AppState, peer: &Peer, username: &str, soon: bool) -> Result<Option<(Option<String>, String)>, CallErr> {
+    let args = json!({ "username": username });
+    let e = match if soon { call_soon(st, peer, "lookup", args) } else { call(st, peer, "lookup", args) } {
+        Ok(v) => return Ok((v["exists"] == json!(true)).then(|| (account_id(&v), person_name(v["name"].as_str().unwrap_or(""))))),
+        Err(e @ CallErr::Unreachable(_)) => e,
+        Err(e) => return Err(e),
+    };
+    if let Some(o) = peer.owner.as_ref().filter(|o| o.username == username) {
+        return Ok(Some((Some(crate::shares::TO_OWNER.into()), o.name.clone())));
+    }
+    let shares = st.shares.lock().unwrap();
+    let s = shares.iter().find(|s| s.claimed.as_deref() == Some(peer.id.as_str()) && s.to_remote.as_deref() == Some(username) && s.taken.is_none());
+    match s {
+        Some(s) => Ok(Some((s.to_account.clone(), s.name.clone().unwrap_or_default()))),
+        None => Err(e),
+    }
+}
+
 /// `lookup {username}`: whether an account here has exactly this username, and its name, so the
 /// peer's people can share with it. 20 a minute per peer, as for our own accounts.
 fn lookup(st: &AppState, peer: &Peer, username: &str) -> Answer {
@@ -1097,7 +1246,7 @@ async fn unlock(st: &AppState, peer: &Peer, token: &str, password: &str, args: &
 }
 
 /// What a peer may call on a share's API: reading, and editing where the link allows it.
-const API: &[(&str, &str)] = &[
+pub const API: &[(&str, &str)] = &[
     ("GET", "/api/share-info"),
     ("GET", "/api/tree"),
     ("GET", "/api/note"),
@@ -1198,7 +1347,7 @@ pub async fn list(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiRes
     let d = st.fed.data.lock().unwrap();
     let t = now();
     Ok(Json(json!({
-        "peers": d.peers.iter().map(|p| json!({ "id": p.id, "name": p.name, "url": p.url, "created": p.created, "moved": p.moved })).collect::<Vec<_>>(),
+        "peers": d.peers.iter().map(|p| json!({ "id": p.id, "name": p.name, "url": p.url, "created": p.created, "moved": p.moved, "receives": p.receives })).collect::<Vec<_>>(),
         "invites": d.invites.iter().filter(|i| i.expires > t).map(|i| json!({ "id": i.id, "created": i.created, "expires": i.expires })).collect::<Vec<_>>(),
     })))
 }
@@ -1214,13 +1363,13 @@ pub struct Change {
     id: String,
 }
 
-/// `POST /api/fed {op}` (the owner): `invite {url}`, `join {invite, url}`, `check {id}`,
+/// `POST /api/fed {op}` (the owner): `invite {url}`, `join {invite, url?}`, `check {id}`,
 /// `remove {id}`, `cancel {id}` (an invite), `address {id, url}` (a peer's new address, checked
 /// there first), `ignore-move {id}`, `moved {url}` (tell every peer this Burrow's new address).
 pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J<Change>) -> ApiResult<Json<Value>> {
     st.require_owner(&headers)?;
     let st2 = st.clone();
-    blocking(move || {
+    let out = blocking(move || {
         let st = &*st2;
         let peer = || st.fed.peer(&b.id).ok_or_else(|| ApiError::not_found("not connected"));
         let io = |e: io::Error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
@@ -1235,6 +1384,9 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
             }
             "check" => {
                 let p = peer()?;
+                if p.url.is_empty() {
+                    return Ok(if st.fed.line.is_open(&p.id) { json!({ "ok": true, "name": p.name }) } else { json!({ "ok": false, "error": away(&p).message(&p) }) });
+                }
                 match call(st, &p, "hello", Value::Null) {
                     Ok(v) => {
                         let name = clean_name(v["name"].as_str().unwrap_or(&p.name));
@@ -1251,7 +1403,7 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                 let p = peer()?;
                 // tell the other side (if it can be reached); forgotten here either way
                 let told = call(st, &p, "bye", Value::Null).is_ok();
-                st.fed.update(|d| d.peers.retain(|x| x.id != p.id)).map_err(io)?;
+                st.fed.drop_peer(&p.id);
                 Ok(json!({ "ok": true, "told": told }))
             }
             "address" => {
@@ -1268,7 +1420,9 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
                 let url = normal_url(&b.url).map_err(ApiError::bad)?;
                 let all = ask_peers(st, "moved", &json!({ "url": url }));
                 let told: Vec<&String> = all.iter().filter(|(_, r)| r.is_ok()).map(|(p, _)| &p.name).collect();
-                Ok(json!({ "told": told, "of": all.len() }))
+                // one-way: they know our address, and we can't reach them
+                let untold: Vec<String> = st.fed.peers().into_iter().filter(|p| p.url.is_empty()).map(|p| p.name).collect();
+                Ok(json!({ "told": told, "of": all.len(), "untold": untold }))
             }
             "cancel" => {
                 st.fed.update(|d| d.invites.retain(|i| i.id != b.id)).map_err(io)?;
@@ -1277,8 +1431,9 @@ pub async fn change(State(st): State<Arc<AppState>>, headers: HeaderMap, J(b): J
             _ => Err(ApiError::bad("unknown op")),
         }
     })
-    .await
-    .map(Json)
+    .await?;
+    line::start(&st);
+    Ok(Json(out))
 }
 
 #[cfg(test)]
@@ -1292,7 +1447,7 @@ pub fn test_join(st: &AppState, invite: &str, url: &str) -> Peer {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -1386,7 +1541,9 @@ mod tests {
 
         // a used invite doesn't work again
         let (b2, i2, bu) = (bo.clone(), invite.clone(), bo_url.clone());
-        assert!(run(move || join(&b2, &i2, &bu)).await.unwrap_err().contains("didn’t work"));
+        assert!(run(move || join(&b2, &i2, &bu)).await.unwrap_err().contains("already connected"));
+        let (carl, carl_url) = server("Carl").await;
+        assert!(run(move || join(&carl, &invite, &carl_url)).await.unwrap_err().contains("didn’t work"));
 
         // the sealed channel
         let (b2, p2) = (bo.clone(), peer.clone());
@@ -1451,6 +1608,101 @@ mod tests {
         assert_eq!((p.url.as_str(), p.moved.as_deref()), (new_url.as_str(), None));
         let (b2, p2) = (bo.clone(), p.clone());
         assert_eq!(run(move || call(&b2, &p2, "hello", Value::Null)).await.unwrap()["name"], "Anna");
+    }
+
+    /// A peer "x" of `st` whose server answers each call (op, args, how many came before) with `answer`.
+    pub async fn stand_in(st: &Arc<AppState>, got: u64, answer: fn(&str, &Value, usize) -> Value) -> (Peer, Arc<Mutex<Vec<String>>>) {
+        let (key, seen) = ([7u8; 32], Arc::new(Mutex::new(Vec::new())));
+        let s2 = seen.clone();
+        let app = axum::Router::new().route("/api/fed/call", axum::routing::post(move |body: Bytes| {
+            let seen = s2.clone();
+            async move {
+                let c: Call = serde_json::from_slice(&open(&key, &aad(&[b"req", b"x"]), &body).unwrap()).unwrap();
+                let i = { let mut s = seen.lock().unwrap(); s.push(c.op.clone()); s.len() - 1 };
+                seal(&key, &aad(&[b"resp", b"x", c.n.as_bytes()]), &serde_json::to_vec(&answer(&c.op, &c.args, i)).unwrap())
+            }
+        }));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let p = Peer { id: "x".into(), name: "X".into(), url, key: hex(&key), created: 0, moved: None, got, receives: false, owner: None, people: Vec::new() };
+        st.fed.update(|d| d.peers.push(p.clone())).unwrap();
+        (p, seen)
+    }
+
+    #[tokio::test]
+    async fn a_burrow_that_answers_at_once_every_time_is_asked_less() {
+        for (answer, most) in [
+            ((|_, _, _| json!({ "ok": true, "data": { "notices": [{ "n": 1, "op": "offer", "args": {} }] } })) as fn(&str, &Value, usize) -> Value, 1),
+            (|_, _, i| json!({ "ok": true, "data": { "notices": [{ "n": 100 + i, "op": "offer", "args": {} }] } }), 21),
+        ] {
+            let (bo, _) = server("Bo").await;
+            let (_, seen) = stand_in(&bo, 50, answer).await;
+            line::start(&bo);
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!((1..=most).contains(&seen.lock().unwrap().len()), "{}", seen.lock().unwrap().len());
+            bo.fed.drop_peer("x");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_burrow_gets_what_waited_once_its_back() {
+        let (bo, _) = server("Bo").await;
+        let (p, seen) = stand_in(&bo, 0, |op, _, _| if op == "collect" { json!({ "ok": false, "status": 404, "error": "?" }) } else { json!({ "ok": true }) }).await;
+        // (queued while it was off)
+        tell(&bo, Peer { url: String::new(), ..p }, "notify", json!({}));
+        line::start(&bo);
+        for _ in 0..100 {
+            if seen.lock().unwrap().len() > 1 { break }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(*seen.lock().unwrap(), ["collect", "notify"]);
+        bo.fed.drop_peer("x");
+    }
+
+    #[tokio::test]
+    async fn notices_are_taken_one_at_a_time() {
+        let (bo, _) = server("Bo").await;
+        let (p, _) = stand_in(&bo, 0, |_, _, _| json!({ "ok": true })).await;
+        let one = bo.fed.line.taking.lock().await;
+        let more = take_notice(&bo, &p, 1, "release", json!({}));
+        tokio::pin!(more);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut more).await.is_err());
+        drop(one);
+        assert!(more.await.is_some());
+        assert!(take_notice(&bo, &p, 1, "release", json!({})).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refused_collect_is_tried_again_soon() {
+        // (the one joining may not have saved the connection yet when the other first asks)
+        let ((anna, _), (bo, bo_url)) = (server("Anna").await, server("Bo").await);
+        let p = Peer { id: "x".into(), name: "Bo".into(), url: bo_url, key: hex(&[7u8; 32]), created: 0, moved: None, got: 0, receives: false, owner: None, people: Vec::new() };
+        anna.fed.update(|d| d.peers.push(p.clone())).unwrap();
+        line::start(&anna);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        bo.fed.update(|d| d.peers.push(Peer { url: String::new(), ..p })).unwrap();
+        for _ in 0..400 {
+            if bo.fed.line.is_open("x") { return }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("not asked again");
+    }
+
+    #[tokio::test]
+    async fn a_notice_sent_directly_and_collected_counts_once() {
+        let ((anna, anna_url), (bo, bo_url)) = (server("Anna").await, server("Bo").await);
+        let (a2, b2) = (anna.clone(), bo.clone());
+        run(move || join(&b2, &make_invite(&a2, &anna_url).unwrap().0, &bo_url)).await.unwrap();
+        let p = anna.fed.peers()[0].clone();
+        bo.fed.got(&p.id, 10);
+        for (n, ok) in [(10, true), (11, false)] {
+            let p = p.clone();
+            // the offer itself is a bad one: only a known number is answered ok
+            let r = run(move || call_direct(true, &p, "offer", json!({ "n": n, "username": "nobody" }))).await;
+            assert_eq!(r.is_ok(), ok, "{n}");
+        }
+        assert_eq!(bo.fed.peers()[0].got, 11);
     }
 
     #[tokio::test]

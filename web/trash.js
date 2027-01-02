@@ -66,6 +66,13 @@ export function close() {
   T.root.remove()
   T = null
 }
+// one trash for your notes and one for each Burrow that shares with you
+export function places() {
+  if (!T) return
+  const l = T.ctx.places(), { el } = T.ctx
+  T.placesEl.hidden = !l.length
+  T.placesEl.replaceChildren(...l.map(p => el('button', { type: 'button', text: p.text, 'aria-pressed': String(p.on), onclick: () => p.on || p.go() })))
+}
 export function refresh() { if (T) load(true) }
 
 export function open(ctx, host, route) {
@@ -85,11 +92,12 @@ export function open(ctx, host, route) {
   x.kept = kept
   x.summary = el('p.tr-summary', { hidden: true, 'aria-live': 'polite' })
   x.listEl = el('div.tr-list')
+  x.placesEl = el('div.tr-places', { role: 'group', 'aria-label': 'Whose trash' })
   x.listView = el('div.tr-listview', {},
     el('header.tr-head', {},
       el('div.tr-titles', {}, el('h1.tr-h1', { text: 'Trash', tabindex: '-1' }), x.sub),
       el('div.tr-tools', {}, x.searchWrap, ctx.guest ? null : x.emptyBtn)),
-    x.summary, x.listEl)
+    x.placesEl, x.summary, x.listEl)
   x.prevView = el('div.tr-prev', { hidden: true, tabindex: '-1' })
   x.root = el('section.trash', { 'aria-label': 'Trash' }, x.listView, x.prevView)
   x.root.addEventListener('keydown', onKey)
@@ -97,6 +105,7 @@ export function open(ctx, host, route) {
   x.listEl.addEventListener('contextmenu', onContext)
   x.listEl.addEventListener('focusin', e => { const r = e.target.closest('.tr-row'); if (r) rove(r) })
   host.replaceChildren(x.root)
+  places()
   x.ready = load()
   show(route || { id: null })
 }

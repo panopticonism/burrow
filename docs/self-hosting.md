@@ -95,7 +95,7 @@ BURROW_PASSWORD=change-me ./target/release/burrow
 | `BURROW_TRASH_DAYS` | `0` | Delete items from the trash for good once they've been there this many days, checked at startup and daily (`0` = keep until you empty it). |
 | `BURROW_BACKUP_DIR` | `backups` next to the notes | Folder for [nightly backups](#nightly-backups). Without Docker, `off` turns them off. |
 | `BURROW_FED_LOOPBACK` | `0` | Testing only: `1` lets two Burrows on the same machine connect to each other (see [Between Burrows](guide.md#between-burrows)). Real connections never go to this machine's own address. |
-| `TZ` | `UTC` | Time zone for reminders of someone whose browser hasn't told Burrow theirs yet (for example `Europe/Oslo`). Everyone else's reminders follow the time zone of the browser they use Burrow in. |
+| `TZ` | `UTC` | Time zone for reminders of someone whose browser hasn't told Burrow theirs yet (for example `Europe/Oslo`). Everyone else's reminders follow the time zone of the browser they use Burrow in, and those set from another Burrow follow the page's owner. |
 
 Logins last 30 days, also across restarts and updates. Changing a password ends that account's other logins; to end everyone's, stop Burrow and delete `notes/.burrow/sessions.json`.
 
@@ -120,6 +120,7 @@ notes/
     ├── sessions.json          # logins (tokens as SHA-256 hashes)
     ├── mcp.json               # Claude connections (tokens as SHA-256 hashes)
     ├── peers.json             # connected Burrows and open invites
+    ├── fed-queue.json         # mentions, reminders and shares a connected Burrow hasn't collected yet
     ├── remote-shares.json     # links from connected Burrows added here
     ├── password               # only if generated
     └── migrations/            # originals saved by `migrate --apply`

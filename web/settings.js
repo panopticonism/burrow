@@ -561,7 +561,7 @@ function burrows(ctx, panel) {
   function peerRow(p) {
     const name = burrowName(p.name), state = el('span.set-when', { text: 'Connected ' + ago(p.created) })
     const more = el('button.more.set-more', { type: 'button', title: 'Actions', 'aria-label': 'Actions for ' + name, 'aria-haspopup': 'menu', html: ctx.I.more })
-    more.onclick = () => ctx.menu([['Check the connection', () => check(p, state)], ['Change its address', () => openAddress(p)], null, ['Disconnect', () => disconnect(p), 'danger']], more)
+    more.onclick = () => ctx.menu([['Check the connection', () => check(p, state)], ...(p.url ? [['Change its address', () => openAddress(p)]] : []), null, ['Disconnect', () => disconnect(p), 'danger']], more)
     // it told us it moved: our owner decides
     const moved = p.moved && el('div.fed-moved', {},
       el('span', {}, `${name} says it moved to `, el('code', { text: p.moved }), '.'),
@@ -574,7 +574,7 @@ function burrows(ctx, panel) {
     return el('div.set-user.cl-conn', { role: 'listitem' },
       el('div.set-user-m', {},
         el('div.set-user-n', {}, el('span.person-name', { text: name })),
-        el('div.set-user-meta', {}, el('span.set-chip', {}, el('code', { text: p.url })), state),
+        el('div.set-user-meta', {}, el('span.set-chip', {}, p.url ? el('code', { text: p.url }) : 'One-way'), p.receives && el('span.set-chip', { text: 'One-way' }), state),
         moved),
       more)
   }
@@ -624,9 +624,10 @@ function burrows(ctx, panel) {
         try { r = await api('POST', '/api/fed', { op: 'moved', url: inp.value.trim() }) }
         catch (x) { ok.disabled = false; err.textContent = x.message; return }
         done()
-        const n = r.told.length
-        if (n === r.of) ctx.toast(`Told ${n === 1 ? burrowName(r.told[0]) : n + ' Burrows'}. Their owners switch to the new address in Settings.`)
-        else ctx.toast(`Told ${n} of ${r.of}. The others couldn’t be reached: their owners can change the address themselves.`, 'err')
+        const n = r.told.length, by = (r.untold || []).map(burrowName).join(', ')
+        const told = n === r.of ? n && `Told ${n === 1 ? burrowName(r.told[0]) : n + ' Burrows'}. Their owners switch to the new address in Settings.`
+          : `Told ${n} of ${r.of}. The others couldn’t be reached: their owners can change the address themselves.`
+        ctx.toast([told, by && `One-way connections can’t be told. Ask their owners to change the address: ${by}.`].filter(Boolean).join(' ') || 'No other Burrow needs to know.', n === r.of ? '' : 'err')
       },
     },
     el('div.np-title', {}, el('strong', { text: 'This Burrow has a new address' }), el('span.muted', { text: 'The connected Burrows are told, and each owner confirms it on their side.' })),
@@ -706,17 +707,16 @@ function burrows(ctx, panel) {
   function openJoin() {
     busy()
     const code = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'burrow-pair:https://…' })
-    const { inp, f } = addressField('Where the other Burrow can reach this one. It’s sent along when you connect.')
+    const url = el('input', { type: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'http://192.168.1.20:8080' })
     const err = el('p.err.fld-err', { role: 'alert' })
     const ok = el('button.btn.primary', { type: 'submit', text: 'Connect' })
     const form = el('form.np.fields.set-new', {
       onsubmit: async e => {
         e.preventDefault(); err.textContent = ''
         if (!code.value.trim()) { err.textContent = 'Paste the invite you were sent.'; return code.focus() }
-        if (!inp.value.trim()) { err.textContent = 'Add this Burrow’s address.'; return inp.focus() }
         ok.disabled = true; ok.textContent = 'Connecting…'
         let r
-        try { r = await api('POST', '/api/fed', { op: 'join', invite: code.value.trim(), url: inp.value.trim() }) }
+        try { r = await api('POST', '/api/fed', { op: 'join', invite: code.value.trim(), url: url.value.trim() }) }
         catch (x) { ok.disabled = false; ok.textContent = 'Connect'; err.textContent = x.message; return }
         done()
         ctx.toast(`Connected to ${burrowName(r.name)}`)
@@ -724,7 +724,8 @@ function burrows(ctx, panel) {
       },
     },
     el('div.np-title', {}, el('strong', { text: 'Join with an invite' }), el('span.muted', { text: 'Paste the invite another Burrow’s owner sent you.' })),
-    ctx.field('Invite', code), f, err,
+    ctx.field('Invite', code),
+    ctx.field('This Burrow’s address (optional)', url, 'Leave it empty for a one-way connection: they share with you, not the other way.'), err,
     el('div.np-actions', {}, el('button.btn', { type: 'button', text: 'Cancel', onclick: done }), ok))
     formHost.replaceChildren(form)
     setTimeout(() => code.focus())
